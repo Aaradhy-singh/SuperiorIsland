@@ -29,6 +29,7 @@ module!(SystemModule, "system", "System");
 module!(TimerModule, "timer", "Timer");
 module!(ShelfModule, "shelf", "Shelf");
 module!(NotesModule, "notes", "Notes & Tasks");
+module!(TaskReminderModule, "task-reminders", "Task Reminders");
 module!(
     NotificationModule,
     "notifications",
@@ -45,6 +46,7 @@ pub fn defaults() -> Vec<Box<dyn Module>> {
         Box::new(TimerModule),
         Box::new(ShelfModule),
         Box::new(NotesModule),
+        Box::new(TaskReminderModule),
         Box::new(NotificationModule),
     ]
 }

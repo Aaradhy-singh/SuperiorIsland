@@ -93,7 +93,7 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 
 - [x] session-only hourly water reminder
 - [x] bounded local notes and plain-text checklist editor
-- [ ] due-time to-do reminders
+- [x] explicit UTC due-time task reminders through the notification-area icon
 - [ ] device status/events
 - [ ] event-driven volume/device alerts and lock-key status
 - [ ] Windows notification listener with explicit privacy controls

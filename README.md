@@ -40,6 +40,7 @@ The repository currently contains a native Rust/Win32 MVP:
 - local-only file shelf with drag-and-drop, four-item bound, click-to-open, and clear
 - local Notes and Tasks editor; each is capped at 4096 UTF-16 units and 8 KiB,
   and saved under `%LOCALAPPDATA%\SuperiorIsland\`
+- explicit UTC due-time task reminders delivered through the notification-area icon
 - modular feature registry
 - headless `--selftest` mode
 
@@ -123,7 +124,11 @@ inspect dropped file contents. Notes and tasks are stored locally in
 `%LOCALAPPDATA%\SuperiorIsland\notes.txt` and `tasks.txt`; both are capped at
 4096 UTF-16 units and 8 KiB, and are never synced or logged by the app. Tasks
 use a plain-text checklist (one item per line, using `- [ ]` for open and
-`- [x]` for complete); due-time task reminders are not implemented.
+`- [x]` for complete). To opt into a due alert, write an open task as
+`- [ ] @2026-12-17T09:30Z | Task title`; the timestamp must be UTC. The app
+checks reminders while running and alerts once per unchanged open task; removing
+or completing and re-adding a task can re-arm it. Overdue open tasks can alert
+again after restart.
 
 ## Design inspirations
 

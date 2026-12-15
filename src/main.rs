@@ -10,6 +10,7 @@ mod settings;
 mod shelf;
 mod startup;
 mod system;
+mod tasks;
 mod theme;
 mod timer;
 
@@ -26,8 +27,9 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use system::{BatteryStatus, SystemClient, SystemSnapshot};
+use tasks::TaskReminderQueue;
 use timer::{CountdownTimer, FocusPhase, PomodoroTimer, Stopwatch, WaterReminder};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -64,6 +66,7 @@ const TAB_SHELF: u32 = 5;
 const TAB_SETTINGS: u32 = 6;
 const PROVIDER_TIMER_ID: usize = 2;
 const COUNTDOWN_TIMER_ID: usize = 3;
+const TASK_REMINDER_TIMER_ID: usize = 4;
 const PROVIDER_REFRESH_MS: u32 = 750;
 const SYSTEM_REFRESH_MS: u32 = 1000;
 const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
@@ -96,6 +99,7 @@ static COUNTDOWN: OnceLock<Mutex<CountdownTimer>> = OnceLock::new();
 static POMODORO: OnceLock<Mutex<PomodoroTimer>> = OnceLock::new();
 static STOPWATCH: OnceLock<Mutex<Stopwatch>> = OnceLock::new();
 static WATER_REMINDER: OnceLock<Mutex<WaterReminder>> = OnceLock::new();
+static TASK_REMINDERS: OnceLock<Mutex<TaskReminderQueue>> = OnceLock::new();
 static TIMER_MODE: AtomicU32 = AtomicU32::new(TIMER_MODE_COUNTDOWN);
 static STYLE_PAGE: AtomicU32 = AtomicU32::new(STYLE_PAGE_COLORS);
 static CLIPBOARD_SETTING_ERROR: AtomicBool = AtomicBool::new(false);
@@ -117,6 +121,54 @@ fn with_water_reminder<T>(update: impl FnOnce(&mut WaterReminder) -> T) -> T {
     update(&mut reminder)
 }
 
+fn with_task_reminders<T>(update: impl FnOnce(&mut TaskReminderQueue) -> T) -> T {
+    let reminders = TASK_REMINDERS.get_or_init(|| Mutex::new(TaskReminderQueue::default()));
+    let mut reminders = reminders
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(&mut reminders)
+}
+
+fn unix_now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn reload_task_reminders() {
+    let path = Settings::dir().join("tasks.txt");
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.len() > tasks::TASKS_FILE_MAX_BYTES as u64 => {
+            eprintln!("Task reminders are disabled because the checklist exceeds 8 KB.");
+            with_task_reminders(|reminders| reminders.replace_from_text(""));
+        }
+        Ok(_) => match std::fs::read_to_string(path) {
+            Ok(text) => with_task_reminders(|reminders| reminders.replace_from_text(&text)),
+            Err(error) => eprintln!("Could not read the task checklist for reminders: {error}"),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            with_task_reminders(|reminders| reminders.replace_from_text(""));
+        }
+        Err(error) => eprintln!("Could not inspect the task checklist for reminders: {error}"),
+    }
+}
+
+unsafe fn update_task_reminder_timer(hwnd: HWND) {
+    unsafe {
+        let next_check =
+            with_task_reminders(|reminders| reminders.next_check_seconds(unix_now_seconds()));
+        if let Some(seconds) = next_check {
+            let interval = seconds.saturating_mul(1000).min(u32::MAX as u64) as u32;
+            if SetTimer(hwnd, TASK_REMINDER_TIMER_ID, interval.max(1000), None) == 0 {
+                eprintln!("Could not schedule task reminders.");
+            }
+        } else {
+            let _ = KillTimer(hwnd, TASK_REMINDER_TIMER_ID);
+        }
+    }
+}
+
 fn colorref(rgb: u32) -> COLORREF {
     let red = (rgb >> 16) & 0xFF;
     let green = (rgb >> 8) & 0xFF;
@@ -125,12 +177,33 @@ fn colorref(rgb: u32) -> COLORREF {
 }
 
 fn show_water_notification(hwnd: HWND) {
+    show_tray_notification(
+        hwnd,
+        "Water break",
+        "Take a moment to drink some water.",
+        "Could not show the water reminder notification.",
+    );
+}
+
+fn show_task_notifications(hwnd: HWND, titles: &[String]) {
+    if titles.is_empty() {
+        return;
+    }
+    let summary = titles.join("\n");
+    let title = format!("Task reminders ({})", titles.len());
+    show_tray_notification(
+        hwnd,
+        &title,
+        &summary,
+        "Could not show task reminder notifications.",
+    );
+}
+
+fn show_tray_notification(hwnd: HWND, title: &str, message: &str, error_message: &str) {
     if !TRAY_ICON_ADDED.load(Ordering::SeqCst) {
         return;
     }
 
-    let title = wstr("Water break");
-    let message = wstr("Take a moment to drink some water.");
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -139,13 +212,28 @@ fn show_water_notification(hwnd: HWND) {
         dwInfoFlags: NIIF_INFO,
         ..Default::default()
     };
-    let title_len = title.len().min(data.szInfoTitle.len());
-    data.szInfoTitle[..title_len].copy_from_slice(&title[..title_len]);
-    let message_len = message.len().min(data.szInfo.len());
-    data.szInfo[..message_len].copy_from_slice(&message[..message_len]);
+    copy_notification_text(&mut data.szInfoTitle, title);
+    copy_notification_text(&mut data.szInfo, message);
     if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
-        eprintln!("Could not show the water reminder notification.");
+        eprintln!("{error_message}");
     }
+}
+
+fn copy_notification_text(target: &mut [u16], text: &str) {
+    if target.is_empty() {
+        return;
+    }
+    let mut offset = 0;
+    for character in text.chars() {
+        let mut encoded = [0; 2];
+        let units = character.encode_utf16(&mut encoded);
+        if offset + units.len() >= target.len() {
+            break;
+        }
+        target[offset..offset + units.len()].copy_from_slice(units);
+        offset += units.len();
+    }
+    target[offset] = 0;
 }
 
 fn rgb_from_colorref(value: COLORREF) -> u32 {
@@ -926,6 +1014,7 @@ unsafe extern "system" fn wnd_proc(
         match message {
             WM_DESTROY => {
                 let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
+                let _ = KillTimer(hwnd, TASK_REMINDER_TIMER_ID);
                 remove_tray_icon(hwnd);
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -936,6 +1025,12 @@ unsafe extern "system" fn wnd_proc(
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_tray_menu(hwnd),
                     _ => {}
                 }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TASK_REMINDER_TIMER_ID => {
+                let due = with_task_reminders(|reminders| reminders.due_titles(unix_now_seconds()));
+                show_task_notifications(hwnd, &due);
+                update_task_reminder_timer(hwnd);
                 LRESULT(0)
             }
             WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_SHOW_COMMAND => {
@@ -960,6 +1055,11 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_DEVICECHANGE => {
                 update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
+                LRESULT(0)
+            }
+            message if message == notes::WM_TASKS_CHANGED => {
+                reload_task_reminders();
+                update_task_reminder_timer(hwnd);
                 LRESULT(0)
             }
             WM_WTSSESSION_CHANGE if wparam.0 == WTS_SESSION_LOCK as usize => {
@@ -1080,7 +1180,7 @@ unsafe extern "system" fn wnd_proc(
                                 SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
                             }
                             TAB_SHELF if (86..=114).contains(&y) && (190..=270).contains(&x) => {
-                                notes::open();
+                                notes::open(hwnd);
                             }
                             TAB_SHELF if (120..=191).contains(&y) => {
                                 open_shelf_item(hwnd, ((y - 120) / 18) as usize);
@@ -2062,6 +2162,8 @@ fn main() {
         }
         TASKBAR_CREATED_MESSAGE.store(taskbar_created, Ordering::SeqCst);
         add_tray_icon(hwnd);
+        reload_task_reminders();
+        update_task_reminder_timer(hwnd);
         if let Err(error) = AddClipboardFormatListener(hwnd) {
             eprintln!("Could not register clipboard notifications: {error}");
         }

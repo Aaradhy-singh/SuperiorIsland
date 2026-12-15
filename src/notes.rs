@@ -18,15 +18,18 @@ const TASKS_TAB_ID: usize = 5;
 const MAX_NOTE_BYTES: usize = 8192;
 const MAX_NOTE_CHARS: usize = 4096;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
+pub const WM_TASKS_CHANGED: u32 = WM_APP + 4;
 
 static NOTES_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static NOTES_EDIT: AtomicIsize = AtomicIsize::new(0);
 static NOTES_STATUS: AtomicIsize = AtomicIsize::new(0);
+static TASKS_OWNER: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE_LOAD_ERROR: AtomicBool = AtomicBool::new(false);
 static ACTIVE_TAB: AtomicBool = AtomicBool::new(false);
 static INITIAL_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
 
-pub fn open() {
+pub fn open(owner: HWND) {
+    TASKS_OWNER.store(owner.0 as isize, Ordering::SeqCst);
     let existing = HWND(NOTES_WINDOW.load(Ordering::SeqCst) as *mut c_void);
     if !existing.0.is_null() && unsafe { IsWindow(existing).as_bool() } {
         unsafe {
@@ -136,7 +139,7 @@ fn save_active_text() -> bool {
 
     let length = unsafe { GetWindowTextLengthW(edit) }.max(0) as usize;
     if length > MAX_NOTE_CHARS {
-        set_status(status, "Note is too large; the limit is 4096 characters.");
+        set_status(status, "Content exceeds 4096 UTF-16 units.");
         return false;
     }
     let mut buffer = vec![0u16; length + 1];
@@ -157,14 +160,28 @@ fn save_active_text() -> bool {
         .and_then(|()| std::fs::write(path, text.as_bytes()));
     match result {
         Ok(()) => {
-            set_status(
-                status,
-                if ACTIVE_TAB.load(Ordering::SeqCst) {
-                    "Tasks saved locally."
-                } else {
-                    "Notes saved locally."
-                },
-            );
+            let mut reminder_refresh_failed = false;
+            if ACTIVE_TAB.load(Ordering::SeqCst) {
+                let owner = HWND(TASKS_OWNER.load(Ordering::SeqCst) as *mut c_void);
+                if !owner.0.is_null() {
+                    if let Err(error) =
+                        unsafe { PostMessageW(owner, WM_TASKS_CHANGED, WPARAM(0), LPARAM(0)) }
+                    {
+                        eprintln!(
+                            "Could not refresh task reminders after saving the checklist: {error}"
+                        );
+                        reminder_refresh_failed = true;
+                    }
+                }
+            }
+            let message = if reminder_refresh_failed {
+                "Tasks saved; restart the app to refresh reminders."
+            } else if ACTIVE_TAB.load(Ordering::SeqCst) {
+                "Tasks saved locally."
+            } else {
+                "Notes saved locally."
+            };
+            set_status(status, message);
             true
         }
         Err(error) => {
@@ -206,7 +223,7 @@ fn switch_tab(tasks: bool) {
                 "Could not load existing content; edits are disabled.",
             );
         } else if tasks {
-            set_status(status, "One task per line: - [ ] open, - [x] complete.");
+            set_status(status, "UTC due: - [ ] @YYYY-MM-DDTHH:MMZ | task");
         } else {
             set_status(status, "Notes are stored locally.");
         }
@@ -436,6 +453,7 @@ unsafe extern "system" fn notes_window_proc(
                 NOTES_WINDOW.store(0, Ordering::SeqCst);
                 NOTES_EDIT.store(0, Ordering::SeqCst);
                 NOTES_STATUS.store(0, Ordering::SeqCst);
+                TASKS_OWNER.store(0, Ordering::SeqCst);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
