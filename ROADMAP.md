@@ -53,6 +53,7 @@ user click, and keeps paths in memory without copying or persisting files.
 - [x] opt-in session-only hourly water reminder with tray notification
 - [x] CPU, memory, battery, and aggregate network throughput panel
 - [ ] immediate volume/device event notifications
+- [x] refresh active volume/brightness providers on device-change messages
 - [x] monitor brightness controls where supported by Windows
 - [ ] device events
 - [x] opt-in clipboard text history (bounded and memory-only)

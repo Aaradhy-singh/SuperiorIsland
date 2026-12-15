@@ -50,8 +50,9 @@ environment.
 
 Master volume and mute use Core Audio's default render endpoint on a separate
 COM worker. The default endpoint is re-enumerated on each Volume-tab refresh,
-so device changes are reflected on the next 750 ms update; volume controls
-only act after a user click. Physical audio-device behavior has not been
+every 750 ms while the tab is active; active Volume/System providers also
+refresh on Windows device-change messages. Volume controls only act after a
+user click. Physical audio-device behavior has not been
 validated in this environment. Brightness controls target the overlay's
 current monitor and show unavailable when Windows or the display does not
 expose brightness control; physical monitor behavior has not been validated.

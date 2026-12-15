@@ -957,6 +957,10 @@ unsafe extern "system" fn wnd_proc(
                 update_fullscreen_state(hwnd);
                 LRESULT(0)
             }
+            WM_DEVICECHANGE => {
+                update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
+                LRESULT(0)
+            }
             WM_WTSSESSION_CHANGE if wparam.0 == WTS_SESSION_LOCK as usize => {
                 update_session_lock_state(hwnd, true);
                 LRESULT(0)
