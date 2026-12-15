@@ -2,14 +2,43 @@ use crate::theme::Theme;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayShape {
+    #[default]
+    Pill,
+    Rounded,
+    Square,
+}
+
+impl OverlayShape {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Pill => Self::Rounded,
+            Self::Rounded => Self::Square,
+            Self::Square => Self::Pill,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pill => "PILL",
+            Self::Rounded => "ROUNDED",
+            Self::Square => "SQUARE",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    pub shape: OverlayShape,
     pub start_with_windows: bool,
     pub fullscreen_hidden: bool,
     pub clipboard_enabled: bool,
     pub notifications_enabled: bool,
+    pub timer_alerts_enabled: bool,
     pub target_fps: u32,
 }
 
@@ -17,10 +46,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::default(),
+            shape: OverlayShape::default(),
             start_with_windows: false,
             fullscreen_hidden: true,
             clipboard_enabled: false,
             notifications_enabled: false,
+            timer_alerts_enabled: false,
             target_fps: 60,
         }
     }
@@ -65,14 +96,23 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    use super::{OverlayShape, Settings};
 
     #[test]
     fn missing_fields_in_existing_settings_use_privacy_safe_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(!settings.clipboard_enabled);
         assert!(!settings.notifications_enabled);
+        assert!(!settings.timer_alerts_enabled);
         assert!(settings.fullscreen_hidden);
+        assert_eq!(settings.shape, OverlayShape::Pill);
         assert_eq!(settings.target_fps, 60);
+    }
+
+    #[test]
+    fn overlay_shape_selector_cycles_through_all_shapes() {
+        assert_eq!(OverlayShape::Pill.next(), OverlayShape::Rounded);
+        assert_eq!(OverlayShape::Rounded.next(), OverlayShape::Square);
+        assert_eq!(OverlayShape::Square.next(), OverlayShape::Pill);
     }
 }

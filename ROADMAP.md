@@ -9,15 +9,17 @@
 - [x] lock/unlock suppression via Windows session notifications
 - [ ] VSYNC/adaptive frame pacing
 - [x] settings persistence
-- [ ] tray menu and single-instance IPC
+- [x] per-user startup toggle
+- [x] notification-area tray menu and Explorer restart recovery
+- [ ] single-instance IPC (the current app uses a mutex only)
 
 The shell now includes a 180x48 logical-pixel collapsed pill and a 380x224
-expanded panel with separate Media, Volume, and Clipboard tabs, persisted color
-presets, privacy-safe clipboard/notification defaults, and a headless self-test. The
-Media panel uses Windows GSMTC for current track metadata and playback controls,
-refreshing on a 750 ms timer only while its tab is active, expanded, and visible.
-It runs on a
-background COM worker; live media-player integration has not been verified.
+expanded panel with separate Media, Volume, Clipboard, Timer, System, Files,
+and Style tabs, persisted color presets, privacy-safe clipboard/notification defaults,
+and a headless self-test. The Media panel uses Windows GSMTC for current track
+metadata and playback controls, refreshing on a 750 ms timer only while its tab
+is active, expanded, and visible. It runs on a background COM worker; live
+media-player integration has not been verified.
 Master volume/mute state and 5% adjustment/mute controls use the default Core
 Audio render endpoint on a separate worker; default endpoint lookup repeats
 while the Volume tab is active. Physical audio-device behavior is unverified.
@@ -32,26 +34,40 @@ restore the overlay; a locked-desktop test
 remains outstanding. Clipboard is now an explicit opt-in, text-only, bounded
 in-memory history in its own tab with delete/clear controls; capture is disabled
 by default, clipboard contents are never persisted or logged, and live clipboard
-interaction remains unverified. System remains an explicitly planned placeholder.
+interaction remains unverified. CPU utilization, memory load, and battery
+status are available in a separate System tab. Sampling runs on a worker and
+is requested once per second only while that tab is visible; CPU is unavailable
+until two valid samples exist.
+Battery status has not been verified on physical battery hardware.
+The file shelf accepts up to four dropped paths, opens an item only after a
+user click, and keeps paths in memory without copying or persisting files.
 
 ## Phase 2: core utility
 
 - [x] Windows media sessions, track metadata, and transport controls
 - [x] Core Audio master volume/mute state and user controls
+- [x] countdown timer with presets, pause/resume, adjustment, and restart
+- [x] stopwatch with pause/resume and reset
+- [x] Pomodoro focus and break cycles
+- [x] opt-in system sound on countdown completion and focus/break transitions
+- [x] opt-in session-only hourly water reminder with tray notification
+- [x] CPU, memory, battery, and aggregate network throughput panel
 - [ ] immediate volume/device event notifications
 - [ ] brightness controls
-- [ ] battery and network events
+- [ ] device events
 - [x] opt-in clipboard text history (bounded and memory-only)
 - [ ] clipboard image history
-- [ ] file shelf drag-in and drag-out
+- [x] bounded local file shelf with drag-in and click-to-open
 - [ ] notification opt-in listener
 - [ ] privacy camera/microphone indicators
 
 ## Phase 3: polish
 
-- [x] theme presets
-- [ ] custom accent
-- [ ] pill, notch and floating-window shapes
+- [x] in-app palette picker with eight color themes
+- [x] custom accent color picker
+- [x] colors/options subpages in Style settings
+- [x] selectable pill, rounded-rectangle, and square overlay shapes
+- [ ] notch and floating-window shapes
 - [ ] spring/settle animation curve
 - [ ] reduced-motion setting
 - [ ] multi-monitor follow cursor and per-monitor memory
@@ -68,3 +84,22 @@ interaction remains unverified. System remains an explicitly planned placeholder
 - [ ] unplugged monitor tests
 - [ ] sleep/resume tests
 - [ ] crash and module-failure isolation
+
+## Phase 5: feature suite
+
+The reference projects combine many distinct utilities. Add them as focused,
+opt-in modules while keeping the island compact and the shared shell responsive:
+
+- [x] session-only hourly water reminder
+- [ ] to-do reminders and notes
+- [ ] device status/events
+- [ ] event-driven volume/device alerts and lock-key status
+- [ ] Windows notification listener with explicit privacy controls
+- [ ] clipboard images/snippets with explicit opt-in, limits, and clear controls
+- [ ] onboarding, comprehensive settings center, and keyboard navigation
+- [ ] additional island shapes, reduced-motion option, and per-monitor placement
+- [ ] optional AI integrations only after the core modules and permission model
+  are established
+
+Do not copy source code or assets from reference projects. Preserve the MIT
+license of SuperiorIsland and review third-party licenses before any reuse.

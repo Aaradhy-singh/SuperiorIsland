@@ -5,26 +5,44 @@ mod clipboard;
 mod media;
 mod modules;
 mod settings;
+mod shelf;
+mod startup;
+mod system;
 mod theme;
+mod timer;
 
 use audio::{AudioAction, AudioAvailability, AudioClient, AudioSnapshot};
 use clipboard::{ClipboardClient, ClipboardSnapshot};
 use media::{Availability, MediaClient, MediaSnapshot, PlaybackState, TransportAction};
-use settings::Settings;
+use settings::{OverlayShape, Settings};
+use shelf::{FileShelf, MAX_SHELF_ITEMS};
+use std::ffi::OsString;
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::mem::size_of;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+use system::{BatteryStatus, SystemClient, SystemSnapshot};
+use timer::{CountdownTimer, FocusPhase, PomodoroTimer, Stopwatch, WaterReminder};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, RemoveClipboardFormatListener,
 };
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Controls::Dialogs::{CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
+    NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
@@ -37,9 +55,25 @@ const EXPANDED_HEIGHT: i32 = 224;
 const TAB_MEDIA: u32 = 0;
 const TAB_VOLUME: u32 = 1;
 const TAB_CLIPBOARD: u32 = 2;
+const TAB_TIMER: u32 = 3;
+const TAB_SYSTEM: u32 = 4;
+const TAB_SHELF: u32 = 5;
+const TAB_SETTINGS: u32 = 6;
 const PROVIDER_TIMER_ID: usize = 2;
+const COUNTDOWN_TIMER_ID: usize = 3;
 const PROVIDER_REFRESH_MS: u32 = 750;
+const SYSTEM_REFRESH_MS: u32 = 1000;
 const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
+const WM_SHELF_OPEN_RESULT: u32 = WM_APP + 2;
+const WM_TRAY_CALLBACK: u32 = WM_APP + 3;
+const TRAY_ICON_ID: u32 = 1;
+const TRAY_SHOW_COMMAND: usize = 1001;
+const TRAY_EXIT_COMMAND: usize = 1002;
+const TIMER_MODE_COUNTDOWN: u32 = 0;
+const TIMER_MODE_STOPWATCH: u32 = 1;
+const TIMER_MODE_POMODORO: u32 = 2;
+const STYLE_PAGE_COLORS: u32 = 0;
+const STYLE_PAGE_OPTIONS: u32 = 1;
 static EXPANDED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_TAB: AtomicU32 = AtomicU32::new(TAB_MEDIA);
 static DPI: AtomicU32 = AtomicU32::new(96);
@@ -48,14 +82,35 @@ static FULLSCREEN_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 static WAS_VISIBLE_BEFORE_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
 static WAS_VISIBLE_BEFORE_LOCK: AtomicBool = AtomicBool::new(false);
-static SETTINGS: OnceLock<Settings> = OnceLock::new();
+static SETTINGS: OnceLock<Mutex<Settings>> = OnceLock::new();
 static MEDIA: OnceLock<MediaClient> = OnceLock::new();
 static AUDIO: OnceLock<AudioClient> = OnceLock::new();
 static CLIPBOARD: OnceLock<ClipboardClient> = OnceLock::new();
+static FILE_SHELF: OnceLock<Mutex<FileShelf>> = OnceLock::new();
+static SYSTEM: OnceLock<SystemClient> = OnceLock::new();
+static COUNTDOWN: OnceLock<Mutex<CountdownTimer>> = OnceLock::new();
+static POMODORO: OnceLock<Mutex<PomodoroTimer>> = OnceLock::new();
+static STOPWATCH: OnceLock<Mutex<Stopwatch>> = OnceLock::new();
+static WATER_REMINDER: OnceLock<Mutex<WaterReminder>> = OnceLock::new();
+static TIMER_MODE: AtomicU32 = AtomicU32::new(TIMER_MODE_COUNTDOWN);
+static STYLE_PAGE: AtomicU32 = AtomicU32::new(STYLE_PAGE_COLORS);
 static CLIPBOARD_SETTING_ERROR: AtomicBool = AtomicBool::new(false);
+static SETTINGS_SAVE_ERROR: AtomicBool = AtomicBool::new(false);
+static STARTUP_SETTING_ERROR: AtomicBool = AtomicBool::new(false);
+static SHELF_OPEN_ERROR: AtomicBool = AtomicBool::new(false);
+static TRAY_ICON_ADDED: AtomicBool = AtomicBool::new(false);
+static TASKBAR_CREATED_MESSAGE: AtomicU32 = AtomicU32::new(0);
 
 fn wstr(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn with_water_reminder<T>(update: impl FnOnce(&mut WaterReminder) -> T) -> T {
+    let reminder = WATER_REMINDER.get_or_init(|| Mutex::new(WaterReminder::default()));
+    let mut reminder = reminder
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(&mut reminder)
 }
 
 fn colorref(rgb: u32) -> COLORREF {
@@ -63,6 +118,51 @@ fn colorref(rgb: u32) -> COLORREF {
     let green = (rgb >> 8) & 0xFF;
     let blue = rgb & 0xFF;
     COLORREF(red | (green << 8) | (blue << 16))
+}
+
+fn show_water_notification(hwnd: HWND) {
+    if !TRAY_ICON_ADDED.load(Ordering::SeqCst) {
+        return;
+    }
+
+    let title = wstr("Water break");
+    let message = wstr("Take a moment to drink some water.");
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    let title_len = title.len().min(data.szInfoTitle.len());
+    data.szInfoTitle[..title_len].copy_from_slice(&title[..title_len]);
+    let message_len = message.len().min(data.szInfo.len());
+    data.szInfo[..message_len].copy_from_slice(&message[..message_len]);
+    if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+        eprintln!("Could not show the water reminder notification.");
+    }
+}
+
+fn rgb_from_colorref(value: COLORREF) -> u32 {
+    ((value.0 & 0xFF) << 16) | (value.0 & 0xFF00) | ((value.0 >> 16) & 0xFF)
+}
+
+unsafe fn choose_custom_accent(hwnd: HWND, initial: u32) -> Option<u32> {
+    let mut custom_colors = [COLORREF(0); 16];
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: hwnd,
+        rgbResult: colorref(initial),
+        lpCustColors: custom_colors.as_mut_ptr(),
+        Flags: CC_RGBINIT,
+        ..Default::default()
+    };
+    if unsafe { ChooseColorW(&mut dialog) }.as_bool() {
+        Some(rgb_from_colorref(dialog.rgbResult))
+    } else {
+        None
+    }
 }
 
 fn scale_for_dpi(value: i32, dpi: u32) -> i32 {
@@ -205,8 +305,7 @@ unsafe fn foreground_is_fullscreen(overlay: HWND) -> bool {
 
 unsafe fn update_fullscreen_state(hwnd: HWND) {
     unsafe {
-        let suppress = SETTINGS
-            .get()
+        let suppress = settings_snapshot()
             .map(|settings| settings.fullscreen_hidden)
             .unwrap_or(true)
             && foreground_is_fullscreen(hwnd);
@@ -281,13 +380,21 @@ unsafe extern "system" fn foreground_event_proc(
 unsafe fn set_window_shape(hwnd: HWND, expanded: bool) {
     unsafe {
         let height = window_height(expanded);
+        let radius = match settings_snapshot()
+            .map(|settings| settings.shape)
+            .unwrap_or_default()
+        {
+            OverlayShape::Pill => 48,
+            OverlayShape::Rounded => 24,
+            OverlayShape::Square => 0,
+        };
         let region = CreateRoundRectRgn(
             0,
             0,
             dip(window_width(expanded)),
             dip(height),
-            dip(48),
-            dip(48),
+            dip(radius),
+            dip(radius),
         );
         if SetWindowRgn(hwnd, region, true) == 0 {
             let _ = DeleteObject(region);
@@ -354,9 +461,15 @@ unsafe fn draw_button(
 
 unsafe fn update_active_provider_timer(hwnd: HWND, enabled: bool) {
     unsafe {
-        let provider_active = ACTIVE_TAB.load(Ordering::SeqCst) != TAB_CLIPBOARD;
+        let active_tab = ACTIVE_TAB.load(Ordering::SeqCst);
+        let provider_active = matches!(active_tab, TAB_MEDIA | TAB_VOLUME | TAB_SYSTEM);
         if enabled && provider_active && IsWindowVisible(hwnd).as_bool() {
-            if SetTimer(hwnd, PROVIDER_TIMER_ID, PROVIDER_REFRESH_MS, None) == 0 {
+            let interval = if active_tab == TAB_SYSTEM {
+                SYSTEM_REFRESH_MS
+            } else {
+                PROVIDER_REFRESH_MS
+            };
+            if SetTimer(hwnd, PROVIDER_TIMER_ID, interval, None) == 0 {
                 eprintln!("Could not start the provider refresh timer.");
             }
             refresh_active_provider();
@@ -379,7 +492,31 @@ fn refresh_active_provider() {
             }
         }
         TAB_CLIPBOARD => {}
+        TAB_TIMER => {}
+        TAB_SHELF => {}
+        TAB_SYSTEM => {
+            if let Some(system) = SYSTEM.get() {
+                system.refresh();
+            }
+        }
+        TAB_SETTINGS => {}
         _ => ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst),
+    }
+}
+
+fn tab_at(x: i32, y: i32) -> Option<u32> {
+    if !(42..=70).contains(&y) {
+        return None;
+    }
+    match x {
+        12..=55 => Some(TAB_MEDIA),
+        64..=107 => Some(TAB_VOLUME),
+        116..=159 => Some(TAB_CLIPBOARD),
+        168..=211 => Some(TAB_TIMER),
+        220..=263 => Some(TAB_SYSTEM),
+        272..=315 => Some(TAB_SHELF),
+        324..=367 => Some(TAB_SETTINGS),
+        _ => None,
     }
 }
 
@@ -402,24 +539,319 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
     text
 }
 
-fn save_clipboard_setting(enabled: bool) -> bool {
-    let Some(mut settings) = SETTINGS.get().cloned() else {
-        CLIPBOARD_SETTING_ERROR.store(true, Ordering::SeqCst);
+fn settings_palette_index(x: i32, y: i32) -> Option<usize> {
+    let row = match y {
+        138..=166 => 0,
+        172..=200 => 1,
+        _ => return None,
+    };
+    let column = match x {
+        18..=100 => 0,
+        104..=186 => 1,
+        190..=272 => 2,
+        276..=358 => 3,
+        _ => return None,
+    };
+    Some(row * 4 + column)
+}
+
+fn with_countdown<T>(update: impl FnOnce(&mut CountdownTimer) -> T) -> T {
+    let countdown = COUNTDOWN.get_or_init(|| Mutex::new(CountdownTimer::default()));
+    let mut countdown = countdown
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(&mut countdown)
+}
+
+fn with_file_shelf<T>(update: impl FnOnce(&mut FileShelf) -> T) -> T {
+    let shelf = FILE_SHELF.get_or_init(|| Mutex::new(FileShelf::default()));
+    let mut shelf = shelf
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(&mut shelf)
+}
+
+unsafe fn dropped_paths(drop: HDROP) -> Vec<PathBuf> {
+    let count = unsafe { DragQueryFileW(drop, u32::MAX, None) }.min(MAX_SHELF_ITEMS as u32);
+    (0..count)
+        .filter_map(|index| {
+            let length = unsafe { DragQueryFileW(drop, index, None) } as usize;
+            if length == 0 {
+                return None;
+            }
+            let mut buffer = vec![0; length + 1];
+            let copied = unsafe { DragQueryFileW(drop, index, Some(&mut buffer)) } as usize;
+            (copied > 0 && copied <= length)
+                .then(|| PathBuf::from(OsString::from_wide(&buffer[..copied])))
+        })
+        .collect()
+}
+
+fn open_shelf_item(hwnd: HWND, index: usize) {
+    let path = with_file_shelf(|shelf| shelf.items().get(index).cloned());
+    if let Some(path) = path {
+        let hwnd = hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let operation = wstr("open");
+            let file = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect::<Vec<_>>();
+            let instance = unsafe {
+                ShellExecuteW(
+                    HWND::default(),
+                    PCWSTR(operation.as_ptr()),
+                    PCWSTR(file.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            let failed = (instance.0 as isize) <= 32;
+            let hwnd = HWND(hwnd as *mut c_void);
+            let _ = unsafe {
+                PostMessageW(
+                    hwnd,
+                    WM_SHELF_OPEN_RESULT,
+                    WPARAM(if failed { 1 } else { 0 }),
+                    LPARAM(0),
+                )
+            };
+        });
+    }
+}
+
+fn add_tray_icon(hwnd: HWND) -> bool {
+    let icon = match unsafe { LoadIconW(None, IDI_APPLICATION) } {
+        Ok(icon) => icon,
+        Err(error) => {
+            eprintln!("Could not load the tray icon: {error}");
+            return false;
+        }
+    };
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_TRAY_CALLBACK,
+        hIcon: icon,
+        ..Default::default()
+    };
+    let tip = wstr("SuperiorIsland");
+    data.szTip[..tip.len()].copy_from_slice(&tip);
+    let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool();
+    TRAY_ICON_ADDED.store(added, Ordering::SeqCst);
+    if !added {
+        eprintln!("Could not add the SuperiorIsland notification-area icon.");
+    }
+    added
+}
+
+fn remove_tray_icon(hwnd: HWND) {
+    if !TRAY_ICON_ADDED.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        ..Default::default()
+    };
+    if !unsafe { Shell_NotifyIconW(NIM_DELETE, &data) }.as_bool() {
+        eprintln!("Could not remove the SuperiorIsland notification-area icon.");
+    }
+}
+
+unsafe fn toggle_overlay(hwnd: HWND) {
+    unsafe {
+        if IsWindowVisible(hwnd).as_bool() {
+            update_active_provider_timer(hwnd, false);
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        } else {
+            position_overlay(hwnd);
+            set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
+            update_fullscreen_state(hwnd);
+        }
+    }
+}
+
+unsafe fn show_tray_menu(hwnd: HWND) {
+    unsafe {
+        let menu = match CreatePopupMenu() {
+            Ok(menu) => menu,
+            Err(error) => {
+                eprintln!("Could not create the notification-area menu: {error}");
+                return;
+            }
+        };
+        let show_label = wstr("Show / Hide SuperiorIsland");
+        let exit_label = wstr("Exit");
+        if let Err(error) = AppendMenuW(
+            menu,
+            MF_STRING,
+            TRAY_SHOW_COMMAND,
+            PCWSTR(show_label.as_ptr()),
+        ) {
+            eprintln!("Could not add the show command to the notification-area menu: {error}");
+            let _ = DestroyMenu(menu);
+            return;
+        }
+        if let Err(error) = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) {
+            eprintln!("Could not add the separator to the notification-area menu: {error}");
+            let _ = DestroyMenu(menu);
+            return;
+        }
+        if let Err(error) = AppendMenuW(
+            menu,
+            MF_STRING,
+            TRAY_EXIT_COMMAND,
+            PCWSTR(exit_label.as_ptr()),
+        ) {
+            eprintln!("Could not add the exit command to the notification-area menu: {error}");
+            let _ = DestroyMenu(menu);
+            return;
+        }
+        let mut point = POINT::default();
+        let _ = GetCursorPos(&mut point);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, hwnd, None);
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+    }
+}
+
+fn with_stopwatch<T>(update: impl FnOnce(&mut Stopwatch) -> T) -> T {
+    let stopwatch = STOPWATCH.get_or_init(|| Mutex::new(Stopwatch::default()));
+    let mut stopwatch = stopwatch
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(&mut stopwatch)
+}
+
+fn with_pomodoro<T>(update: impl FnOnce(&mut PomodoroTimer) -> T) -> T {
+    let pomodoro = POMODORO.get_or_init(|| Mutex::new(PomodoroTimer::default()));
+    let mut pomodoro = pomodoro
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(&mut pomodoro)
+}
+
+fn countdown_status(now: Instant) -> (u64, bool, bool) {
+    with_countdown(|countdown| {
+        (
+            countdown.remaining_seconds(now),
+            countdown.is_running(),
+            countdown.is_finished(),
+        )
+    })
+}
+
+fn stopwatch_status(now: Instant) -> (u64, bool) {
+    with_stopwatch(|stopwatch| (stopwatch.elapsed_seconds(now), stopwatch.is_running()))
+}
+
+fn format_timer(seconds: u64) -> String {
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn format_stopwatch(seconds: u64) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
+fn format_network_rate(bytes_per_second: u64) -> String {
+    if bytes_per_second >= 1024 * 1024 {
+        format!("{:.1} MB/s", bytes_per_second as f64 / (1024.0 * 1024.0))
+    } else if bytes_per_second >= 1024 {
+        format!("{:.0} KB/s", bytes_per_second as f64 / 1024.0)
+    } else {
+        format!("{bytes_per_second} B/s")
+    }
+}
+
+unsafe fn update_countdown_timer(hwnd: HWND) {
+    unsafe {
+        if with_countdown(|countdown| countdown.is_running())
+            || with_stopwatch(|stopwatch| stopwatch.is_running())
+            || with_pomodoro(|pomodoro| pomodoro.is_running())
+            || with_water_reminder(|reminder| reminder.is_running())
+        {
+            if SetTimer(hwnd, COUNTDOWN_TIMER_ID, 1000, None) == 0 {
+                eprintln!("Could not start the countdown timer.");
+            }
+        } else {
+            let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
+        }
+    }
+}
+
+fn save_startup_setting(enabled: bool) -> bool {
+    let previous = settings_snapshot()
+        .map(|settings| settings.start_with_windows)
+        .unwrap_or(false);
+    if let Err(code) = startup::set_enabled(enabled) {
+        eprintln!("Could not update the Windows startup entry (error {code}).");
+        STARTUP_SETTING_ERROR.store(true, Ordering::SeqCst);
+        return false;
+    }
+    if update_saved_settings(|settings| settings.start_with_windows = enabled) {
+        STARTUP_SETTING_ERROR.store(false, Ordering::SeqCst);
+        return true;
+    }
+    if let Err(code) = startup::set_enabled(previous) {
+        eprintln!("Could not restore the previous Windows startup entry (error {code}).");
+    }
+    STARTUP_SETTING_ERROR.store(true, Ordering::SeqCst);
+    false
+}
+
+fn settings_snapshot() -> Option<Settings> {
+    SETTINGS.get().map(|settings| {
+        settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    })
+}
+
+fn update_saved_settings(update: impl FnOnce(&mut Settings)) -> bool {
+    let Some(settings) = SETTINGS.get() else {
+        SETTINGS_SAVE_ERROR.store(true, Ordering::SeqCst);
         return false;
     };
+    let mut settings = settings
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous = settings.clone();
+    update(&mut settings);
+    if let Err(error) = settings.save() {
+        eprintln!("Could not save SuperiorIsland settings: {error}");
+        *settings = previous;
+        SETTINGS_SAVE_ERROR.store(true, Ordering::SeqCst);
+        return false;
+    }
+    SETTINGS_SAVE_ERROR.store(false, Ordering::SeqCst);
+    true
+}
+
+fn save_clipboard_setting(enabled: bool) -> bool {
     let Some(clipboard) = CLIPBOARD.get() else {
         CLIPBOARD_SETTING_ERROR.store(true, Ordering::SeqCst);
         return false;
     };
-    let previous_enabled = clipboard.snapshot().enabled;
-    clipboard.set_enabled(enabled);
-    settings.clipboard_enabled = enabled;
-    if let Err(error) = settings.save() {
-        eprintln!("Could not save clipboard setting: {error}");
-        clipboard.set_enabled(previous_enabled);
+    if !update_saved_settings(|settings| settings.clipboard_enabled = enabled) {
         CLIPBOARD_SETTING_ERROR.store(true, Ordering::SeqCst);
         return false;
     }
+    clipboard.set_enabled(enabled);
     CLIPBOARD_SETTING_ERROR.store(false, Ordering::SeqCst);
     true
 }
@@ -431,22 +863,36 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
+        let taskbar_created = TASKBAR_CREATED_MESSAGE.load(Ordering::SeqCst);
+        if taskbar_created != 0 && message == taskbar_created {
+            add_tray_icon(hwnd);
+            return LRESULT(0);
+        }
         match message {
             WM_DESTROY => {
+                let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
+                remove_tray_icon(hwnd);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
-            WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
-                if IsWindowVisible(hwnd).as_bool() {
-                    update_active_provider_timer(hwnd, false);
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                } else {
-                    position_overlay(hwnd);
-                    set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
-                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                    update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
-                    update_fullscreen_state(hwnd);
+            WM_TRAY_CALLBACK => {
+                match lparam.0 as u32 {
+                    WM_LBUTTONDBLCLK => toggle_overlay(hwnd),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => show_tray_menu(hwnd),
+                    _ => {}
                 }
+                LRESULT(0)
+            }
+            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_SHOW_COMMAND => {
+                toggle_overlay(hwnd);
+                LRESULT(0)
+            }
+            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_EXIT_COMMAND => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
+                toggle_overlay(hwnd);
                 LRESULT(0)
             }
             WM_FOREGROUND_CHANGED | WM_DISPLAYCHANGE => {
@@ -465,6 +911,22 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(clipboard) = CLIPBOARD.get() {
                     clipboard.clipboard_changed();
                 }
+                LRESULT(0)
+            }
+            WM_DROPFILES => {
+                let drop = HDROP(wparam.0 as *mut c_void);
+                let paths = dropped_paths(drop);
+                DragFinish(drop);
+                with_file_shelf(|shelf| {
+                    shelf.add(paths);
+                });
+                SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
+                let _ = InvalidateRect(hwnd, None, true);
+                LRESULT(0)
+            }
+            WM_SHELF_OPEN_RESULT => {
+                SHELF_OPEN_ERROR.store(wparam.0 != 0, Ordering::SeqCst);
+                let _ = InvalidateRect(hwnd, None, true);
                 LRESULT(0)
             }
             WM_DPICHANGED => {
@@ -487,68 +949,243 @@ unsafe extern "system" fn wnd_proc(
                     set_window_shape(hwnd, false);
                     position_overlay(hwnd);
                     update_active_provider_timer(hwnd, false);
-                } else if EXPANDED.load(Ordering::SeqCst) && (42..=70).contains(&y) {
-                    let tab = if (18..=126).contains(&x) {
-                        Some(TAB_MEDIA)
-                    } else if (136..=244).contains(&x) {
-                        Some(TAB_VOLUME)
-                    } else if (254..=362).contains(&x) {
-                        Some(TAB_CLIPBOARD)
-                    } else {
-                        None
-                    };
-                    if let Some(tab) = tab {
-                        ACTIVE_TAB.store(tab, Ordering::SeqCst);
-                        update_active_provider_timer(hwnd, true);
-                    }
                 } else if EXPANDED.load(Ordering::SeqCst) {
-                    match ACTIVE_TAB.load(Ordering::SeqCst) {
-                        TAB_MEDIA if (150..=194).contains(&y) => {
-                            if let Some(media) = MEDIA.get() {
-                                let action = if x < 130 {
-                                    TransportAction::Previous
-                                } else if x < 250 {
-                                    TransportAction::TogglePlayback
-                                } else {
-                                    TransportAction::Next
-                                };
-                                media.transport(action);
-                            }
+                    if (42..=70).contains(&y) {
+                        if let Some(tab) = tab_at(x, y) {
+                            ACTIVE_TAB.store(tab, Ordering::SeqCst);
+                            update_active_provider_timer(hwnd, true);
                         }
-                        TAB_VOLUME if (150..=194).contains(&y) => {
-                            if let Some(audio) = AUDIO.get() {
-                                let action = if x < 130 {
-                                    AudioAction::Down
-                                } else if x < 250 {
-                                    AudioAction::ToggleMute
-                                } else {
-                                    AudioAction::Up
-                                };
-                                audio.action(action);
-                            }
-                        }
-                        TAB_CLIPBOARD if (84..=118).contains(&y) => {
-                            if x < 235 {
-                                if let Some(clipboard) = CLIPBOARD.get() {
-                                    let enabled = clipboard.snapshot().enabled;
-                                    let _ = save_clipboard_setting(!enabled);
+                    } else {
+                        match ACTIVE_TAB.load(Ordering::SeqCst) {
+                            TAB_MEDIA if (150..=194).contains(&y) => {
+                                if let Some(media) = MEDIA.get() {
+                                    let action = if x < 130 {
+                                        TransportAction::Previous
+                                    } else if x < 250 {
+                                        TransportAction::TogglePlayback
+                                    } else {
+                                        TransportAction::Next
+                                    };
+                                    media.transport(action);
                                 }
-                            } else if let Some(clipboard) = CLIPBOARD.get() {
-                                clipboard.clear();
                             }
-                        }
-                        TAB_CLIPBOARD if (120..=191).contains(&y) => {
-                            let index = ((y - 120) / 18) as usize;
-                            if let Some(clipboard) = CLIPBOARD.get() {
-                                clipboard.delete(index);
+                            TAB_VOLUME if (150..=194).contains(&y) => {
+                                if let Some(audio) = AUDIO.get() {
+                                    let action = if x < 130 {
+                                        AudioAction::Down
+                                    } else if x < 250 {
+                                        AudioAction::ToggleMute
+                                    } else {
+                                        AudioAction::Up
+                                    };
+                                    audio.action(action);
+                                }
                             }
-                        }
-                        _ => {
-                            let expanded = false;
-                            EXPANDED.store(expanded, Ordering::SeqCst);
-                            set_window_shape(hwnd, expanded);
-                            position_overlay(hwnd);
-                            update_active_provider_timer(hwnd, expanded);
+                            TAB_CLIPBOARD if (84..=118).contains(&y) => {
+                                if x < 235 {
+                                    if let Some(clipboard) = CLIPBOARD.get() {
+                                        let enabled = clipboard.snapshot().enabled;
+                                        let _ = save_clipboard_setting(!enabled);
+                                    }
+                                } else if let Some(clipboard) = CLIPBOARD.get() {
+                                    clipboard.clear();
+                                }
+                            }
+                            TAB_CLIPBOARD if (120..=191).contains(&y) => {
+                                let index = ((y - 120) / 18) as usize;
+                                if let Some(clipboard) = CLIPBOARD.get() {
+                                    clipboard.delete(index);
+                                }
+                            }
+                            TAB_SHELF if (86..=114).contains(&y) && (278..=362).contains(&x) => {
+                                with_file_shelf(FileShelf::clear);
+                                SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
+                            }
+                            TAB_SHELF if (120..=191).contains(&y) => {
+                                open_shelf_item(hwnd, ((y - 120) / 18) as usize);
+                            }
+                            TAB_TIMER if (86..=114).contains(&y) => {
+                                let mode = match x {
+                                    22..=126 => Some(TIMER_MODE_COUNTDOWN),
+                                    138..=242 => Some(TIMER_MODE_STOPWATCH),
+                                    254..=358 => Some(TIMER_MODE_POMODORO),
+                                    _ => None,
+                                };
+                                if let Some(mode) = mode {
+                                    TIMER_MODE.store(mode, Ordering::SeqCst);
+                                }
+                            }
+                            TAB_SYSTEM if (198..=222).contains(&y) => {
+                                if (22..=246).contains(&x) {
+                                    with_water_reminder(|reminder| reminder.toggle(Instant::now()));
+                                    update_countdown_timer(hwnd);
+                                } else if (254..=358).contains(&x) {
+                                    with_water_reminder(WaterReminder::reset);
+                                    update_countdown_timer(hwnd);
+                                }
+                            }
+                            TAB_TIMER
+                                if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_COUNTDOWN
+                                    && (142..=170).contains(&y) =>
+                            {
+                                let minutes = match x {
+                                    22..=110 => Some(5),
+                                    140..=228 => Some(10),
+                                    258..=356 => Some(25),
+                                    _ => None,
+                                };
+                                if let Some(minutes) = minutes {
+                                    with_countdown(|timer| timer.select_minutes(minutes));
+                                    update_countdown_timer(hwnd);
+                                }
+                            }
+                            TAB_TIMER
+                                if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_COUNTDOWN
+                                    && (176..=210).contains(&y) =>
+                            {
+                                match x {
+                                    22..=110 => {
+                                        with_countdown(|timer| {
+                                            timer.adjust_minutes(-1, Instant::now())
+                                        });
+                                    }
+                                    140..=240 => {
+                                        with_countdown(|timer| {
+                                            if timer.is_finished() {
+                                                timer.reset();
+                                            }
+                                            timer.toggle(Instant::now());
+                                        });
+                                    }
+                                    258..=358 => {
+                                        with_countdown(|timer| {
+                                            timer.adjust_minutes(1, Instant::now())
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                                update_countdown_timer(hwnd);
+                            }
+                            TAB_TIMER
+                                if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_STOPWATCH
+                                    && (160..=202).contains(&y) =>
+                            {
+                                match x {
+                                    60..=160 => with_stopwatch(Stopwatch::reset),
+                                    220..=320 => {
+                                        with_stopwatch(|stopwatch| stopwatch.toggle(Instant::now()))
+                                    }
+                                    _ => {}
+                                }
+                                update_countdown_timer(hwnd);
+                            }
+                            TAB_TIMER
+                                if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_POMODORO
+                                    && (160..=202).contains(&y) =>
+                            {
+                                match x {
+                                    60..=160 => with_pomodoro(PomodoroTimer::reset),
+                                    220..=320 => {
+                                        with_pomodoro(|pomodoro| pomodoro.toggle(Instant::now()))
+                                    }
+                                    _ => {}
+                                }
+                                update_countdown_timer(hwnd);
+                            }
+                            TAB_SYSTEM | TAB_SHELF => {}
+                            TAB_SETTINGS if (86..=114).contains(&y) => {
+                                let page = match x {
+                                    22..=174 => Some(STYLE_PAGE_COLORS),
+                                    206..=358 => Some(STYLE_PAGE_OPTIONS),
+                                    _ => None,
+                                };
+                                if let Some(page) = page {
+                                    STYLE_PAGE.store(page, Ordering::SeqCst);
+                                }
+                            }
+                            TAB_SETTINGS
+                                if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_COLORS
+                                    && settings_palette_index(x, y).is_some() =>
+                            {
+                                let index = settings_palette_index(x, y).unwrap();
+                                if let Some(name) = theme::Theme::PRESET_NAMES.get(index) {
+                                    if let Some(next_theme) = theme::Theme::named(name) {
+                                        let _ = update_saved_settings(|settings| {
+                                            settings.theme = next_theme;
+                                        });
+                                    }
+                                }
+                            }
+                            TAB_SETTINGS
+                                if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_COLORS
+                                    && (202..=220).contains(&y)
+                                    && (18..=362).contains(&x) =>
+                            {
+                                let current = settings_snapshot()
+                                    .map(|settings| settings.theme.accent)
+                                    .unwrap_or_default();
+                                if let Some(accent) = choose_custom_accent(hwnd, current) {
+                                    update_saved_settings(|settings| {
+                                        settings.theme.accent = accent
+                                    });
+                                }
+                            }
+                            TAB_SETTINGS
+                                if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_OPTIONS
+                                    && (134..=162).contains(&y)
+                                    && (18..=362).contains(&x) =>
+                            {
+                                let enabled = !settings_snapshot()
+                                    .map(|settings| settings.fullscreen_hidden)
+                                    .unwrap_or(true);
+                                if update_saved_settings(|settings| {
+                                    settings.fullscreen_hidden = enabled;
+                                }) {
+                                    update_fullscreen_state(hwnd);
+                                }
+                            }
+                            TAB_SETTINGS
+                                if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_OPTIONS
+                                    && (166..=194).contains(&y)
+                                    && (18..=186).contains(&x) =>
+                            {
+                                let enabled = !settings_snapshot()
+                                    .map(|settings| settings.start_with_windows)
+                                    .unwrap_or(false);
+                                save_startup_setting(enabled);
+                            }
+                            TAB_SETTINGS
+                                if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_OPTIONS
+                                    && (166..=194).contains(&y)
+                                    && (194..=362).contains(&x) =>
+                            {
+                                let enabled = !settings_snapshot()
+                                    .map(|settings| settings.timer_alerts_enabled)
+                                    .unwrap_or(false);
+                                update_saved_settings(|settings| {
+                                    settings.timer_alerts_enabled = enabled;
+                                });
+                            }
+                            TAB_SETTINGS
+                                if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_OPTIONS
+                                    && (198..=220).contains(&y)
+                                    && (18..=362).contains(&x) =>
+                            {
+                                let shape = settings_snapshot()
+                                    .map(|settings| settings.shape.next())
+                                    .unwrap_or_default();
+                                if update_saved_settings(|settings| settings.shape = shape) {
+                                    set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
+                                }
+                            }
+                            TAB_SETTINGS => {}
+                            _ => {
+                                let expanded = false;
+                                EXPANDED.store(expanded, Ordering::SeqCst);
+                                set_window_shape(hwnd, expanded);
+                                position_overlay(hwnd);
+                                update_active_provider_timer(hwnd, expanded);
+                            }
                         }
                     }
                 } else {
@@ -572,16 +1209,46 @@ unsafe extern "system" fn wnd_proc(
                         audio.refresh();
                     }
                 }
+                if ACTIVE_TAB.load(Ordering::SeqCst) == TAB_SYSTEM {
+                    if let Some(system) = SYSTEM.get() {
+                        system.refresh();
+                    }
+                }
+                let _ = InvalidateRect(hwnd, None, true);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == COUNTDOWN_TIMER_ID => {
+                let now = Instant::now();
+                let countdown_finished = with_countdown(|timer| timer.tick(now));
+                let focus_phase_changed = with_pomodoro(|pomodoro| pomodoro.tick(now));
+                let water_reminder_due = with_water_reminder(|reminder| reminder.tick(now));
+                if water_reminder_due {
+                    show_water_notification(hwnd);
+                }
+                if (countdown_finished || focus_phase_changed || water_reminder_due)
+                    && settings_snapshot()
+                        .map(|settings| settings.timer_alerts_enabled)
+                        .unwrap_or(false)
+                {
+                    if let Err(error) = MessageBeep(MB_ICONASTERISK) {
+                        eprintln!("Could not play the timer completion sound: {error}");
+                    }
+                }
+                if !with_countdown(|timer| timer.is_running())
+                    && !with_stopwatch(|stopwatch| stopwatch.is_running())
+                    && !with_pomodoro(|pomodoro| pomodoro.is_running())
+                    && !with_water_reminder(|reminder| reminder.is_running())
+                {
+                    let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
+                }
                 let _ = InvalidateRect(hwnd, None, true);
                 LRESULT(0)
             }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
-                let theme = SETTINGS
-                    .get()
-                    .map(|settings| settings.theme)
-                    .unwrap_or_default();
+                let settings = settings_snapshot().unwrap_or_default();
+                let theme = settings.theme;
                 let expanded = EXPANDED.load(Ordering::SeqCst);
                 let rect = RECT {
                     left: 0,
@@ -623,39 +1290,46 @@ unsafe extern "system" fn wnd_proc(
                     .get()
                     .map(ClipboardClient::snapshot)
                     .unwrap_or_else(ClipboardSnapshot::default);
+                let system = SYSTEM
+                    .get()
+                    .map(SystemClient::snapshot)
+                    .unwrap_or_else(SystemSnapshot::default);
+                let shelf_items = with_file_shelf(|shelf| shelf.items().to_vec());
+                let (remaining_seconds, timer_running, timer_finished) =
+                    countdown_status(Instant::now());
+                let (elapsed_seconds, stopwatch_running) = stopwatch_status(Instant::now());
+                let (focus_phase, completed_focus_sessions, focus_remaining, focus_running) =
+                    with_pomodoro(|pomodoro| {
+                        (
+                            pomodoro.phase(),
+                            pomodoro.completed_focus_sessions(),
+                            pomodoro.remaining_seconds(Instant::now()),
+                            pomodoro.is_running(),
+                        )
+                    });
                 if expanded {
                     draw_text(dc, "SUPERIOR ISLAND", 42, 10, theme.text);
                     draw_button(dc, "HIDE", 296, 9, 66, 26, theme, false);
-                    draw_button(
-                        dc,
-                        "MEDIA",
-                        18,
-                        42,
-                        108,
-                        28,
-                        theme,
-                        ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA,
-                    );
-                    draw_button(
-                        dc,
-                        "VOLUME",
-                        136,
-                        42,
-                        108,
-                        28,
-                        theme,
-                        ACTIVE_TAB.load(Ordering::SeqCst) == TAB_VOLUME,
-                    );
-                    draw_button(
-                        dc,
-                        "CLIPBOARD",
-                        254,
-                        42,
-                        108,
-                        28,
-                        theme,
-                        ACTIVE_TAB.load(Ordering::SeqCst) == TAB_CLIPBOARD,
-                    );
+                    for (label, x, tab) in [
+                        ("MED", 12, TAB_MEDIA),
+                        ("VOL", 64, TAB_VOLUME),
+                        ("CLIP", 116, TAB_CLIPBOARD),
+                        ("TMR", 168, TAB_TIMER),
+                        ("SYS", 220, TAB_SYSTEM),
+                        ("FILE", 272, TAB_SHELF),
+                        ("STYLE", 324, TAB_SETTINGS),
+                    ] {
+                        draw_button(
+                            dc,
+                            label,
+                            x,
+                            42,
+                            44,
+                            28,
+                            theme,
+                            ACTIVE_TAB.load(Ordering::SeqCst) == tab,
+                        );
+                    }
                     let divider = RECT {
                         left: dip(18),
                         top: dip(78),
@@ -788,12 +1462,356 @@ unsafe extern "system" fn wnd_proc(
                                 theme.muted,
                             );
                         }
+                        TAB_TIMER => {
+                            let countdown_selected =
+                                TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_COUNTDOWN;
+                            let stopwatch_selected =
+                                TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_STOPWATCH;
+                            draw_button(
+                                dc,
+                                "COUNTDOWN",
+                                22,
+                                86,
+                                104,
+                                28,
+                                theme,
+                                countdown_selected,
+                            );
+                            draw_button(
+                                dc,
+                                "STOPWATCH",
+                                138,
+                                86,
+                                104,
+                                28,
+                                theme,
+                                stopwatch_selected,
+                            );
+                            draw_button(
+                                dc,
+                                "FOCUS",
+                                254,
+                                86,
+                                104,
+                                28,
+                                theme,
+                                TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_POMODORO,
+                            );
+                            if countdown_selected {
+                                draw_text(
+                                    dc,
+                                    if timer_finished {
+                                        "00:00 - COMPLETE".to_owned()
+                                    } else {
+                                        format_timer(remaining_seconds)
+                                    }
+                                    .as_str(),
+                                    22,
+                                    118,
+                                    theme.text,
+                                );
+                                draw_button(dc, "5 MIN", 22, 142, 88, 28, theme, false);
+                                draw_button(dc, "10 MIN", 140, 142, 88, 28, theme, false);
+                                draw_button(dc, "25 MIN", 258, 142, 98, 28, theme, false);
+                                draw_button(dc, "- 1 MIN", 22, 176, 88, 34, theme, false);
+                                draw_button(
+                                    dc,
+                                    if timer_finished {
+                                        "RESTART"
+                                    } else if timer_running {
+                                        "PAUSE"
+                                    } else {
+                                        "START"
+                                    },
+                                    140,
+                                    176,
+                                    100,
+                                    34,
+                                    theme,
+                                    timer_running,
+                                );
+                                draw_button(dc, "+ 1 MIN", 258, 176, 98, 34, theme, false);
+                            } else if stopwatch_selected {
+                                draw_text(
+                                    dc,
+                                    &format_stopwatch(elapsed_seconds),
+                                    22,
+                                    130,
+                                    theme.text,
+                                );
+                                draw_button(dc, "RESET", 60, 164, 100, 36, theme, false);
+                                draw_button(
+                                    dc,
+                                    if stopwatch_running {
+                                        "PAUSE"
+                                    } else {
+                                        "START / RESUME"
+                                    },
+                                    220,
+                                    164,
+                                    100,
+                                    36,
+                                    theme,
+                                    stopwatch_running,
+                                );
+                            } else {
+                                let title = match focus_phase {
+                                    FocusPhase::Focus => {
+                                        format!("FOCUS {}/4", completed_focus_sessions % 4 + 1)
+                                    }
+                                    FocusPhase::Break if completed_focus_sessions % 4 == 0 => {
+                                        "LONG BREAK".to_owned()
+                                    }
+                                    FocusPhase::Break => "SHORT BREAK".to_owned(),
+                                };
+                                draw_text(dc, &title, 22, 124, theme.accent);
+                                draw_text(dc, &format_timer(focus_remaining), 22, 145, theme.text);
+                                draw_button(dc, "RESET", 60, 164, 100, 36, theme, false);
+                                draw_button(
+                                    dc,
+                                    if focus_running { "PAUSE" } else { "START" },
+                                    220,
+                                    164,
+                                    100,
+                                    36,
+                                    theme,
+                                    focus_running,
+                                );
+                            }
+                        }
+                        TAB_SYSTEM => {
+                            let cpu = system
+                                .cpu_percent
+                                .map(|value| format!("CPU load: {value}%"))
+                                .unwrap_or_else(|| "CPU load: unavailable".to_owned());
+                            let memory = system
+                                .memory_percent
+                                .map(|value| format!("Memory in use: {value}%"))
+                                .unwrap_or_else(|| "Memory in use: unavailable".to_owned());
+                            let battery = match system.battery {
+                                BatteryStatus::Percent(value) => format!("Battery: {value}%"),
+                                BatteryStatus::NoBattery => "Battery: not detected".to_owned(),
+                                BatteryStatus::Unavailable => "Battery: unavailable".to_owned(),
+                            };
+                            let network = match (
+                                system.download_bytes_per_second,
+                                system.upload_bytes_per_second,
+                            ) {
+                                (Some(download), Some(upload)) => format!(
+                                    "Network RX {} TX {}",
+                                    format_network_rate(download),
+                                    format_network_rate(upload)
+                                ),
+                                _ => "Network throughput: unavailable".to_owned(),
+                            };
+                            draw_text(dc, "SYSTEM STATUS", 22, 89, theme.accent);
+                            draw_text(dc, &cpu, 22, 108, theme.text);
+                            draw_text(dc, &memory, 22, 132, theme.text);
+                            draw_text(dc, &battery, 22, 156, theme.text);
+                            draw_text(dc, &truncate_text(&network, 42), 22, 180, theme.text);
+                            let reminder_running =
+                                with_water_reminder(|reminder| reminder.is_running());
+                            let reminder_remaining = with_water_reminder(|reminder| {
+                                reminder.remaining_seconds(Instant::now())
+                            });
+                            let reminder_label = if reminder_running {
+                                format!("WATER IN {}", format_timer(reminder_remaining))
+                            } else if reminder_remaining < 60 * 60 {
+                                format!("RESUME WATER IN {}", format_timer(reminder_remaining))
+                            } else {
+                                "START HOURLY WATER REMINDER".to_owned()
+                            };
+                            draw_button(
+                                dc,
+                                &reminder_label,
+                                22,
+                                198,
+                                224,
+                                24,
+                                theme,
+                                reminder_running,
+                            );
+                            draw_button(dc, "RESET", 254, 198, 104, 24, theme, false);
+                        }
+                        TAB_SHELF => {
+                            draw_text(dc, "FILE SHELF", 22, 89, theme.accent);
+                            draw_button(dc, "CLEAR", 278, 86, 84, 28, theme, false);
+                            if shelf_items.is_empty() {
+                                draw_text(
+                                    dc,
+                                    "Drop up to 4 files onto the island.",
+                                    22,
+                                    132,
+                                    theme.text,
+                                );
+                                draw_text(
+                                    dc,
+                                    "Click a file below to open it.",
+                                    22,
+                                    156,
+                                    theme.muted,
+                                );
+                            } else {
+                                for (index, path) in shelf_items.iter().enumerate() {
+                                    let name = path
+                                        .file_name()
+                                        .unwrap_or(path.as_os_str())
+                                        .to_string_lossy();
+                                    draw_button(
+                                        dc,
+                                        &truncate_text(&name, 40),
+                                        22,
+                                        120 + index as i32 * 18,
+                                        336,
+                                        18,
+                                        theme,
+                                        false,
+                                    );
+                                }
+                            }
+                            if SHELF_OPEN_ERROR.load(Ordering::SeqCst) {
+                                draw_text(dc, "Could not open that item.", 22, 205, theme.warning);
+                            } else {
+                                draw_text(
+                                    dc,
+                                    "Paths stay in memory; no files are copied.",
+                                    22,
+                                    205,
+                                    theme.muted,
+                                );
+                            }
+                        }
+                        TAB_SETTINGS => {
+                            let colors_page =
+                                STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_COLORS;
+                            draw_button(dc, "COLORS", 22, 86, 152, 26, theme, colors_page);
+                            draw_button(dc, "OPTIONS", 206, 86, 152, 26, theme, !colors_page);
+                            draw_text(
+                                dc,
+                                if SETTINGS_SAVE_ERROR.load(Ordering::SeqCst) {
+                                    "Could not save settings."
+                                } else if !colors_page
+                                    && STARTUP_SETTING_ERROR.load(Ordering::SeqCst)
+                                {
+                                    "Could not update startup setting."
+                                } else if colors_page {
+                                    "Choose a color palette"
+                                } else {
+                                    "App behavior and shape"
+                                },
+                                20,
+                                120,
+                                theme.muted,
+                            );
+                            if colors_page {
+                                for (index, name) in theme::Theme::PRESET_NAMES.iter().enumerate() {
+                                    let column = (index % 4) as i32;
+                                    let row = (index / 4) as i32;
+                                    let x = 18 + column * 86;
+                                    let y = 138 + row * 34;
+                                    let selected = theme.preset_name() == Some(*name);
+                                    draw_button(
+                                        dc,
+                                        &name.to_uppercase(),
+                                        x,
+                                        y,
+                                        82,
+                                        28,
+                                        theme,
+                                        selected,
+                                    );
+                                }
+                                draw_button(
+                                    dc,
+                                    "CUSTOM ACCENT",
+                                    18,
+                                    202,
+                                    344,
+                                    24,
+                                    theme,
+                                    theme.preset_name().is_none(),
+                                );
+                            } else {
+                                draw_button(
+                                    dc,
+                                    if settings.fullscreen_hidden {
+                                        "HIDE IN FULLSCREEN: ON"
+                                    } else {
+                                        "HIDE IN FULLSCREEN: OFF"
+                                    },
+                                    18,
+                                    134,
+                                    344,
+                                    24,
+                                    theme,
+                                    settings.fullscreen_hidden,
+                                );
+                                draw_button(
+                                    dc,
+                                    if settings.start_with_windows {
+                                        "START WITH WINDOWS: ON"
+                                    } else {
+                                        "START WITH WINDOWS: OFF"
+                                    },
+                                    18,
+                                    166,
+                                    168,
+                                    24,
+                                    theme,
+                                    settings.start_with_windows,
+                                );
+                                draw_button(
+                                    dc,
+                                    if settings.timer_alerts_enabled {
+                                        "TIMER SOUND: ON"
+                                    } else {
+                                        "TIMER SOUND: OFF"
+                                    },
+                                    194,
+                                    166,
+                                    168,
+                                    24,
+                                    theme,
+                                    settings.timer_alerts_enabled,
+                                );
+                                draw_button(
+                                    dc,
+                                    &format!("OVERLAY SHAPE: {}", settings.shape.label()),
+                                    18,
+                                    198,
+                                    344,
+                                    24,
+                                    theme,
+                                    true,
+                                );
+                            }
+                        }
                         _ => {
                             ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
                         }
                     }
                 } else {
-                    let (title, subtitle) = if media.availability == Availability::Ready {
+                    let (title, subtitle) = if timer_finished {
+                        ("TIMER FINISHED".to_owned(), "Tap to restart".to_owned())
+                    } else if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_STOPWATCH {
+                        (
+                            "STOPWATCH".to_owned(),
+                            format!("Elapsed {}", format_stopwatch(elapsed_seconds)),
+                        )
+                    } else if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_POMODORO {
+                        (
+                            match focus_phase {
+                                FocusPhase::Focus => "FOCUS SESSION".to_owned(),
+                                FocusPhase::Break => "BREAK".to_owned(),
+                            },
+                            format!("Remaining {}", format_timer(focus_remaining)),
+                        )
+                    } else if timer_running {
+                        (
+                            "TIMER".to_owned(),
+                            format!("Remaining {}", format_timer(remaining_seconds)),
+                        )
+                    } else if media.availability == Availability::Ready {
                         (
                             media_title(&media),
                             truncate_text(
@@ -846,11 +1864,17 @@ fn main() {
     let mut settings = Settings::load();
     if let Some(index) = args.iter().position(|arg| arg == "--theme") {
         let Some(name) = args.get(index + 1) else {
-            eprintln!("Usage: superior-island --theme <midnight|ocean|sunset>");
+            eprintln!(
+                "Usage: superior-island --theme <{}>",
+                theme::Theme::PRESET_NAMES.join("|")
+            );
             return;
         };
         let Some(theme) = theme::Theme::named(name) else {
-            eprintln!("Unknown theme '{name}'. Choose midnight, ocean, or sunset.");
+            eprintln!(
+                "Unknown theme '{name}'. Choose one of: {}.",
+                theme::Theme::PRESET_NAMES.join(", ")
+            );
             return;
         };
         settings.theme = theme;
@@ -861,7 +1885,7 @@ fn main() {
         println!("Saved the {name} theme.");
         return;
     }
-    let _ = SETTINGS.set(settings.clone());
+    let _ = SETTINGS.set(Mutex::new(settings.clone()));
     let mut feature_modules = modules::defaults();
     for module in &mut feature_modules {
         module.on_enable(&settings);
@@ -910,6 +1934,7 @@ fn main() {
         }
         set_window_shape(hwnd, false);
         position_overlay(hwnd);
+        update_countdown_timer(hwnd);
 
         let mutex_name = wstr("Local\\SuperiorIsland.SingleInstance");
         let mutex = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()));
@@ -925,6 +1950,16 @@ fn main() {
         let (clipboard_client, _clipboard_worker) =
             ClipboardClient::start(settings.clipboard_enabled);
         let _ = CLIPBOARD.set(clipboard_client);
+        let (system_client, _system_worker) = SystemClient::start();
+        let _ = SYSTEM.set(system_client);
+        DragAcceptFiles(hwnd, BOOL(1));
+        let taskbar_created_name = wstr("TaskbarCreated");
+        let taskbar_created = RegisterWindowMessageW(PCWSTR(taskbar_created_name.as_ptr()));
+        if taskbar_created == 0 {
+            eprintln!("Could not register for notification-area recovery.");
+        }
+        TASKBAR_CREATED_MESSAGE.store(taskbar_created, Ordering::SeqCst);
+        add_tray_icon(hwnd);
         if let Err(error) = AddClipboardFormatListener(hwnd) {
             eprintln!("Could not register clipboard notifications: {error}");
         }
@@ -995,6 +2030,9 @@ fn main() {
         if let Some(clipboard) = CLIPBOARD.get() {
             clipboard.shutdown();
         }
+        if let Some(system) = SYSTEM.get() {
+            system.shutdown();
+        }
         drop(mutex);
     }
 
@@ -1004,8 +2042,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        COLLAPSED_HEIGHT, COLLAPSED_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH, is_shell_desktop_class,
-        rect_covers_monitor, scale_for_dpi, should_suppress_for_fullscreen, window_height,
+        COLLAPSED_HEIGHT, COLLAPSED_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH, TAB_MEDIA,
+        TAB_SETTINGS, TAB_SHELF, TAB_SYSTEM, colorref, format_network_rate, format_stopwatch,
+        is_shell_desktop_class, rect_covers_monitor, rgb_from_colorref, scale_for_dpi,
+        settings_palette_index, should_suppress_for_fullscreen, tab_at, window_height,
         window_width,
     };
     use windows::Win32::Foundation::RECT;
@@ -1062,5 +2102,41 @@ mod tests {
         assert_eq!(window_height(true), EXPANDED_HEIGHT);
         assert_eq!(window_width(false), COLLAPSED_WIDTH);
         assert_eq!(window_width(true), EXPANDED_WIDTH);
+    }
+
+    #[test]
+    fn style_palette_hit_targets_match_the_four_by_two_grid() {
+        assert_eq!(settings_palette_index(18, 138), Some(0));
+        assert_eq!(settings_palette_index(358, 200), Some(7));
+        assert_eq!(settings_palette_index(101, 149), None);
+        assert_eq!(settings_palette_index(200, 168), None);
+        assert_eq!(settings_palette_index(0, 130), None);
+    }
+
+    #[test]
+    fn tab_hit_targets_fit_without_overlapping() {
+        assert_eq!(tab_at(12, 42), Some(TAB_MEDIA));
+        assert_eq!(tab_at(220, 70), Some(TAB_SYSTEM));
+        assert_eq!(tab_at(272, 50), Some(TAB_SHELF));
+        assert_eq!(tab_at(324, 50), Some(TAB_SETTINGS));
+        assert_eq!(tab_at(58, 50), None);
+        assert_eq!(tab_at(200, 71), None);
+    }
+
+    #[test]
+    fn stopwatch_time_formats_as_hours_minutes_and_seconds() {
+        assert_eq!(format_stopwatch(3661), "01:01:01");
+    }
+
+    #[test]
+    fn custom_accent_color_survives_windows_colorref_conversion() {
+        assert_eq!(rgb_from_colorref(colorref(0x12_34_56)), 0x12_34_56);
+    }
+
+    #[test]
+    fn network_rates_use_readable_binary_units() {
+        assert_eq!(format_network_rate(512), "512 B/s");
+        assert_eq!(format_network_rate(1536), "2 KB/s");
+        assert_eq!(format_network_rate(1_572_864), "1.5 MB/s");
     }
 }
