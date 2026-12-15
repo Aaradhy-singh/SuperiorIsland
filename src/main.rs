@@ -1241,7 +1241,9 @@ unsafe extern "system" fn wnd_proc(
                 {
                     let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
                 }
-                let _ = InvalidateRect(hwnd, None, true);
+                if IsWindowVisible(hwnd).as_bool() {
+                    let _ = InvalidateRect(hwnd, None, true);
+                }
                 LRESULT(0)
             }
             WM_PAINT => {
