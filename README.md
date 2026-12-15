@@ -27,7 +27,9 @@ The repository currently contains a native Rust/Win32 MVP:
 - lock/unlock suppression driven by Windows session notifications
 - JSON settings in `%LOCALAPPDATA%\SuperiorIsland`
 - eight selectable color palettes, including a light theme, plus a native custom accent picker
-- Style subpages for colors and options, including fullscreen suppression, per-user startup, timer sound, and pill/rounded/square shapes
+- Style subpages for colors and options, including fullscreen suppression, per-user startup, timer sound, and pill/rounded/square/notch/floating shapes
+- double-buffered GDI rendering with DPI-scaled Segoe UI typography and immediate worker/clipboard updates
+- event-driven camera and microphone privacy indicators via Windows CapabilityAccessManager, plus Caps Lock / Num Lock state in the System tab
 - opt-in timer/focus completion sound, disabled by default
 - timer tab with countdown presets, stopwatch, and automatic focus/break cycles
 - optional hourly water reminder with pause/resume/reset and a Windows tray alert
@@ -42,7 +44,7 @@ The repository currently contains a native Rust/Win32 MVP:
   and saved under `%LOCALAPPDATA%\SuperiorIsland\`
 - explicit UTC due-time task reminders delivered through the notification-area icon
 - modular feature registry
-- headless `--selftest` mode
+- headless `--selftest` mode and live Windows `--probe` diagnostic mode
 
 The media provider uses Windows Global System Media Transport Controls on a
 background COM worker. It refreshes every 750 ms only while the Media tab is
@@ -74,7 +76,8 @@ it, and the Clear control removes the full history. Clipboard contents are
 never written to settings or logs. Live clipboard interaction has not been
 validated in this environment.
 
-Device events and Windows Notifications remain placeholders. Direct2D rendering,
+Device events and Windows Notifications remain placeholders; see
+[PACKAGING_SPIKE.md](PACKAGING_SPIKE.md) for the `UserNotificationListener` MSIX/signing feasibility evaluation. Direct2D rendering,
 adaptive refresh pacing, and a comprehensive settings center remain future work.
 The Style tab provides color and basic behavior/shape options, but not every
 planned app preference. DPI/monitor
@@ -100,6 +103,7 @@ Requirements:
 
 ```powershell
 cargo run -- --selftest
+cargo run -- --probe
 cargo run -- --theme ocean
 cargo build --release
 ```

@@ -62,15 +62,14 @@ user click, and keeps paths in memory without copying or persisting files.
 - [ ] clipboard image history
 - [x] bounded local file shelf with drag-in and click-to-open
 - [ ] notification opt-in listener
-- [ ] privacy camera/microphone indicators
+- [x] privacy camera/microphone indicators (event-driven CapabilityAccessManager watcher) and Caps/Num Lock state in System tab
 
 ## Phase 3: polish
 
 - [x] in-app palette picker with eight color themes
 - [x] custom accent color picker
 - [x] colors/options subpages in Style settings
-- [x] selectable pill, rounded-rectangle, and square overlay shapes
-- [ ] notch and floating-window shapes
+- [x] selectable pill, rounded-rectangle, square, notch, and floating overlay shapes
 - [ ] spring/settle animation curve
 - [ ] reduced-motion setting
 - [ ] multi-monitor follow cursor and per-monitor memory
@@ -97,19 +96,20 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [x] bounded local notes and plain-text checklist editor
 - [x] explicit UTC due-time task reminders through the notification-area icon
 - [ ] device status/events
-- [ ] event-driven volume/device alerts and lock-key status
+- [ ] event-driven volume/device alerts
+- [x] lock-key status (Caps/Num Lock in System tab)
 - [ ] Windows notification listener with explicit privacy controls
 - [ ] clipboard images/snippets with explicit opt-in, limits, and clear controls
 - [ ] onboarding, comprehensive settings center, and keyboard navigation
-- [ ] additional island shapes, reduced-motion option, and per-monitor placement
+- [ ] reduced-motion option and per-monitor placement
 - [ ] optional AI integrations only after the core modules and permission model
   are established
 
 The Windows notification listener is intentionally not exposed in the current
 portable executable: Microsoft's API requires a manifest capability and user
-permission, and the standalone binary has no package identity. Revisit this
-alongside an identity-bearing, appropriately signed package option; do not
-silently scrape notification contents from other applications.
+permission, and the standalone binary has no package identity. See
+[PACKAGING_SPIKE.md](PACKAGING_SPIKE.md) for the evaluated sparse/full MSIX path
+and signing requirements; do not silently scrape notification contents from other applications.
 
 Do not copy source code or assets from reference projects. Preserve the MIT
 license of SuperiorIsland and review third-party licenses before any reuse.
