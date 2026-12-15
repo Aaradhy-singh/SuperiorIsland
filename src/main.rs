@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod brightness;
 mod clipboard;
 mod media;
 mod modules;
@@ -12,6 +13,7 @@ mod theme;
 mod timer;
 
 use audio::{AudioAction, AudioAvailability, AudioClient, AudioSnapshot};
+use brightness::{BrightnessAction, BrightnessClient, BrightnessSnapshot};
 use clipboard::{ClipboardClient, ClipboardSnapshot};
 use media::{Availability, MediaClient, MediaSnapshot, PlaybackState, TransportAction};
 use settings::{OverlayShape, Settings};
@@ -85,6 +87,7 @@ static WAS_VISIBLE_BEFORE_LOCK: AtomicBool = AtomicBool::new(false);
 static SETTINGS: OnceLock<Mutex<Settings>> = OnceLock::new();
 static MEDIA: OnceLock<MediaClient> = OnceLock::new();
 static AUDIO: OnceLock<AudioClient> = OnceLock::new();
+static BRIGHTNESS: OnceLock<BrightnessClient> = OnceLock::new();
 static CLIPBOARD: OnceLock<ClipboardClient> = OnceLock::new();
 static FILE_SHELF: OnceLock<Mutex<FileShelf>> = OnceLock::new();
 static SYSTEM: OnceLock<SystemClient> = OnceLock::new();
@@ -472,14 +475,18 @@ unsafe fn update_active_provider_timer(hwnd: HWND, enabled: bool) {
             if SetTimer(hwnd, PROVIDER_TIMER_ID, interval, None) == 0 {
                 eprintln!("Could not start the provider refresh timer.");
             }
-            refresh_active_provider();
+            refresh_active_provider(hwnd);
         } else {
             let _ = KillTimer(hwnd, PROVIDER_TIMER_ID);
         }
     }
 }
 
-fn refresh_active_provider() {
+fn window_monitor_id(hwnd: HWND) -> isize {
+    unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize }
+}
+
+fn refresh_active_provider(hwnd: HWND) {
     match ACTIVE_TAB.load(Ordering::SeqCst) {
         TAB_MEDIA => {
             if let Some(media) = MEDIA.get() {
@@ -489,6 +496,9 @@ fn refresh_active_provider() {
         TAB_VOLUME => {
             if let Some(audio) = AUDIO.get() {
                 audio.refresh();
+            }
+            if let Some(brightness) = BRIGHTNESS.get() {
+                brightness.refresh(window_monitor_id(hwnd));
             }
         }
         TAB_CLIPBOARD => {}
@@ -1031,6 +1041,19 @@ unsafe extern "system" fn wnd_proc(
                                     audio.action(action);
                                 }
                             }
+                            TAB_VOLUME if (198..=222).contains(&y) => {
+                                if let Some(brightness) = BRIGHTNESS.get() {
+                                    if x < 130 {
+                                        brightness.action(
+                                            window_monitor_id(hwnd),
+                                            BrightnessAction::Down,
+                                        );
+                                    } else if x >= 258 {
+                                        brightness
+                                            .action(window_monitor_id(hwnd), BrightnessAction::Up);
+                                    }
+                                }
+                            }
                             TAB_CLIPBOARD if (84..=118).contains(&y) => {
                                 if x < 235 {
                                     if let Some(clipboard) = CLIPBOARD.get() {
@@ -1261,6 +1284,9 @@ unsafe extern "system" fn wnd_proc(
                     if let Some(audio) = AUDIO.get() {
                         audio.refresh();
                     }
+                    if let Some(brightness) = BRIGHTNESS.get() {
+                        brightness.refresh(window_monitor_id(hwnd));
+                    }
                 }
                 if ACTIVE_TAB.load(Ordering::SeqCst) == TAB_SYSTEM {
                     if let Some(system) = SYSTEM.get() {
@@ -1335,6 +1361,10 @@ unsafe extern "system" fn wnd_proc(
                     .get()
                     .map(AudioClient::snapshot)
                     .unwrap_or_else(AudioSnapshot::unavailable);
+                let brightness = BRIGHTNESS
+                    .get()
+                    .map(BrightnessClient::snapshot)
+                    .unwrap_or_else(BrightnessSnapshot::default);
                 let clipboard = CLIPBOARD
                     .get()
                     .map(ClipboardClient::snapshot)
@@ -1463,6 +1493,18 @@ unsafe extern "system" fn wnd_proc(
                                 audio.muted == Some(true),
                             );
                             draw_button(dc, "+ 5%", 258, 153, 100, 38, theme, false);
+                            draw_button(dc, "DIM", 22, 198, 100, 24, theme, false);
+                            draw_text(
+                                dc,
+                                &brightness
+                                    .percent
+                                    .map(|value| format!("BRIGHT {value}%"))
+                                    .unwrap_or_else(|| "BRIGHT N/A".to_owned()),
+                                140,
+                                204,
+                                theme.muted,
+                            );
+                            draw_button(dc, "BRIGHTEN", 258, 198, 100, 24, theme, false);
                         }
                         TAB_CLIPBOARD => {
                             draw_button(
@@ -1996,6 +2038,8 @@ fn main() {
         let _ = MEDIA.set(media_client);
         let (audio_client, _audio_worker) = AudioClient::start();
         let _ = AUDIO.set(audio_client);
+        let (brightness_client, _brightness_worker) = BrightnessClient::start();
+        let _ = BRIGHTNESS.set(brightness_client);
         let (clipboard_client, _clipboard_worker) =
             ClipboardClient::start(settings.clipboard_enabled);
         let _ = CLIPBOARD.set(clipboard_client);
@@ -2075,6 +2119,9 @@ fn main() {
         }
         if let Some(audio) = AUDIO.get() {
             audio.shutdown();
+        }
+        if let Some(brightness) = BRIGHTNESS.get() {
+            brightness.shutdown();
         }
         if let Some(clipboard) = CLIPBOARD.get() {
             clipboard.shutdown();

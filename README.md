@@ -34,6 +34,7 @@ The repository currently contains a native Rust/Win32 MVP:
 - privacy-safe defaults for clipboard and notifications
 - Windows media-session title/artist/status plus previous, play/pause, and next controls
 - Windows master output volume/mute state with 5% step and mute controls
+- Windows monitor brightness controls on displays that expose the standard monitor API
 - CPU, memory, battery, and aggregate network throughput in a dedicated System tab
 - explicit opt-in, text-only clipboard history with per-item delete and clear controls
 - local-only file shelf with drag-and-drop, four-item bound, click-to-open, and clear
@@ -51,7 +52,9 @@ Master volume and mute use Core Audio's default render endpoint on a separate
 COM worker. The default endpoint is re-enumerated on each Volume-tab refresh,
 so device changes are reflected on the next 750 ms update; volume controls
 only act after a user click. Physical audio-device behavior has not been
-validated in this environment.
+validated in this environment. Brightness controls target the overlay's
+current monitor and show unavailable when Windows or the display does not
+expose brightness control; physical monitor behavior has not been validated.
 
 System status uses Windows APIs on a background worker, refreshing once per
 second only while the System tab is open and visible. CPU and network rates need
