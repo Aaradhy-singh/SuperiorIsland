@@ -1,0 +1,99 @@
+# SuperiorIsland Architecture
+
+## Goal
+
+SuperiorIsland is a native, modular top-edge overlay with a minimal idle cost,
+monitor/DPI-safe positioning, and optional features that can be disabled
+without affecting the window or message loop.
+
+## Stack
+
+- Rust stable
+- Win32 window and input APIs
+- Direct2D and DirectWrite for the rendering path
+- Windows Media Control API for media sessions
+- Windows notification listener APIs
+- Win32 clipboard format listener
+- PDH/WMI/WinRT for hardware and privacy state
+- JSON local settings
+- SQLite only if a future module needs durable indexed history
+
+Rust is preferred over Electron and WPF for a desktop island because it avoids
+a browser/runtime process, keeps binary and memory overhead low, and permits
+strict ownership and panic boundaries around native callback code.
+
+## Runtime principles
+
+1. The overlay owns one native window and one Windows message loop.
+2. The message loop draws only while a transition or requested animation runs.
+3. A state provider can wake the UI, but providers do not own rendering.
+4. Every module has an enable/disable lifecycle and local data.
+5. A failed provider is isolated and must not shut down the overlay.
+6. Fullscreen apps, lock screen, presentation mode and focus mode can suppress
+   the expanded island and all nonessential popups.
+7. Clipboard and notification collection are opt-in.
+8. Clipboard text and image previews are local; no cloud sync by default.
+9. Windows theme, accent, monitor and DPI changes invalidate layout lazily.
+
+## Render pacing
+
+There are three states:
+
+- **Idle:** no frame work; wait for a Win32 message or state event.
+- **Animation:** target refresh rate, optionally adapting to the active monitor.
+- **Ambient:** low-frequency timer for content that visibly changes, such as
+  lyrics or a stopwatch.
+
+The frame loop must use high-resolution scheduling and must never poll every
+millisecond. It also must stop ambient timers while hidden or fullscreen.
+
+## Modules
+
+Core modules:
+
+- Media
+- Volume and brightness
+- Notifications
+- Clipboard
+- Shelf
+- Timer and stopwatch
+- System monitor
+- Calendar
+- Weather
+- Privacy indicators
+- Focus mode
+- Quick search
+
+Optional modules:
+
+- Lyrics
+- Battery and Bluetooth
+- App shortcuts
+- Tasks and reminders
+- File Drop
+- AI assistant
+- Coding-agent status
+- Pixel/mascot companion
+
+## Source synthesis
+
+| Source | Adopted idea | Not adopted |
+|---|---|---|
+| WinUltra | setup choices, no-admin model, memory trimming | WPF-only manual UI and 120/144 FPS fixed builds |
+| WindyLand | module trait, VSYNC pacing, layered Direct2D, per-state timers | full Rust feature set, because it is a separate MIT project |
+| Tomte | shelf/search/copy-text UX, privacy and settings detail | AI/provider execution until separately threat-modeled |
+| Windhawk island | themes, monitor selection, privacy dots, hardware dashboards | process-hook architecture and external module injection |
+| FluentFlyout | external volume/input separation, fullscreen suppression, native flyout UX | GPL source reuse until direct portions are isolated and licensed |
+
+## Glitch prevention rules
+
+- One window per overlay role; never create competing top-edge windows.
+- Register one global hotkey and release it on shutdown.
+- Use a single-instance mutex and named IPC for show/open-tab commands.
+- Coalesce clipboard, volume and battery events.
+- Never mutate UI state from worker threads; post events to the main thread.
+- Add a stale-event generation number for media sessions and notifications.
+- Hide before moving between monitors and recompute DPI/work-area first.
+- Recreate D3D/D2D resources on device-loss only, with an explicit fallback.
+- Keep popups below a bounded queue and replace same-key alerts.
+- Restore the previous foreground window behavior and never steal focus.
