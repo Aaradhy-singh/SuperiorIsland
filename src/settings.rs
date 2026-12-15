@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub theme: Theme,
     pub start_with_windows: bool,
@@ -18,9 +19,9 @@ impl Default for Settings {
             theme: Theme::default(),
             start_with_windows: false,
             fullscreen_hidden: true,
-            clipboard_enabled: true,
-            notifications_enabled: true,
-            target_fps: 144,
+            clipboard_enabled: false,
+            notifications_enabled: false,
+            target_fps: 60,
         }
     }
 }
@@ -38,14 +39,40 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        std::fs::read(Self::path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        match std::fs::read(Self::path()) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(settings) => settings,
+                Err(error) => {
+                    eprintln!("Could not parse SuperiorIsland settings: {error}");
+                    Self::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) => {
+                eprintln!("Could not read SuperiorIsland settings: {error}");
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(Self::dir())?;
-        std::fs::write(Self::path(), serde_json::to_vec_pretty(self).unwrap())
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        std::fs::write(Self::path(), bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn missing_fields_in_existing_settings_use_privacy_safe_defaults() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.clipboard_enabled);
+        assert!(!settings.notifications_enabled);
+        assert!(settings.fullscreen_hidden);
+        assert_eq!(settings.target_fps, 60);
     }
 }

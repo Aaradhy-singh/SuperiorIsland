@@ -4,26 +4,49 @@
 
 - [ ] Direct2D/DirectWrite rendering
 - [ ] layered click-through window
-- [ ] monitor and DPI discovery
-- [ ] safe fullscreen and lock-screen suppression
+- [x] foreground-monitor positioning and per-monitor DPI scaling
+- [x] foreground fullscreen suppression
+- [x] lock/unlock suppression via Windows session notifications
 - [ ] VSYNC/adaptive frame pacing
-- [ ] settings persistence
+- [x] settings persistence
 - [ ] tray menu and single-instance IPC
+
+The shell now includes a rounded expandable panel, persisted color presets,
+privacy-safe clipboard/notification defaults, and a headless self-test. The
+Media panel uses Windows GSMTC for current track metadata and playback controls,
+refreshing on a 1.5-second timer only while expanded and visible. It runs on a
+background COM worker; live media-player integration has not been verified.
+Master volume/mute state and 5% adjustment/mute controls use the default Core
+Audio render endpoint on a separate worker; default endpoint lookup repeats
+during active-panel refreshes. Physical audio-device behavior is unverified.
+The window follows the foreground app's monitor, scales layout dimensions on
+`WM_DPICHANGED`, and suppresses itself when foreground window bounds cover the
+monitor. Those monitor/fullscreen behaviors have geometry unit tests but still
+need physical multi-monitor and fullscreen integration testing. Lock/unlock
+notifications also suppress and restore the overlay; a locked-desktop test
+remains outstanding. Clipboard is now an explicit opt-in, text-only, bounded
+in-memory history with delete/clear controls; capture is disabled by default,
+clipboard contents are never persisted or logged, and live clipboard
+interaction remains unverified. System remains an explicitly planned
+placeholder.
 
 ## Phase 2: core utility
 
-- [ ] Windows media sessions
-- [ ] volume and mute change events
+- [x] Windows media sessions, track metadata, and transport controls
+- [x] Core Audio master volume/mute state and user controls
+- [ ] immediate volume/device event notifications
 - [ ] brightness controls
 - [ ] battery and network events
-- [ ] clipboard text/image history
+- [x] opt-in clipboard text history (bounded and memory-only)
+- [ ] clipboard image history
 - [ ] file shelf drag-in and drag-out
 - [ ] notification opt-in listener
 - [ ] privacy camera/microphone indicators
 
 ## Phase 3: polish
 
-- [ ] theme presets and custom accent
+- [x] theme presets
+- [ ] custom accent
 - [ ] pill, notch and floating-window shapes
 - [ ] spring/settle animation curve
 - [ ] reduced-motion setting
