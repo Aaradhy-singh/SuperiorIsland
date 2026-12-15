@@ -30,13 +30,18 @@ use windows::core::*;
 
 const CLASS_NAME: &str = "SuperiorIslandOverlay";
 const HOTKEY_ID: i32 = 1;
-const WINDOW_WIDTH: i32 = 420;
-const COLLAPSED_HEIGHT: i32 = 78;
-const EXPANDED_HEIGHT: i32 = 390;
+const COLLAPSED_WIDTH: i32 = 180;
+const EXPANDED_WIDTH: i32 = 380;
+const COLLAPSED_HEIGHT: i32 = 48;
+const EXPANDED_HEIGHT: i32 = 224;
+const TAB_MEDIA: u32 = 0;
+const TAB_VOLUME: u32 = 1;
+const TAB_CLIPBOARD: u32 = 2;
 const PROVIDER_TIMER_ID: usize = 2;
-const PROVIDER_REFRESH_MS: u32 = 1_500;
+const PROVIDER_REFRESH_MS: u32 = 750;
 const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
 static EXPANDED: AtomicBool = AtomicBool::new(false);
+static ACTIVE_TAB: AtomicU32 = AtomicU32::new(TAB_MEDIA);
 static DPI: AtomicU32 = AtomicU32::new(96);
 static FOREGROUND_HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 static FULLSCREEN_SUPPRESSED: AtomicBool = AtomicBool::new(false);
@@ -72,11 +77,46 @@ fn unscale(value: i32) -> i32 {
     ((value as i64 * 96) / DPI.load(Ordering::SeqCst).max(1) as i64) as i32
 }
 
+fn window_height(expanded: bool) -> i32 {
+    if expanded {
+        EXPANDED_HEIGHT
+    } else {
+        COLLAPSED_HEIGHT
+    }
+}
+
+fn window_width(expanded: bool) -> i32 {
+    if expanded {
+        EXPANDED_WIDTH
+    } else {
+        COLLAPSED_WIDTH
+    }
+}
+
 fn rect_covers_monitor(window: RECT, monitor: RECT) -> bool {
     window.left <= monitor.left
         && window.top <= monitor.top
         && window.right >= monitor.right
         && window.bottom >= monitor.bottom
+}
+
+fn is_shell_desktop_class(class_name: &str) -> bool {
+    [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    ]
+    .iter()
+    .any(|shell_class| class_name.eq_ignore_ascii_case(shell_class))
+}
+
+fn should_suppress_for_fullscreen(
+    suppression_enabled: bool,
+    shell_desktop_foreground: bool,
+    foreground_covers_monitor: bool,
+) -> bool {
+    suppression_enabled && !shell_desktop_foreground && foreground_covers_monitor
 }
 
 unsafe fn foreground_monitor_work_area(overlay: HWND) -> Option<RECT> {
@@ -102,8 +142,9 @@ unsafe fn foreground_monitor_work_area(overlay: HWND) -> Option<RECT> {
 
 unsafe fn position_overlay(hwnd: HWND) {
     unsafe {
-        let width = dip(WINDOW_WIDTH);
-        let height = dip(EXPANDED_HEIGHT);
+        let expanded = EXPANDED.load(Ordering::SeqCst);
+        let width = dip(window_width(expanded));
+        let height = dip(window_height(expanded));
         let (x, y) = foreground_monitor_work_area(hwnd)
             .map(|work| {
                 (
@@ -130,15 +171,35 @@ unsafe fn foreground_is_fullscreen(overlay: HWND) -> bool {
         if foreground.0.is_null() || foreground == overlay {
             return false;
         }
+        if foreground == GetDesktopWindow() || foreground == GetShellWindow() {
+            return false;
+        }
+        let mut class_buffer = [0u16; 64];
+        let class_length = GetClassNameW(foreground, &mut class_buffer);
+        let shell_class = class_length > 0
+            && is_shell_desktop_class(&String::from_utf16_lossy(
+                &class_buffer[..class_length as usize],
+            ));
         let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let mut window = RECT::default();
-        GetMonitorInfoW(monitor, &mut info).as_bool()
-            && GetWindowRect(foreground, &mut window).is_ok()
-            && rect_covers_monitor(window, info.rcMonitor)
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        let covers_monitor = GetMonitorInfoW(monitor, &mut info).as_bool()
+            && GetClientRect(foreground, &mut client).is_ok()
+            && ClientToScreen(foreground, &mut origin).as_bool()
+            && rect_covers_monitor(
+                RECT {
+                    left: client.left + origin.x,
+                    top: client.top + origin.y,
+                    right: client.right + origin.x,
+                    bottom: client.bottom + origin.y,
+                },
+                info.rcMonitor,
+            );
+        should_suppress_for_fullscreen(true, shell_class, covers_monitor)
     }
 }
 
@@ -219,12 +280,15 @@ unsafe extern "system" fn foreground_event_proc(
 
 unsafe fn set_window_shape(hwnd: HWND, expanded: bool) {
     unsafe {
-        let height = if expanded {
-            EXPANDED_HEIGHT
-        } else {
-            COLLAPSED_HEIGHT
-        };
-        let region = CreateRoundRectRgn(0, 0, dip(WINDOW_WIDTH), dip(height), dip(48), dip(48));
+        let height = window_height(expanded);
+        let region = CreateRoundRectRgn(
+            0,
+            0,
+            dip(window_width(expanded)),
+            dip(height),
+            dip(48),
+            dip(48),
+        );
         if SetWindowRgn(hwnd, region, true) == 0 {
             let _ = DeleteObject(region);
         }
@@ -239,21 +303,83 @@ unsafe fn draw_text(dc: HDC, text: &str, x: i32, y: i32, color: u32) {
     }
 }
 
+unsafe fn draw_button(
+    dc: HDC,
+    text: &str,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    theme: theme::Theme,
+    selected: bool,
+) {
+    unsafe {
+        let region = CreateRoundRectRgn(
+            dip(x),
+            dip(y),
+            dip(x + width),
+            dip(y + height),
+            dip(height),
+            dip(height),
+        );
+        let fill = CreateSolidBrush(colorref(if selected {
+            theme.accent
+        } else {
+            theme.background
+        }));
+        let _ = FillRgn(dc, region, fill);
+        let _ = DeleteObject(fill);
+        let _ = DeleteObject(region);
+
+        let units = text.encode_utf16().collect::<Vec<_>>();
+        let mut size = SIZE::default();
+        let measured = GetTextExtentPoint32W(dc, &units, &mut size).as_bool();
+        let text_x = if measured {
+            dip(x) + (dip(width) - size.cx) / 2
+        } else {
+            dip(x + 8)
+        };
+        let text_y = if measured {
+            dip(y) + (dip(height) - size.cy) / 2
+        } else {
+            dip(y + 5)
+        };
+        let _ = SetTextColor(
+            dc,
+            colorref(if selected { theme.surface } else { theme.text }),
+        );
+        let _ = TextOutW(dc, text_x, text_y, &units);
+    }
+}
+
 unsafe fn update_active_provider_timer(hwnd: HWND, enabled: bool) {
     unsafe {
-        if enabled && IsWindowVisible(hwnd).as_bool() {
+        let provider_active = ACTIVE_TAB.load(Ordering::SeqCst) != TAB_CLIPBOARD;
+        if enabled && provider_active && IsWindowVisible(hwnd).as_bool() {
             if SetTimer(hwnd, PROVIDER_TIMER_ID, PROVIDER_REFRESH_MS, None) == 0 {
-                eprintln!("Could not start the media refresh timer.");
+                eprintln!("Could not start the provider refresh timer.");
             }
-            if let Some(media) = MEDIA.get() {
-                media.refresh();
-            }
-            if let Some(audio) = AUDIO.get() {
-                audio.refresh();
-            }
+            refresh_active_provider();
         } else {
             let _ = KillTimer(hwnd, PROVIDER_TIMER_ID);
         }
+    }
+}
+
+fn refresh_active_provider() {
+    match ACTIVE_TAB.load(Ordering::SeqCst) {
+        TAB_MEDIA => {
+            if let Some(media) = MEDIA.get() {
+                media.refresh();
+            }
+        }
+        TAB_VOLUME => {
+            if let Some(audio) = AUDIO.get() {
+                audio.refresh();
+            }
+        }
+        TAB_CLIPBOARD => {}
+        _ => ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst),
     }
 }
 
@@ -264,7 +390,7 @@ fn media_title(snapshot: &MediaSnapshot) -> String {
         Availability::Ready if snapshot.title.is_empty() => "Title unavailable",
         Availability::Ready => &snapshot.title,
     };
-    truncate_text(title, 48)
+    truncate_text(title, 36)
 }
 
 fn truncate_text(value: &str, max_chars: usize) -> String {
@@ -318,6 +444,7 @@ unsafe extern "system" fn wnd_proc(
                     position_overlay(hwnd);
                     set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
                     update_fullscreen_state(hwnd);
                 }
                 LRESULT(0)
@@ -346,6 +473,7 @@ unsafe extern "system" fn wnd_proc(
                     DPI.store(new_dpi, Ordering::SeqCst);
                 }
                 set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
+                position_overlay(hwnd);
                 update_fullscreen_state(hwnd);
                 let _ = InvalidateRect(hwnd, None, true);
                 LRESULT(0)
@@ -354,46 +482,80 @@ unsafe extern "system" fn wnd_proc(
             WM_LBUTTONUP => {
                 let x = unscale((lparam.0 as u16) as i32);
                 let y = unscale(((lparam.0 >> 16) as i16) as i32);
-                if EXPANDED.load(Ordering::SeqCst) && (250..=272).contains(&y) {
-                    if x < 280 {
-                        if let Some(clipboard) = CLIPBOARD.get() {
-                            let enabled = clipboard.snapshot().enabled;
-                            let _ = save_clipboard_setting(!enabled);
+                if EXPANDED.load(Ordering::SeqCst) && (8..=34).contains(&y) && x >= 296 {
+                    EXPANDED.store(false, Ordering::SeqCst);
+                    set_window_shape(hwnd, false);
+                    position_overlay(hwnd);
+                    update_active_provider_timer(hwnd, false);
+                } else if EXPANDED.load(Ordering::SeqCst) && (42..=70).contains(&y) {
+                    let tab = if (18..=126).contains(&x) {
+                        Some(TAB_MEDIA)
+                    } else if (136..=244).contains(&x) {
+                        Some(TAB_VOLUME)
+                    } else if (254..=362).contains(&x) {
+                        Some(TAB_CLIPBOARD)
+                    } else {
+                        None
+                    };
+                    if let Some(tab) = tab {
+                        ACTIVE_TAB.store(tab, Ordering::SeqCst);
+                        update_active_provider_timer(hwnd, true);
+                    }
+                } else if EXPANDED.load(Ordering::SeqCst) {
+                    match ACTIVE_TAB.load(Ordering::SeqCst) {
+                        TAB_MEDIA if (150..=194).contains(&y) => {
+                            if let Some(media) = MEDIA.get() {
+                                let action = if x < 130 {
+                                    TransportAction::Previous
+                                } else if x < 250 {
+                                    TransportAction::TogglePlayback
+                                } else {
+                                    TransportAction::Next
+                                };
+                                media.transport(action);
+                            }
                         }
-                    } else if let Some(clipboard) = CLIPBOARD.get() {
-                        clipboard.clear();
-                    }
-                } else if EXPANDED.load(Ordering::SeqCst) && (286..=370).contains(&y) {
-                    let index = ((y - 286) / 20) as usize;
-                    if let Some(clipboard) = CLIPBOARD.get() {
-                        clipboard.delete(index);
-                    }
-                } else if EXPANDED.load(Ordering::SeqCst) && (145..=180).contains(&y) {
-                    if let Some(media) = MEDIA.get() {
-                        let action = if x < 142 {
-                            TransportAction::Previous
-                        } else if x < 278 {
-                            TransportAction::TogglePlayback
-                        } else {
-                            TransportAction::Next
-                        };
-                        media.transport(action);
-                    }
-                } else if EXPANDED.load(Ordering::SeqCst) && (205..=242).contains(&y) {
-                    if let Some(audio) = AUDIO.get() {
-                        let action = if x < 142 {
-                            AudioAction::Down
-                        } else if x < 278 {
-                            AudioAction::ToggleMute
-                        } else {
-                            AudioAction::Up
-                        };
-                        audio.action(action);
+                        TAB_VOLUME if (150..=194).contains(&y) => {
+                            if let Some(audio) = AUDIO.get() {
+                                let action = if x < 130 {
+                                    AudioAction::Down
+                                } else if x < 250 {
+                                    AudioAction::ToggleMute
+                                } else {
+                                    AudioAction::Up
+                                };
+                                audio.action(action);
+                            }
+                        }
+                        TAB_CLIPBOARD if (84..=118).contains(&y) => {
+                            if x < 235 {
+                                if let Some(clipboard) = CLIPBOARD.get() {
+                                    let enabled = clipboard.snapshot().enabled;
+                                    let _ = save_clipboard_setting(!enabled);
+                                }
+                            } else if let Some(clipboard) = CLIPBOARD.get() {
+                                clipboard.clear();
+                            }
+                        }
+                        TAB_CLIPBOARD if (120..=191).contains(&y) => {
+                            let index = ((y - 120) / 18) as usize;
+                            if let Some(clipboard) = CLIPBOARD.get() {
+                                clipboard.delete(index);
+                            }
+                        }
+                        _ => {
+                            let expanded = false;
+                            EXPANDED.store(expanded, Ordering::SeqCst);
+                            set_window_shape(hwnd, expanded);
+                            position_overlay(hwnd);
+                            update_active_provider_timer(hwnd, expanded);
+                        }
                     }
                 } else {
-                    let expanded = !EXPANDED.load(Ordering::SeqCst);
+                    let expanded = true;
                     EXPANDED.store(expanded, Ordering::SeqCst);
                     set_window_shape(hwnd, expanded);
+                    position_overlay(hwnd);
                     update_active_provider_timer(hwnd, expanded);
                 }
                 let _ = InvalidateRect(hwnd, None, true);
@@ -401,10 +563,14 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_TIMER if wparam.0 == PROVIDER_TIMER_ID => {
                 if let Some(media) = MEDIA.get() {
-                    media.refresh();
+                    if ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA {
+                        media.refresh();
+                    }
                 }
-                if let Some(audio) = AUDIO.get() {
-                    audio.refresh();
+                if ACTIVE_TAB.load(Ordering::SeqCst) == TAB_VOLUME {
+                    if let Some(audio) = AUDIO.get() {
+                        audio.refresh();
+                    }
                 }
                 let _ = InvalidateRect(hwnd, None, true);
                 LRESULT(0)
@@ -417,25 +583,29 @@ unsafe extern "system" fn wnd_proc(
                     .map(|settings| settings.theme)
                     .unwrap_or_default();
                 let expanded = EXPANDED.load(Ordering::SeqCst);
-                let height = if expanded {
-                    EXPANDED_HEIGHT
-                } else {
-                    COLLAPSED_HEIGHT
-                };
                 let rect = RECT {
                     left: 0,
                     top: 0,
-                    right: dip(WINDOW_WIDTH),
-                    bottom: dip(height),
+                    right: dip(window_width(expanded)),
+                    bottom: dip(window_height(expanded)),
                 };
                 let brush = CreateSolidBrush(colorref(theme.surface));
                 let _ = FillRect(dc, &rect, brush);
                 let _ = DeleteObject(brush);
-                let accent = RECT {
-                    left: dip(24),
-                    top: dip(22),
-                    right: dip(38),
-                    bottom: dip(36),
+                let accent = if expanded {
+                    RECT {
+                        left: dip(20),
+                        top: dip(17),
+                        right: dip(32),
+                        bottom: dip(29),
+                    }
+                } else {
+                    RECT {
+                        left: dip(15),
+                        top: dip(19),
+                        right: dip(25),
+                        bottom: dip(29),
+                    }
                 };
                 let accent_brush = CreateSolidBrush(colorref(theme.accent));
                 let _ = FillRect(dc, &accent, accent_brush);
@@ -453,122 +623,200 @@ unsafe extern "system" fn wnd_proc(
                     .get()
                     .map(ClipboardClient::snapshot)
                     .unwrap_or_else(ClipboardSnapshot::default);
-                let subtitle = if expanded {
-                    "Media, volume and opt-in clipboard - click above to collapse".to_owned()
-                } else if media.availability == Availability::Ready {
-                    media_title(&media)
-                } else {
-                    match media.availability {
-                        Availability::NoSession => "No active media session".to_owned(),
-                        Availability::Unavailable => "Media controls unavailable".to_owned(),
-                        Availability::Ready => "Media details unavailable".to_owned(),
-                    }
-                };
-                draw_text(dc, "SUPERIOR ISLAND", 52, 16, theme.text);
-                draw_text(dc, &subtitle, 52, 39, theme.muted);
                 if expanded {
+                    draw_text(dc, "SUPERIOR ISLAND", 42, 10, theme.text);
+                    draw_button(dc, "HIDE", 296, 9, 66, 26, theme, false);
+                    draw_button(
+                        dc,
+                        "MEDIA",
+                        18,
+                        42,
+                        108,
+                        28,
+                        theme,
+                        ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA,
+                    );
+                    draw_button(
+                        dc,
+                        "VOLUME",
+                        136,
+                        42,
+                        108,
+                        28,
+                        theme,
+                        ACTIVE_TAB.load(Ordering::SeqCst) == TAB_VOLUME,
+                    );
+                    draw_button(
+                        dc,
+                        "CLIPBOARD",
+                        254,
+                        42,
+                        108,
+                        28,
+                        theme,
+                        ACTIVE_TAB.load(Ordering::SeqCst) == TAB_CLIPBOARD,
+                    );
                     let divider = RECT {
-                        left: dip(22),
-                        top: dip(76),
-                        right: dip(WINDOW_WIDTH - 22),
-                        bottom: dip(77),
+                        left: dip(18),
+                        top: dip(78),
+                        right: dip(EXPANDED_WIDTH - 18),
+                        bottom: dip(79),
                     };
                     let divider_brush = CreateSolidBrush(colorref(theme.background));
                     let _ = FillRect(dc, &divider, divider_brush);
                     let _ = DeleteObject(divider_brush);
-                    draw_text(dc, "NOW PLAYING", 28, 88, theme.accent);
-                    draw_text(dc, &media_title(&media), 28, 109, theme.text);
-                    let playback = match media.playback {
-                        PlaybackState::Playing => "Playing",
-                        PlaybackState::Paused => "Paused",
-                        PlaybackState::Stopped => "Stopped",
-                        PlaybackState::Unknown => "Status unavailable",
-                    };
-                    let artist = if media.artist.is_empty() {
-                        "Artist unavailable"
-                    } else {
-                        &media.artist
-                    };
-                    let toggle_label = match media.playback {
-                        PlaybackState::Playing => "PAUSE",
-                        PlaybackState::Paused | PlaybackState::Stopped => "PLAY",
-                        PlaybackState::Unknown => "PLAY / PAUSE",
-                    };
-                    draw_text(
-                        dc,
-                        &truncate_text(&format!("{playback} - {artist}"), 52),
-                        28,
-                        130,
-                        theme.muted,
-                    );
-                    draw_text(dc, "< PREVIOUS", 28, 158, theme.accent);
-                    draw_text(dc, toggle_label, 175, 158, theme.text);
-                    draw_text(dc, "NEXT >", 310, 158, theme.accent);
-                    let volume_text = match audio.availability {
-                        AudioAvailability::Ready => {
-                            let volume = audio
-                                .volume_percent
-                                .map(|value| format!("{value}%"))
-                                .unwrap_or_else(|| "Unavailable".to_owned());
-                            let mute = match audio.muted {
-                                Some(true) => "Muted",
-                                Some(false) => "Unmuted",
-                                None => "Mute state unavailable",
+
+                    match ACTIVE_TAB.load(Ordering::SeqCst) {
+                        TAB_MEDIA => {
+                            let playback = match media.playback {
+                                PlaybackState::Playing => "Playing",
+                                PlaybackState::Paused => "Paused",
+                                PlaybackState::Stopped => "Stopped",
+                                PlaybackState::Unknown => "Status unavailable",
                             };
-                            format!("MASTER VOLUME: {volume} - {mute}")
+                            let artist = if media.artist.is_empty() {
+                                "Artist unavailable"
+                            } else {
+                                &media.artist
+                            };
+                            let toggle_label = match media.playback {
+                                PlaybackState::Playing => "PAUSE",
+                                PlaybackState::Paused | PlaybackState::Stopped => "PLAY",
+                                PlaybackState::Unknown => "PLAY / PAUSE",
+                            };
+                            draw_text(dc, "NOW PLAYING", 22, 89, theme.accent);
+                            draw_text(dc, &media_title(&media), 22, 111, theme.text);
+                            draw_text(
+                                dc,
+                                &truncate_text(&format!("{playback} - {artist}"), 42),
+                                22,
+                                132,
+                                theme.muted,
+                            );
+                            draw_button(dc, "PREVIOUS", 22, 153, 100, 38, theme, false);
+                            draw_button(
+                                dc,
+                                toggle_label,
+                                140,
+                                153,
+                                100,
+                                38,
+                                theme,
+                                media.playback == PlaybackState::Playing,
+                            );
+                            draw_button(dc, "NEXT", 258, 153, 100, 38, theme, false);
                         }
-                        AudioAvailability::Unavailable => {
-                            "MASTER VOLUME: OUTPUT UNAVAILABLE".to_owned()
+                        TAB_VOLUME => {
+                            let volume_text = match audio.availability {
+                                AudioAvailability::Ready => {
+                                    let volume = audio
+                                        .volume_percent
+                                        .map(|value| format!("{value}%"))
+                                        .unwrap_or_else(|| "Unavailable".to_owned());
+                                    let mute = match audio.muted {
+                                        Some(true) => "Muted",
+                                        Some(false) => "Unmuted",
+                                        None => "Mute state unavailable",
+                                    };
+                                    format!("{volume} - {mute}")
+                                }
+                                AudioAvailability::Unavailable => "Output unavailable".to_owned(),
+                            };
+                            draw_text(dc, "MASTER OUTPUT", 22, 89, theme.accent);
+                            draw_text(dc, &truncate_text(&volume_text, 42), 22, 117, theme.text);
+                            draw_button(dc, "- 5%", 22, 153, 100, 38, theme, false);
+                            draw_button(
+                                dc,
+                                if audio.muted == Some(true) {
+                                    "UNMUTE"
+                                } else {
+                                    "MUTE"
+                                },
+                                140,
+                                153,
+                                100,
+                                38,
+                                theme,
+                                audio.muted == Some(true),
+                            );
+                            draw_button(dc, "+ 5%", 258, 153, 100, 38, theme, false);
                         }
-                    };
-                    draw_text(dc, &volume_text, 28, 191, theme.text);
-                    draw_text(dc, "VOLUME -5%", 28, 224, theme.accent);
-                    draw_text(
-                        dc,
-                        if audio.muted == Some(true) {
-                            "UNMUTE"
-                        } else {
-                            "MUTE"
-                        },
-                        185,
-                        224,
-                        theme.text,
-                    );
-                    draw_text(dc, "VOLUME +5%", 300, 224, theme.accent);
-                    let clipboard_label = if CLIPBOARD_SETTING_ERROR.load(Ordering::SeqCst) {
-                        "Could not save clipboard setting"
-                    } else if clipboard.enabled {
-                        "CLIPBOARD CAPTURE: ON - CLICK TO DISABLE"
-                    } else {
-                        "CLIPBOARD CAPTURE: OFF - CLICK TO ENABLE"
-                    };
-                    draw_text(dc, clipboard_label, 28, 264, theme.accent);
-                    draw_text(dc, "CLEAR", 340, 264, theme.text);
-                    if clipboard.enabled {
-                        if clipboard.items.is_empty() {
-                            draw_text(dc, "No copied text yet.", 28, 287, theme.muted);
-                        } else {
-                            for (index, item) in clipboard.items.iter().enumerate() {
-                                let item = truncate_text(item, 54);
-                                draw_text(dc, &item, 28, 287 + (index as i32 * 20), theme.text);
+                        TAB_CLIPBOARD => {
+                            draw_button(
+                                dc,
+                                if clipboard.enabled {
+                                    "CAPTURE ON"
+                                } else {
+                                    "CAPTURE OFF"
+                                },
+                                20,
+                                86,
+                                210,
+                                30,
+                                theme,
+                                clipboard.enabled,
+                            );
+                            draw_button(dc, "CLEAR", 240, 86, 122, 30, theme, false);
+                            if CLIPBOARD_SETTING_ERROR.load(Ordering::SeqCst) {
+                                draw_text(dc, "Could not save setting.", 22, 128, theme.warning);
+                            } else if !clipboard.enabled {
+                                draw_text(
+                                    dc,
+                                    "Capture is off; clipboard is not read.",
+                                    22,
+                                    133,
+                                    theme.muted,
+                                );
+                            } else if clipboard.items.is_empty() {
+                                draw_text(dc, "No copied text yet.", 22, 133, theme.muted);
+                            } else {
+                                for (index, item) in clipboard.items.iter().enumerate() {
+                                    draw_text(
+                                        dc,
+                                        &truncate_text(item, 44),
+                                        22,
+                                        127 + index as i32 * 18,
+                                        theme.text,
+                                    );
+                                }
                             }
+                            draw_text(
+                                dc,
+                                "Text only - memory only - click item to delete",
+                                22,
+                                205,
+                                theme.muted,
+                            );
                         }
-                        draw_text(
-                            dc,
-                            "Memory only - click an item to delete",
-                            28,
-                            372,
-                            theme.muted,
-                        );
-                    } else {
-                        draw_text(
-                            dc,
-                            "Text only; history is memory-only and clears when disabled.",
-                            28,
-                            287,
-                            theme.muted,
-                        );
+                        _ => {
+                            ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
+                        }
                     }
+                } else {
+                    let (title, subtitle) = if media.availability == Availability::Ready {
+                        (
+                            media_title(&media),
+                            truncate_text(
+                                if media.artist.is_empty() {
+                                    "Tap to open controls"
+                                } else {
+                                    &media.artist
+                                },
+                                22,
+                            ),
+                        )
+                    } else {
+                        (
+                            "SUPERIOR ISLAND".to_owned(),
+                            match media.availability {
+                                Availability::NoSession => "Tap to open controls".to_owned(),
+                                Availability::Unavailable => "Media service unavailable".to_owned(),
+                                Availability::Ready => "Tap to open controls".to_owned(),
+                            },
+                        )
+                    };
+                    draw_text(dc, &truncate_text(&title, 19), 32, 6, theme.text);
+                    draw_text(dc, &truncate_text(&subtitle, 18), 32, 27, theme.muted);
                 }
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
@@ -646,10 +894,10 @@ fn main() {
             PCWSTR(class_name.as_ptr()),
             w!("SuperiorIsland"),
             WS_POPUP,
-            (GetSystemMetrics(SM_CXSCREEN) - dip(WINDOW_WIDTH)) / 2,
+            (GetSystemMetrics(SM_CXSCREEN) - dip(COLLAPSED_WIDTH)) / 2,
             dip(8),
-            dip(WINDOW_WIDTH),
-            dip(EXPANDED_HEIGHT),
+            dip(COLLAPSED_WIDTH),
+            dip(COLLAPSED_HEIGHT),
             None,
             None,
             instance,
@@ -755,7 +1003,11 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{rect_covers_monitor, scale_for_dpi};
+    use super::{
+        COLLAPSED_HEIGHT, COLLAPSED_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH, is_shell_desktop_class,
+        rect_covers_monitor, scale_for_dpi, should_suppress_for_fullscreen, window_height,
+        window_width,
+    };
     use windows::Win32::Foundation::RECT;
 
     #[test]
@@ -791,5 +1043,24 @@ mod tests {
             },
             monitor
         ));
+    }
+
+    #[test]
+    fn desktop_shell_is_never_suppressed_as_a_fullscreen_app() {
+        assert!(is_shell_desktop_class("Progman"));
+        assert!(is_shell_desktop_class("progman"));
+        assert!(is_shell_desktop_class("WorkerW"));
+        assert!(!is_shell_desktop_class("Chrome_WidgetWin_1"));
+        assert!(!should_suppress_for_fullscreen(true, true, true));
+        assert!(should_suppress_for_fullscreen(true, false, true));
+        assert!(!should_suppress_for_fullscreen(false, false, true));
+    }
+
+    #[test]
+    fn collapsed_pill_and_tabbed_panel_match_the_layout() {
+        assert_eq!(window_height(false), COLLAPSED_HEIGHT);
+        assert_eq!(window_height(true), EXPANDED_HEIGHT);
+        assert_eq!(window_width(false), COLLAPSED_WIDTH);
+        assert_eq!(window_width(true), EXPANDED_WIDTH);
     }
 }

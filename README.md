@@ -18,14 +18,15 @@ The repository currently contains a native Rust/Win32 MVP:
 
 - one-instance mutex
 - per-monitor DPI awareness
-- topmost, rounded overlay with collapsed and expanded views
+- compact, topmost rounded overlay (180x48 collapsed; 380x224 expanded, logical pixels)
+- separate Media, Volume, and Clipboard tabs instead of one tall stacked panel
 - `Ctrl+Alt+D` show/hide hotkey
 - foreground-monitor positioning with per-monitor DPI scaling
-- fullscreen suppression driven by foreground/window-size events
+- fullscreen suppression driven by foreground/window-size events, excluding Explorer desktop and shell windows
 - lock/unlock suppression driven by Windows session notifications
 - JSON settings in `%LOCALAPPDATA%\SuperiorIsland`
 - Midnight, Ocean, and Sunset color presets
-- opt-in-by-default privacy settings for clipboard and notifications
+- privacy-safe defaults for clipboard and notifications
 - Windows media-session title/artist/status plus previous, play/pause, and next controls
 - Windows master output volume/mute state with 5% step and mute controls
 - explicit opt-in, text-only clipboard history with per-item delete and clear controls
@@ -33,18 +34,19 @@ The repository currently contains a native Rust/Win32 MVP:
 - headless `--selftest` mode
 
 The media provider uses Windows Global System Media Transport Controls on a
-background COM worker. It refreshes every 1.5 seconds only while the island is
-expanded and visible; no-session and provider-unavailable states are shown
-without blocking the window thread. The integration has not been validated
-against a live media player/session in this environment.
+background COM worker. It refreshes every 750 ms only while the Media tab is
+active and the island is expanded and visible; no-session and provider-
+unavailable states are shown without blocking the window thread. The
+integration has not been validated against a live media player/session in this
+environment.
 
 Master volume and mute use Core Audio's default render endpoint on a separate
-COM worker. The default endpoint is re-enumerated on each active-panel refresh,
-so device changes are reflected on the next 1.5-second update; volume controls
+COM worker. The default endpoint is re-enumerated on each Volume-tab refresh,
+so device changes are reflected on the next 750 ms update; volume controls
 only act after a user click. Physical audio-device behavior has not been
 validated in this environment.
 
-Clipboard capture is off by default and can be enabled from the expanded panel.
+Clipboard capture is off by default and can be enabled from its separate tab.
 When enabled, clipboard notifications are handled by a worker that reads only
 Unicode text; history is limited to four items and 2 KiB per item, is held only
 in memory, and is cleared when capture is disabled. Clicking an item deletes
