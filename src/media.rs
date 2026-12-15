@@ -36,7 +36,7 @@ impl PlaybackState {
         match status {
             PLAYING_STATUS => Self::Playing,
             PAUSED_STATUS => Self::Paused,
-            0 | 1 | 2 | 3 => Self::Stopped,
+            0..=3 => Self::Stopped,
             _ => Self::Unknown,
         }
     }
@@ -102,7 +102,7 @@ pub struct MediaClient {
 }
 
 impl MediaClient {
-    pub fn start() -> (Self, JoinHandle<()>) {
+    pub fn start_with_notify(notify_hwnd: isize, notify_message: u32) -> (Self, JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(MediaSnapshot::no_session()));
         let refresh_queued = Arc::new(AtomicBool::new(false));
@@ -113,7 +113,12 @@ impl MediaClient {
             let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             if let Err(error) = initialized.ok() {
                 eprintln!("Could not initialize the media worker COM apartment: {error}");
-                publish(&worker_snapshot, MediaSnapshot::unavailable());
+                publish_and_notify(
+                    &worker_snapshot,
+                    MediaSnapshot::unavailable(),
+                    notify_hwnd,
+                    notify_message,
+                );
                 return;
             }
 
@@ -125,7 +130,12 @@ impl MediaClient {
                         match command {
                             WorkerCommand::Refresh => {
                                 worker_refresh_queued.store(false, Ordering::SeqCst);
-                                publish(&worker_snapshot, read_snapshot(&manager));
+                                publish_and_notify(
+                                    &worker_snapshot,
+                                    read_snapshot(&manager),
+                                    notify_hwnd,
+                                    notify_message,
+                                );
                             }
                             WorkerCommand::Transport(action) => {
                                 match send_transport(&manager, action) {
@@ -133,12 +143,27 @@ impl MediaClient {
                                         eprintln!(
                                             "The active media session rejected a transport action."
                                         );
-                                        publish(&worker_snapshot, read_snapshot(&manager));
+                                        publish_and_notify(
+                                            &worker_snapshot,
+                                            read_snapshot(&manager),
+                                            notify_hwnd,
+                                            notify_message,
+                                        );
                                     }
-                                    Ok(_) => publish(&worker_snapshot, read_snapshot(&manager)),
+                                    Ok(_) => publish_and_notify(
+                                        &worker_snapshot,
+                                        read_snapshot(&manager),
+                                        notify_hwnd,
+                                        notify_message,
+                                    ),
                                     Err(error) => {
                                         eprintln!("Media transport command failed: {error}");
-                                        publish(&worker_snapshot, MediaSnapshot::unavailable());
+                                        publish_and_notify(
+                                            &worker_snapshot,
+                                            MediaSnapshot::unavailable(),
+                                            notify_hwnd,
+                                            notify_message,
+                                        );
                                     }
                                 }
                             }
@@ -148,7 +173,12 @@ impl MediaClient {
                 }
                 Err(error) => {
                     eprintln!("Could not connect to Windows media sessions: {error}");
-                    publish(&worker_snapshot, MediaSnapshot::unavailable());
+                    publish_and_notify(
+                        &worker_snapshot,
+                        MediaSnapshot::unavailable(),
+                        notify_hwnd,
+                        notify_message,
+                    );
                 }
             }
 
@@ -195,14 +225,18 @@ impl MediaClient {
     }
 
     fn mark_unavailable(&self) {
-        publish(&self.snapshot, MediaSnapshot::unavailable());
+        let _ =
+            crate::modules::publish_if_changed(&self.snapshot, MediaSnapshot::unavailable(), 0, 0);
     }
 }
 
-fn publish(snapshot: &Mutex<MediaSnapshot>, next: MediaSnapshot) {
-    *snapshot
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+fn publish_and_notify(
+    snapshot: &Mutex<MediaSnapshot>,
+    next: MediaSnapshot,
+    notify_hwnd: isize,
+    notify_message: u32,
+) {
+    crate::modules::publish_if_changed(snapshot, next, notify_hwnd, notify_message);
 }
 
 fn read_snapshot(manager: &GlobalSystemMediaTransportControlsSessionManager) -> MediaSnapshot {

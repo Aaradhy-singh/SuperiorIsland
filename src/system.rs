@@ -65,7 +65,7 @@ pub struct SystemClient {
 }
 
 impl SystemClient {
-    pub fn start() -> (Self, JoinHandle<()>) {
+    pub fn start_with_notify(notify_hwnd: isize, notify_message: u32) -> (Self, JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(SystemSnapshot::default()));
         let refresh_queued = Arc::new(AtomicBool::new(false));
@@ -81,9 +81,12 @@ impl SystemClient {
                         worker_refresh_queued.store(false, Ordering::SeqCst);
                         let next =
                             read_snapshot(&mut previous_cpu, &mut previous_network, Instant::now());
-                        *worker_snapshot
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+                        crate::modules::publish_if_changed(
+                            &worker_snapshot,
+                            next,
+                            notify_hwnd,
+                            notify_message,
+                        );
                     }
                     WorkerCommand::Shutdown => break,
                 }
@@ -124,7 +127,7 @@ impl SystemClient {
 }
 
 fn filetime_value(value: FILETIME) -> u64 {
-    (u64::from(value.dwHighDateTime as u32) << 32) | u64::from(value.dwLowDateTime)
+    (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
 }
 
 fn cpu_usage(previous: Option<CpuTimes>, current: CpuTimes) -> Option<u8> {

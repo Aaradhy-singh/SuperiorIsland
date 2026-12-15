@@ -69,10 +69,10 @@ impl TaskReminderQueue {
             return false;
         }
         self.fired_order.push_back(key);
-        if self.fired_order.len() > MAX_FIRED_REMINDERS {
-            if let Some(oldest) = self.fired_order.pop_front() {
-                self.fired.remove(&oldest);
-            }
+        if self.fired_order.len() > MAX_FIRED_REMINDERS
+            && let Some(oldest) = self.fired_order.pop_front()
+        {
+            self.fired.remove(&oldest);
         }
         true
     }

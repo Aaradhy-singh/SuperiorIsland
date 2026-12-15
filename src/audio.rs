@@ -63,7 +63,7 @@ pub struct AudioClient {
 }
 
 impl AudioClient {
-    pub fn start() -> (Self, JoinHandle<()>) {
+    pub fn start_with_notify(notify_hwnd: isize, notify_message: u32) -> (Self, JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(AudioSnapshot::unavailable()));
         let refresh_queued = Arc::new(AtomicBool::new(false));
@@ -74,7 +74,12 @@ impl AudioClient {
             let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             if let Err(error) = initialized.ok() {
                 eprintln!("Could not initialize the audio worker COM apartment: {error}");
-                publish(&worker_snapshot, AudioSnapshot::unavailable());
+                publish_and_notify(
+                    &worker_snapshot,
+                    AudioSnapshot::unavailable(),
+                    notify_hwnd,
+                    notify_message,
+                );
                 return;
             }
 
@@ -84,7 +89,12 @@ impl AudioClient {
                 Ok(enumerator) => enumerator,
                 Err(error) => {
                     eprintln!("Could not connect to Core Audio: {error}");
-                    publish(&worker_snapshot, AudioSnapshot::unavailable());
+                    publish_and_notify(
+                        &worker_snapshot,
+                        AudioSnapshot::unavailable(),
+                        notify_hwnd,
+                        notify_message,
+                    );
                     unsafe { CoUninitialize() };
                     return;
                 }
@@ -94,13 +104,23 @@ impl AudioClient {
                 match command {
                     WorkerCommand::Refresh => {
                         worker_refresh_queued.store(false, Ordering::SeqCst);
-                        publish(&worker_snapshot, read_snapshot(&enumerator));
+                        publish_and_notify(
+                            &worker_snapshot,
+                            read_snapshot(&enumerator),
+                            notify_hwnd,
+                            notify_message,
+                        );
                     }
                     WorkerCommand::Action(action) => {
                         if let Err(error) = apply_action(&enumerator, action) {
                             eprintln!("Core Audio volume action failed: {error}");
                         }
-                        publish(&worker_snapshot, read_snapshot(&enumerator));
+                        publish_and_notify(
+                            &worker_snapshot,
+                            read_snapshot(&enumerator),
+                            notify_hwnd,
+                            notify_message,
+                        );
                     }
                     WorkerCommand::Shutdown => break,
                 }
@@ -149,14 +169,18 @@ impl AudioClient {
     }
 
     fn mark_unavailable(&self) {
-        publish(&self.snapshot, AudioSnapshot::unavailable());
+        let _ =
+            crate::modules::publish_if_changed(&self.snapshot, AudioSnapshot::unavailable(), 0, 0);
     }
 }
 
-fn publish(snapshot: &Mutex<AudioSnapshot>, next: AudioSnapshot) {
-    *snapshot
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+fn publish_and_notify(
+    snapshot: &Mutex<AudioSnapshot>,
+    next: AudioSnapshot,
+    notify_hwnd: isize,
+    notify_message: u32,
+) {
+    crate::modules::publish_if_changed(snapshot, next, notify_hwnd, notify_message);
 }
 
 fn volume_percent(value: f32) -> Option<u8> {

@@ -4,6 +4,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -163,15 +164,14 @@ fn save_active_text() -> bool {
             let mut reminder_refresh_failed = false;
             if ACTIVE_TAB.load(Ordering::SeqCst) {
                 let owner = HWND(TASKS_OWNER.load(Ordering::SeqCst) as *mut c_void);
-                if !owner.0.is_null() {
-                    if let Err(error) =
+                if !owner.0.is_null()
+                    && let Err(error) =
                         unsafe { PostMessageW(owner, WM_TASKS_CHANGED, WPARAM(0), LPARAM(0)) }
-                    {
-                        eprintln!(
-                            "Could not refresh task reminders after saving the checklist: {error}"
-                        );
-                        reminder_refresh_failed = true;
-                    }
+                {
+                    eprintln!(
+                        "Could not refresh task reminders after saving the checklist: {error}"
+                    );
+                    reminder_refresh_failed = true;
                 }
             }
             let message = if reminder_refresh_failed {
@@ -244,19 +244,6 @@ fn set_status(status: HWND, message: &str) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{MAX_NOTE_BYTES, MAX_NOTE_CHARS, text_within_limits};
-
-    #[test]
-    fn notes_and_checklists_share_utf8_and_utf16_limits() {
-        assert!(text_within_limits("local note"));
-        assert!(text_within_limits("- [ ] open task\n- [x] completed task"));
-        assert!(!text_within_limits(&"x".repeat(MAX_NOTE_CHARS + 1)));
-        assert!(!text_within_limits(&"é".repeat(MAX_NOTE_BYTES / 2 + 1)));
-    }
-}
-
 unsafe extern "system" fn notes_window_proc(
     hwnd: HWND,
     message: u32,
@@ -282,12 +269,13 @@ unsafe extern "system" fn notes_window_proc(
                         | ES_AUTOVSCROLL as u32
                         | WS_VSCROLL.0,
                 );
+                let gui_font = GetStockObject(DEFAULT_GUI_FONT);
                 let tab_style = WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0);
                 for (id, label, x) in [
                     (NOTES_TAB_ID, w!("NOTES"), 12),
                     (TASKS_TAB_ID, w!("TASKS"), 98),
                 ] {
-                    if let Err(error) = CreateWindowExW(
+                    match CreateWindowExW(
                         WINDOW_EX_STYLE(0),
                         w!("BUTTON"),
                         label,
@@ -301,8 +289,18 @@ unsafe extern "system" fn notes_window_proc(
                         instance,
                         None,
                     ) {
-                        eprintln!("Could not create the notes/tasks tab button: {error}");
-                        return LRESULT(-1);
+                        Ok(button) => {
+                            let _ = SendMessageW(
+                                button,
+                                WM_SETFONT,
+                                WPARAM(gui_font.0 as usize),
+                                LPARAM(1),
+                            );
+                        }
+                        Err(error) => {
+                            eprintln!("Could not create the notes/tasks tab button: {error}");
+                            return LRESULT(-1);
+                        }
                     }
                 }
                 let edit = CreateWindowExW(
@@ -324,6 +322,7 @@ unsafe extern "system" fn notes_window_proc(
                     return LRESULT(-1);
                 };
                 NOTES_EDIT.store(edit.0 as isize, Ordering::SeqCst);
+                let _ = SendMessageW(edit, WM_SETFONT, WPARAM(gui_font.0 as usize), LPARAM(1));
                 let limit = WPARAM(MAX_NOTE_CHARS);
                 let _ = SendMessageW(edit, EM_SETLIMITTEXT, limit, LPARAM(0));
                 if let Some(text) = INITIAL_TEXT.get() {
@@ -354,6 +353,7 @@ unsafe extern "system" fn notes_window_proc(
                     return LRESULT(-1);
                 };
                 NOTES_STATUS.store(status.0 as isize, Ordering::SeqCst);
+                let _ = SendMessageW(status, WM_SETFONT, WPARAM(gui_font.0 as usize), LPARAM(1));
                 if ACTIVE_LOAD_ERROR.load(Ordering::SeqCst) {
                     set_status(
                         status,
@@ -364,7 +364,7 @@ unsafe extern "system" fn notes_window_proc(
                 let save_style = WINDOW_STYLE(
                     WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
                 );
-                if let Err(error) = CreateWindowExW(
+                match CreateWindowExW(
                     WINDOW_EX_STYLE(0),
                     w!("BUTTON"),
                     w!("SAVE"),
@@ -378,10 +378,20 @@ unsafe extern "system" fn notes_window_proc(
                     instance,
                     None,
                 ) {
-                    eprintln!("Could not create the quick notes Save button: {error}");
-                    return LRESULT(-1);
+                    Ok(button) => {
+                        let _ = SendMessageW(
+                            button,
+                            WM_SETFONT,
+                            WPARAM(gui_font.0 as usize),
+                            LPARAM(1),
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!("Could not create the quick notes Save button: {error}");
+                        return LRESULT(-1);
+                    }
                 }
-                if let Err(error) = CreateWindowExW(
+                match CreateWindowExW(
                     WINDOW_EX_STYLE(0),
                     w!("BUTTON"),
                     w!("CLOSE"),
@@ -395,8 +405,18 @@ unsafe extern "system" fn notes_window_proc(
                     instance,
                     None,
                 ) {
-                    eprintln!("Could not create the quick notes Close button: {error}");
-                    return LRESULT(-1);
+                    Ok(button) => {
+                        let _ = SendMessageW(
+                            button,
+                            WM_SETFONT,
+                            WPARAM(gui_font.0 as usize),
+                            LPARAM(1),
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!("Could not create the quick notes Close button: {error}");
+                        return LRESULT(-1);
+                    }
                 }
                 LRESULT(0)
             }
@@ -458,5 +478,18 @@ unsafe extern "system" fn notes_window_proc(
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_NOTE_BYTES, MAX_NOTE_CHARS, text_within_limits};
+
+    #[test]
+    fn notes_and_checklists_share_utf8_and_utf16_limits() {
+        assert!(text_within_limits("local note"));
+        assert!(text_within_limits("- [ ] open task\n- [x] completed task"));
+        assert!(!text_within_limits(&"x".repeat(MAX_NOTE_CHARS + 1)));
+        assert!(!text_within_limits(&"é".repeat(MAX_NOTE_BYTES / 2 + 1)));
     }
 }

@@ -34,7 +34,7 @@ pub struct BrightnessClient {
 }
 
 impl BrightnessClient {
-    pub fn start() -> (Self, JoinHandle<()>) {
+    pub fn start_with_notify(notify_hwnd: isize, notify_message: u32) -> (Self, JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(BrightnessSnapshot::default()));
         let refresh_queued = Arc::new(AtomicBool::new(false));
@@ -46,13 +46,23 @@ impl BrightnessClient {
                 match command {
                     WorkerCommand::Refresh(monitor) => {
                         worker_refresh_queued.store(false, Ordering::SeqCst);
-                        publish(&worker_snapshot, read_snapshot(monitor));
+                        publish_and_notify(
+                            &worker_snapshot,
+                            read_snapshot(monitor),
+                            notify_hwnd,
+                            notify_message,
+                        );
                     }
                     WorkerCommand::Action(monitor, action) => {
                         if !adjust_brightness(monitor, action) {
                             eprintln!("The current monitor rejected the brightness adjustment.");
                         }
-                        publish(&worker_snapshot, read_snapshot(monitor));
+                        publish_and_notify(
+                            &worker_snapshot,
+                            read_snapshot(monitor),
+                            notify_hwnd,
+                            notify_message,
+                        );
                     }
                     WorkerCommand::Shutdown => break,
                 }
@@ -84,7 +94,12 @@ impl BrightnessClient {
             && self.sender.send(WorkerCommand::Refresh(monitor)).is_err()
         {
             self.refresh_queued.store(false, Ordering::SeqCst);
-            publish(&self.snapshot, BrightnessSnapshot::default());
+            let _ = crate::modules::publish_if_changed(
+                &self.snapshot,
+                BrightnessSnapshot::default(),
+                0,
+                0,
+            );
         }
     }
 
@@ -94,7 +109,12 @@ impl BrightnessClient {
             .send(WorkerCommand::Action(monitor, action))
             .is_err()
         {
-            publish(&self.snapshot, BrightnessSnapshot::default());
+            let _ = crate::modules::publish_if_changed(
+                &self.snapshot,
+                BrightnessSnapshot::default(),
+                0,
+                0,
+            );
         }
     }
 
@@ -103,10 +123,13 @@ impl BrightnessClient {
     }
 }
 
-fn publish(snapshot: &Mutex<BrightnessSnapshot>, next: BrightnessSnapshot) {
-    *snapshot
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+fn publish_and_notify(
+    snapshot: &Mutex<BrightnessSnapshot>,
+    next: BrightnessSnapshot,
+    notify_hwnd: isize,
+    notify_message: u32,
+) {
+    crate::modules::publish_if_changed(snapshot, next, notify_hwnd, notify_message);
 }
 
 fn read_snapshot(monitor: isize) -> BrightnessSnapshot {

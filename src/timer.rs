@@ -243,7 +243,7 @@ impl PomodoroTimer {
             FocusPhase::Focus => {
                 self.completed_focus_sessions += 1;
                 self.phase = FocusPhase::Break;
-                let break_minutes = if self.completed_focus_sessions % 4 == 0 {
+                let break_minutes = if self.completed_focus_sessions.is_multiple_of(4) {
                     15
                 } else {
                     5

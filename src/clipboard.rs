@@ -34,7 +34,16 @@ pub struct ClipboardClient {
 }
 
 impl ClipboardClient {
+    #[cfg(test)]
     pub fn start(enabled: bool) -> (Self, JoinHandle<()>) {
+        Self::start_with_notify(enabled, 0, 0)
+    }
+
+    pub fn start_with_notify(
+        enabled: bool,
+        notify_hwnd: isize,
+        notify_message: u32,
+    ) -> (Self, JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel();
         let enabled = Arc::new(AtomicBool::new(enabled));
         let capture_queued = Arc::new(AtomicBool::new(false));
@@ -50,12 +59,15 @@ impl ClipboardClient {
                 match command {
                     WorkerCommand::Capture => {
                         worker_queued.store(false, Ordering::SeqCst);
-                        capture_if_enabled(
+                        let captured = capture_if_enabled(
                             &worker_enabled,
                             &worker_gate,
                             &worker_history,
                             || unsafe { read_clipboard_text() },
                         );
+                        if captured {
+                            crate::modules::notify_window(notify_hwnd, notify_message);
+                        }
                     }
                     WorkerCommand::Shutdown => break,
                 }
@@ -151,35 +163,36 @@ fn capture_if_enabled(
     capture_gate: &Mutex<()>,
     history: &Mutex<VecDeque<String>>,
     read: impl FnOnce() -> Option<String>,
-) {
+) -> bool {
     let _capture_guard = capture_gate
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !enabled.load(Ordering::SeqCst) {
-        return;
+        return false;
     }
     let Some(text) = read() else {
-        return;
+        return false;
     };
     if !enabled.load(Ordering::SeqCst) {
-        return;
+        return false;
     }
     let text = bound_text(&text);
     if text.is_empty() {
-        return;
+        return false;
     }
 
     let mut history = history
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !enabled.load(Ordering::SeqCst) {
-        return;
+        return false;
     }
     if history.front() == Some(&text) {
-        return;
+        return false;
     }
     history.push_front(text);
     history.truncate(MAX_HISTORY_ITEMS);
+    true
 }
 
 fn bound_text(text: &str) -> String {

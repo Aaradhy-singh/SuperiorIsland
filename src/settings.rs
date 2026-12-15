@@ -9,6 +9,8 @@ pub enum OverlayShape {
     Pill,
     Rounded,
     Square,
+    Notch,
+    Floating,
 }
 
 impl OverlayShape {
@@ -16,7 +18,9 @@ impl OverlayShape {
         match self {
             Self::Pill => Self::Rounded,
             Self::Rounded => Self::Square,
-            Self::Square => Self::Pill,
+            Self::Square => Self::Notch,
+            Self::Notch => Self::Floating,
+            Self::Floating => Self::Pill,
         }
     }
 
@@ -25,6 +29,25 @@ impl OverlayShape {
             Self::Pill => "PILL",
             Self::Rounded => "ROUNDED",
             Self::Square => "SQUARE",
+            Self::Notch => "NOTCH",
+            Self::Floating => "FLOATING",
+        }
+    }
+
+    pub fn top_offset_dip(self) -> i32 {
+        match self {
+            Self::Notch => 0,
+            Self::Floating => 14,
+            Self::Pill | Self::Rounded | Self::Square => 8,
+        }
+    }
+
+    pub fn corner_radius_dip(self) -> i32 {
+        match self {
+            Self::Pill => 48,
+            Self::Rounded | Self::Floating => 24,
+            Self::Notch => 28,
+            Self::Square => 0,
         }
     }
 }
@@ -113,6 +136,10 @@ mod tests {
     fn overlay_shape_selector_cycles_through_all_shapes() {
         assert_eq!(OverlayShape::Pill.next(), OverlayShape::Rounded);
         assert_eq!(OverlayShape::Rounded.next(), OverlayShape::Square);
-        assert_eq!(OverlayShape::Square.next(), OverlayShape::Pill);
+        assert_eq!(OverlayShape::Square.next(), OverlayShape::Notch);
+        assert_eq!(OverlayShape::Notch.next(), OverlayShape::Floating);
+        assert_eq!(OverlayShape::Floating.next(), OverlayShape::Pill);
+        assert_eq!(OverlayShape::Notch.top_offset_dip(), 0);
+        assert!(OverlayShape::Floating.top_offset_dip() > OverlayShape::Pill.top_offset_dip());
     }
 }
