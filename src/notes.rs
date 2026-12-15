@@ -91,7 +91,7 @@ fn register_class() -> bool {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(notes_window_proc),
             hInstance: HINSTANCE(instance.0),
-            hCursor: LoadCursorW(None, IDC_IBEAM).unwrap_or_default(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: NOTES_WINDOW_CLASS,
             ..Default::default()
         };
@@ -273,7 +273,7 @@ unsafe extern "system" fn notes_window_proc(
                 let save_style = WINDOW_STYLE(
                     WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
                 );
-                let _ = CreateWindowExW(
+                if let Err(error) = CreateWindowExW(
                     WINDOW_EX_STYLE(0),
                     w!("BUTTON"),
                     w!("SAVE"),
@@ -286,8 +286,11 @@ unsafe extern "system" fn notes_window_proc(
                     HMENU(NOTE_SAVE_ID as *mut c_void),
                     instance,
                     None,
-                );
-                let _ = CreateWindowExW(
+                ) {
+                    eprintln!("Could not create the quick notes Save button: {error}");
+                    return LRESULT(-1);
+                }
+                if let Err(error) = CreateWindowExW(
                     WINDOW_EX_STYLE(0),
                     w!("BUTTON"),
                     w!("CLOSE"),
@@ -300,7 +303,10 @@ unsafe extern "system" fn notes_window_proc(
                     HMENU(NOTE_CLOSE_ID as *mut c_void),
                     instance,
                     None,
-                );
+                ) {
+                    eprintln!("Could not create the quick notes Close button: {error}");
+                    return LRESULT(-1);
+                }
                 LRESULT(0)
             }
             WM_SIZE => {
@@ -319,7 +325,7 @@ unsafe extern "system" fn notes_window_proc(
                     );
                 }
                 if !status.0.is_null() {
-                    let _ = MoveWindow(status, 12, height - 38, (width - 180).max(100), 24, true);
+                    let _ = MoveWindow(status, 12, height - 38, (width - 220).max(100), 24, true);
                 }
                 for (id, x) in [(NOTE_SAVE_ID, width - 178), (NOTE_CLOSE_ID, width - 96)] {
                     if let Ok(button) = GetDlgItem(hwnd, id as i32) {
