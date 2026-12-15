@@ -28,7 +28,7 @@ module!(ClipboardModule, "clipboard", "Clipboard");
 module!(SystemModule, "system", "System");
 module!(TimerModule, "timer", "Timer");
 module!(ShelfModule, "shelf", "Shelf");
-module!(NotesModule, "notes", "Quick Notes");
+module!(NotesModule, "notes", "Notes & Tasks");
 module!(
     NotificationModule,
     "notifications",
