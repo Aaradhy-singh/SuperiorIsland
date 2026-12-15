@@ -72,6 +72,7 @@ const SYSTEM_REFRESH_MS: u32 = 1000;
 const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
 const WM_SHELF_OPEN_RESULT: u32 = WM_APP + 2;
 const WM_TRAY_CALLBACK: u32 = WM_APP + 3;
+const WM_ACTIVATE_EXISTING: u32 = WM_APP + 5;
 const TRAY_ICON_ID: u32 = 1;
 const TRAY_SHOW_COMMAND: usize = 1001;
 const TRAY_EXIT_COMMAND: usize = 1002;
@@ -778,6 +779,18 @@ unsafe fn toggle_overlay(hwnd: HWND) {
     }
 }
 
+unsafe fn reveal_overlay(hwnd: HWND) {
+    unsafe {
+        position_overlay(hwnd);
+        set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
+        update_countdown_timer(hwnd);
+        update_fullscreen_state(hwnd);
+        let _ = InvalidateRect(hwnd, None, true);
+    }
+}
+
 unsafe fn show_tray_menu(hwnd: HWND) {
     unsafe {
         let menu = match CreatePopupMenu() {
@@ -1043,6 +1056,10 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
                 toggle_overlay(hwnd);
+                LRESULT(0)
+            }
+            message if message == WM_ACTIVATE_EXISTING => {
+                reveal_overlay(hwnd);
                 LRESULT(0)
             }
             WM_SHOWWINDOW => {
@@ -2139,6 +2156,19 @@ fn main() {
         let mutex_name = wstr("Local\\SuperiorIsland.SingleInstance");
         let mutex = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()));
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            match FindWindowW(PCWSTR(class_name.as_ptr()), w!("SuperiorIsland")) {
+                Ok(existing) if !existing.0.is_null() => {
+                    if let Err(error) =
+                        PostMessageW(existing, WM_ACTIVATE_EXISTING, WPARAM(0), LPARAM(0))
+                    {
+                        eprintln!("Could not activate the running SuperiorIsland window: {error}");
+                    }
+                }
+                Ok(_) => eprintln!("Could not find the running SuperiorIsland window."),
+                Err(error) => {
+                    eprintln!("Could not find the running SuperiorIsland window: {error}");
+                }
+            }
             let _ = DestroyWindow(hwnd);
             return;
         }

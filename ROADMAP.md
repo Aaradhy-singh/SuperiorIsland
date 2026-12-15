@@ -11,7 +11,7 @@
 - [x] settings persistence
 - [x] per-user startup toggle
 - [x] notification-area tray menu and Explorer restart recovery
-- [ ] single-instance IPC (the current app uses a mutex only)
+- [x] single-instance mutex with existing-window activation on relaunch
 
 The shell now includes a 180x48 logical-pixel collapsed pill and a 380x224
 expanded panel with separate Media, Volume, Clipboard, Timer, System, Files,
@@ -20,6 +20,8 @@ and a headless self-test. The Media panel uses Windows GSMTC for current track
 metadata and playback controls, refreshing on a 750 ms timer only while its tab
 is active, expanded, and visible. It runs on a background COM worker; live
 media-player integration has not been verified.
+Launching the executable again signals the existing instance and reveals its
+overlay instead of silently starting another copy.
 Master volume/mute state and 5% adjustment/mute controls use the default Core
 Audio render endpoint on a separate worker; default endpoint lookup repeats
 while the Volume tab is active. Physical audio-device behavior is unverified.
