@@ -22,19 +22,29 @@ macro_rules! module {
 }
 
 module!(MediaModule, "media", "Media");
+module!(VolumeModule, "volume", "Volume");
+module!(BrightnessModule, "brightness", "Brightness");
 module!(ClipboardModule, "clipboard", "Clipboard");
 module!(SystemModule, "system", "System");
 module!(TimerModule, "timer", "Timer");
 module!(ShelfModule, "shelf", "Shelf");
-module!(NotificationModule, "notifications", "Notifications");
+module!(NotesModule, "notes", "Quick Notes");
+module!(
+    NotificationModule,
+    "notifications",
+    "Notifications (planned)"
+);
 
 pub fn defaults() -> Vec<Box<dyn Module>> {
     vec![
         Box::new(MediaModule),
+        Box::new(VolumeModule),
+        Box::new(BrightnessModule),
         Box::new(ClipboardModule),
         Box::new(SystemModule),
         Box::new(TimerModule),
         Box::new(ShelfModule),
+        Box::new(NotesModule),
         Box::new(NotificationModule),
     ]
 }

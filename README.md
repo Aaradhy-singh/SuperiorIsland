@@ -38,6 +38,7 @@ The repository currently contains a native Rust/Win32 MVP:
 - CPU, memory, battery, and aggregate network throughput in a dedicated System tab
 - explicit opt-in, text-only clipboard history with per-item delete and clear controls
 - local-only file shelf with drag-and-drop, four-item bound, click-to-open, and clear
+- local quick-notes window with an 8 KiB bound, saved only to `%LOCALAPPDATA%\SuperiorIsland\notes.txt`
 - modular feature registry
 - headless `--selftest` mode
 
@@ -116,8 +117,10 @@ notifies through the Windows notification-area icon. Timer/focus sound is
 opt-in in Style settings; listening for notifications from other apps is not
 implemented. Pomodoro mode runs
 25-minute focus sessions, 5-minute short breaks, and a 15-minute break after
-every four completed focus sessions. The file shelf stores up to four paths in
-memory; it does not copy, persist, or inspect dropped file contents.
+every four completed focus sessions. The file shelf stores up to four paths in memory; it does not copy, persist, or
+inspect dropped file contents. Quick Notes are stored locally in
+`%LOCALAPPDATA%\SuperiorIsland\notes.txt`, capped at 4096 UTF-16 units and 8 KiB,
+and are never synced or logged by the app.
 
 ## Design inspirations
 

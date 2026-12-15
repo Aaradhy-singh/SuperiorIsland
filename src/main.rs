@@ -5,6 +5,7 @@ mod brightness;
 mod clipboard;
 mod media;
 mod modules;
+mod notes;
 mod settings;
 mod shelf;
 mod startup;
@@ -1078,6 +1079,9 @@ unsafe extern "system" fn wnd_proc(
                                 with_file_shelf(FileShelf::clear);
                                 SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
                             }
+                            TAB_SHELF if (86..=114).contains(&y) && (190..=270).contains(&x) => {
+                                notes::open();
+                            }
                             TAB_SHELF if (120..=191).contains(&y) => {
                                 open_shelf_item(hwnd, ((y - 120) / 18) as usize);
                             }
@@ -1730,6 +1734,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                         TAB_SHELF => {
                             draw_text(dc, "FILE SHELF", 22, 89, theme.accent);
+                            draw_button(dc, "NOTES", 190, 86, 80, 28, theme, false);
                             draw_button(dc, "CLEAR", 278, 86, 84, 28, theme, false);
                             if shelf_items.is_empty() {
                                 draw_text(
