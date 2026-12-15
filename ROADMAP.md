@@ -103,5 +103,11 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [ ] optional AI integrations only after the core modules and permission model
   are established
 
+The Windows notification listener is intentionally not exposed in the current
+portable executable: Microsoft's API requires a manifest capability and user
+permission, and the standalone binary has no package identity. Revisit this
+alongside an identity-bearing, appropriately signed package option; do not
+silently scrape notification contents from other applications.
+
 Do not copy source code or assets from reference projects. Preserve the MIT
 license of SuperiorIsland and review third-party licenses before any reuse.

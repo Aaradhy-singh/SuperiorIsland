@@ -117,7 +117,12 @@ countdown display needs per-second updates; hidden windows are not repainted.
 The water reminder is started from the System tab and
 notifies through the Windows notification-area icon. Timer/focus sound is
 opt-in in Style settings; listening for notifications from other apps is not
-implemented. Pomodoro mode runs
+implemented. Microsoft's notification-listener API requires a manifest
+capability and user permission; the current standalone portable executable has
+no package identity. Supporting it will require an identity-bearing package
+option in addition to the portable executable. See the
+[Windows notification listener requirements](https://learn.microsoft.com/windows/apps/develop/notifications/app-notifications/notification-listener).
+Pomodoro mode runs
 25-minute focus sessions, 5-minute short breaks, and a 15-minute break after
 every four completed focus sessions. The file shelf stores up to four paths in memory; it does not copy, persist, or
 inspect dropped file contents. Notes and tasks are stored locally in
