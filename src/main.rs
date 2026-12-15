@@ -777,18 +777,62 @@ fn format_network_rate(bytes_per_second: u64) -> String {
     }
 }
 
+fn countdown_tick_interval_ms(
+    countdown_seconds: Option<u64>,
+    stopwatch_running: bool,
+    pomodoro_seconds: Option<u64>,
+    water_seconds: Option<u64>,
+    timer_display_visible: bool,
+    water_display_visible: bool,
+) -> Option<u32> {
+    let timer_running =
+        countdown_seconds.is_some() || stopwatch_running || pomodoro_seconds.is_some();
+    if timer_display_visible && timer_running || water_display_visible && water_seconds.is_some() {
+        return Some(1000);
+    }
+
+    [countdown_seconds, pomodoro_seconds, water_seconds]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|seconds| seconds.max(1).saturating_mul(1000).min(u32::MAX as u64) as u32)
+}
+
 unsafe fn update_countdown_timer(hwnd: HWND) {
     unsafe {
-        if with_countdown(|countdown| countdown.is_running())
-            || with_stopwatch(|stopwatch| stopwatch.is_running())
-            || with_pomodoro(|pomodoro| pomodoro.is_running())
-            || with_water_reminder(|reminder| reminder.is_running())
-        {
-            if SetTimer(hwnd, COUNTDOWN_TIMER_ID, 1000, None) == 0 {
-                eprintln!("Could not start the countdown timer.");
+        let now = Instant::now();
+        let countdown_seconds =
+            with_countdown(|timer| timer.is_running().then(|| timer.remaining_seconds(now)));
+        let stopwatch_running = with_stopwatch(|stopwatch| stopwatch.is_running());
+        let pomodoro_seconds =
+            with_pomodoro(|timer| timer.is_running().then(|| timer.remaining_seconds(now)));
+        let water_seconds = with_water_reminder(|reminder| {
+            reminder
+                .is_running()
+                .then(|| reminder.remaining_seconds(now))
+        });
+        let visible = IsWindowVisible(hwnd).as_bool();
+        let timer_display_visible = visible
+            && (!EXPANDED.load(Ordering::SeqCst) || ACTIVE_TAB.load(Ordering::SeqCst) == TAB_TIMER);
+        let water_display_visible = visible
+            && EXPANDED.load(Ordering::SeqCst)
+            && ACTIVE_TAB.load(Ordering::SeqCst) == TAB_SYSTEM;
+        match countdown_tick_interval_ms(
+            countdown_seconds,
+            stopwatch_running,
+            pomodoro_seconds,
+            water_seconds,
+            timer_display_visible,
+            water_display_visible,
+        ) {
+            Some(interval) => {
+                if SetTimer(hwnd, COUNTDOWN_TIMER_ID, interval, None) == 0 {
+                    eprintln!("Could not start the countdown timer.");
+                }
             }
-        } else {
-            let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
+            None => {
+                let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
+            }
         }
     }
 }
@@ -895,6 +939,10 @@ unsafe extern "system" fn wnd_proc(
                 toggle_overlay(hwnd);
                 LRESULT(0)
             }
+            WM_SHOWWINDOW => {
+                update_countdown_timer(hwnd);
+                LRESULT(0)
+            }
             WM_FOREGROUND_CHANGED | WM_DISPLAYCHANGE => {
                 update_fullscreen_state(hwnd);
                 LRESULT(0)
@@ -949,11 +997,13 @@ unsafe extern "system" fn wnd_proc(
                     set_window_shape(hwnd, false);
                     position_overlay(hwnd);
                     update_active_provider_timer(hwnd, false);
+                    update_countdown_timer(hwnd);
                 } else if EXPANDED.load(Ordering::SeqCst) {
                     if (42..=70).contains(&y) {
                         if let Some(tab) = tab_at(x, y) {
                             ACTIVE_TAB.store(tab, Ordering::SeqCst);
                             update_active_provider_timer(hwnd, true);
+                            update_countdown_timer(hwnd);
                         }
                     } else {
                         match ACTIVE_TAB.load(Ordering::SeqCst) {
@@ -1013,6 +1063,7 @@ unsafe extern "system" fn wnd_proc(
                                 };
                                 if let Some(mode) = mode {
                                     TIMER_MODE.store(mode, Ordering::SeqCst);
+                                    update_countdown_timer(hwnd);
                                 }
                             }
                             TAB_SYSTEM if (198..=222).contains(&y) => {
@@ -1185,6 +1236,7 @@ unsafe extern "system" fn wnd_proc(
                                 set_window_shape(hwnd, expanded);
                                 position_overlay(hwnd);
                                 update_active_provider_timer(hwnd, expanded);
+                                update_countdown_timer(hwnd);
                             }
                         }
                     }
@@ -1194,6 +1246,7 @@ unsafe extern "system" fn wnd_proc(
                     set_window_shape(hwnd, expanded);
                     position_overlay(hwnd);
                     update_active_provider_timer(hwnd, expanded);
+                    update_countdown_timer(hwnd);
                 }
                 let _ = InvalidateRect(hwnd, None, true);
                 LRESULT(0)
@@ -1234,13 +1287,7 @@ unsafe extern "system" fn wnd_proc(
                         eprintln!("Could not play the timer completion sound: {error}");
                     }
                 }
-                if !with_countdown(|timer| timer.is_running())
-                    && !with_stopwatch(|stopwatch| stopwatch.is_running())
-                    && !with_pomodoro(|pomodoro| pomodoro.is_running())
-                    && !with_water_reminder(|reminder| reminder.is_running())
-                {
-                    let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
-                }
+                update_countdown_timer(hwnd);
                 if IsWindowVisible(hwnd).as_bool() {
                     let _ = InvalidateRect(hwnd, None, true);
                 }
@@ -2045,10 +2092,10 @@ fn main() {
 mod tests {
     use super::{
         COLLAPSED_HEIGHT, COLLAPSED_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH, TAB_MEDIA,
-        TAB_SETTINGS, TAB_SHELF, TAB_SYSTEM, colorref, format_network_rate, format_stopwatch,
-        is_shell_desktop_class, rect_covers_monitor, rgb_from_colorref, scale_for_dpi,
-        settings_palette_index, should_suppress_for_fullscreen, tab_at, window_height,
-        window_width,
+        TAB_SETTINGS, TAB_SHELF, TAB_SYSTEM, colorref, countdown_tick_interval_ms,
+        format_network_rate, format_stopwatch, is_shell_desktop_class, rect_covers_monitor,
+        rgb_from_colorref, scale_for_dpi, settings_palette_index, should_suppress_for_fullscreen,
+        tab_at, window_height, window_width,
     };
     use windows::Win32::Foundation::RECT;
 
@@ -2113,6 +2160,30 @@ mod tests {
         assert_eq!(settings_palette_index(101, 149), None);
         assert_eq!(settings_palette_index(200, 168), None);
         assert_eq!(settings_palette_index(0, 130), None);
+    }
+
+    #[test]
+    fn hidden_timers_sleep_until_the_next_deadline() {
+        assert_eq!(
+            countdown_tick_interval_ms(None, false, None, Some(3600), false, false),
+            Some(3_600_000)
+        );
+        assert_eq!(
+            countdown_tick_interval_ms(None, false, None, Some(3600), false, true),
+            Some(1000)
+        );
+        assert_eq!(
+            countdown_tick_interval_ms(Some(15), false, None, None, false, false),
+            Some(15_000)
+        );
+        assert_eq!(
+            countdown_tick_interval_ms(None, true, None, None, true, false),
+            Some(1000)
+        );
+        assert_eq!(
+            countdown_tick_interval_ms(None, false, None, None, false, false),
+            None
+        );
     }
 
     #[test]

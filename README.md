@@ -105,7 +105,8 @@ command-line option updates the saved choice before the app starts.
 The startup option adds or removes a per-user Windows Run entry and does not
 require administrator access. The countdown, stopwatch, Pomodoro cycle, and hourly water reminder are
 session-only; they continue while the island is hidden but are not restored
-after the app exits. Hidden timers continue without triggering window repaints.
+after the app exits. Timers sleep until their next deadline when no live
+countdown display needs per-second updates; hidden windows are not repainted.
 The water reminder is started from the System tab and
 notifies through the Windows notification-area icon. Timer/focus sound is
 opt-in in Style settings; listening for notifications from other apps is not
