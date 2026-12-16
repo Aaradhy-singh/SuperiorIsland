@@ -1,0 +1,103 @@
+name: Release Portable Windows Binary
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (for example v0.1.0-preview.10)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Run headless self-test
+        run: cargo run -- --selftest
+
+      - name: Build release executable
+        run: cargo build --release
+
+      - name: Package executable and checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Release tag could not be determined."
+          }
+          $asset = "SuperiorIsland-$tag-windows-x64.exe"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\release\superior-island.exe" "dist\$asset" -Force
+          $hash = (Get-FileHash "dist\$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $asset" | Set-Content -Encoding ascii "dist\$asset.sha256"
+          $notes = @(
+            "## SuperiorIsland $tag"
+            ""
+            "- Portable Windows x64 executable (Direct2D + DirectWrite with GDI fallback)"
+            ('- SHA-256 (`' + $asset + '`): `' + $hash + '`')
+          )
+          $notes | Set-Content -Encoding utf8 "dist\release-notes.md"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuperiorIsland-release-x64
+          path: |
+            dist\*.exe
+            dist\*.sha256
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $asset = "SuperiorIsland-$tag-windows-x64.exe"
+          $isPrerelease = $tag -match '-(preview|alpha|beta|rc)'
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+          if ($exists) {
+            gh release upload $tag "dist\$asset" "dist\$asset.sha256" --repo "${{ github.repository }}" --clobber
+          } else {
+            $argsList = @(
+              'release', 'create', $tag,
+              "dist\$asset", "dist\$asset.sha256",
+              '--repo', "${{ github.repository }}",
+              '--title', "SuperiorIsland $tag",
+              '--notes-file', 'dist\release-notes.md',
+              '--target', "${{ github.sha }}"
+            )
+            if ($isPrerelease) { $argsList += '--prerelease' }
+            & gh @argsList
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "GitHub release publishing failed with exit code $LASTEXITCODE"
+          }

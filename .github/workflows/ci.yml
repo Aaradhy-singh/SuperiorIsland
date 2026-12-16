@@ -41,3 +41,19 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release
+
+      - name: Stage portable executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\dist" | Out-Null
+          Copy-Item "target\release\superior-island.exe" "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe" -Force
+          $hash = (Get-FileHash "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  SuperiorIsland-windows-x64.exe" | Set-Content -Encoding ascii "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe.sha256"
+
+      - name: Upload portable executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuperiorIsland-windows-x64
+          path: |
+            ${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe
+            ${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe.sha256

@@ -1,16 +1,35 @@
 # SuperiorIsland
 
-SuperiorIsland is an original, native Windows top-edge island based on the
-best architectural ideas found in open-source Dynamic Island projects:
+> **Download:** [SuperiorIsland v0.1.0-preview.10 (Portable Windows x64 .exe)](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.10/SuperiorIsland-v0.1.0-preview.10-windows-x64.exe) · [SHA-256](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.10/SuperiorIsland-v0.1.0-preview.10-windows-x64.exe.sha256) · [All Releases](https://github.com/Aaradhy-singh/SuperiorIsland/releases) · [CI Builds](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml)
 
-- modular feature tabs
-- event-driven toast and alert handling
-- idle sleeping and refresh-rate pacing
-- per-monitor DPI awareness
-- fullscreen suppression
-- privacy-first opt-in clipboard and notification modules
-- native Win32 overlays instead of Electron or Windhawk process hooks
-- zero idle animation rendering
+**SuperiorIsland** is a native Windows 10/11 "Dynamic Island" overlay built in pure **Rust 2024 + Win32 + Direct2D/DirectWrite** (with optional Windows DWM Blur/Acrylic and automatic GDI fallback). Designed as a fast, privacy-first alternative to Electron overlays and Windhawk injection mods, it runs as a single standalone ~1.2 MB portable `.exe` with zero idle animation CPU usage.
+
+At rest, it docks as a compact pill (`180x48` DIP, or `140x32` optional Slim mode on maximized windows) along the Top, Bottom, Left, or Right edge of your active monitor, showing live time, media status, weather, Bluetooth alerts, privacy dots, or DND state. Hover, click, or press a hotkey to expand into a **`452x272` DIP 9-tab utility workbench**:
+
+| Tab | What it does |
+| --- | --- |
+| `MED` | Windows GSMTC media controls, WIC album art, contrast-safe auto accent, interactive scrub seekbar, multi-source switcher, shuffle/repeat, gated WASAPI audio spectrum visualizer, and opt-in synced LRC lyrics |
+| `VOL` | Core Audio master volume & mute, per-app WASAPI session volume mixer, microphone mute (`Ctrl+Alt+M`), per-monitor DDC/CI brightness, Wi-Fi & Bluetooth WinRT radio toggles, reversible Night Tint, and Focus Mode alert queue |
+| `CLIP` | Privacy-first opt-in clipboard history (off by default): skips password managers & excluded Cloud Clipboard items, inline search filter, pinned clips, and optional memory-only DIB image thumbnails |
+| `TMR` | Countdown timer presets, stopwatch with split laps, automatic Pomodoro (`25m / 5m / 15m`) focus cycles, and session-only hourly water reminder |
+| `SYS` | 24-sample CPU, GPU, and network sparklines, RAM/Disk/Battery readout, Caps/Num Lock & mic/camera privacy indicators, connected Bluetooth device battery, worker watchdogs, and opt-in metadata-only local AI agent watcher |
+| `PLAN` | Interactive monthly calendar with highlighted scheduled UTC tasks, clickable checklist items, quick task entry, Notes/Tasks editor, UTC due reminders, and opt-in Open-Meteo weather |
+| `TLS` | Offline power workbench: scientific & financial expression calculator, unit & world timezone converter, `11x11` magnifier color picker (`#RRGGBB`/`HSL`/WCAG contrast), lossless PNG region screenshot + clipboard copy, offline `Windows.Media.Ocr`, and ISO 18004 QR generator |
+| `FILE` | Quick file shelf (drag-and-drop files, snippets, pinned apps), native Windows OLE drag-out (`DoDragDrop`), optional `shelf.json` persistence, and opt-in session-scoped Wi-Fi LAN Drop server with QR sharing |
+| `STYLE` | 8 themes + light mode + custom accent picker, pill/rounded/square/notch/floating shapes, DWM Blur/Acrylic backdrop, edge docking, hover-open, slim-on-maximized, reduced motion, 4 languages (`en`/`es`/`fr`/`de`), and startup toggle |
+
+### Key shortcuts & design principles
+
+- **`Ctrl+Alt+D`**: Toggle show / hide overlay
+- **`Ctrl+Alt+Space`**: Unified Command & Lookup Palette (`=<expr>` math/unit conversion, `><app>` offline Start Menu & `ms-settings:` launcher, `@city` weather switch, or on-demand Dictionary/Wikipedia lookup)
+- **`Ctrl+Alt+G`**: Toggle compact `340x54` Game HUD performance strip
+- **`Ctrl+Alt+M`**: Toggle microphone master mute
+- **Architectural & privacy guarantees**:
+  - modular 9-tab workbench with background COM/WinRT workers (UI never blocks on device queries)
+  - event-driven toast/alert handling, idle sleeping, monitor refresh-rate pacing, and post-collapse RAM trimming
+  - per-monitor DPI awareness and fullscreen app suppression (excluding Explorer desktop)
+  - strict privacy-by-default opt-ins for clipboard capture, clipboard images, notifications, online lyrics, weather, and local agent status
+  - native Win32 overlay instead of Electron or Windhawk process hooks, with zero idle animation rendering
 
 ## Current status
 
@@ -80,10 +99,17 @@ validation.
 
 ## Download
 
-The Windows x64 preview executable is published on the
-[GitHub Releases page](https://github.com/Aaradhy-singh/SuperiorIsland/releases).
-It is a portable preview build, not an installer. The repository is private, so
-only users with repository access can download it.
+- **Direct Portable Windows x64 EXE (`v0.1.0-preview.10`):** [Download SuperiorIsland-v0.1.0-preview.10-windows-x64.exe](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.10/SuperiorIsland-v0.1.0-preview.10-windows-x64.exe)
+- **SHA-256 Checksum (`v0.1.0-preview.10`):** [SuperiorIsland-v0.1.0-preview.10-windows-x64.exe.sha256](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.10/SuperiorIsland-v0.1.0-preview.10-windows-x64.exe.sha256)
+- **All GitHub Releases & Previous Previews:** [GitHub Releases page](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
+- **Automated Branch Builds (`.exe` artifacts):** [Windows CI workflow runs](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml)
+
+It is an unsigned, standalone portable Windows 10/11 x64 executable (~1.2 MB),
+not an installer. Because this repository is private, you must be signed into a
+GitHub account with repository access to download releases or CI artifacts.
+If the `v0.1.0-preview.10` tag workflow is still building, grab the latest
+`SuperiorIsland-windows-x64` artifact directly from the Windows CI workflow run
+or check the Releases page for `v0.1.0-preview.9`.
 
 ## Build
 
