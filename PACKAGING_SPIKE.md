@@ -31,8 +31,9 @@ The `windows` 0.58 crate also exposes `UI_Notifications_Management` (`UserNotifi
 
 ## Recommended Decision (Go / No-Go)
 
-- **For general public releases right now: NO-GO on enabling `UserNotificationListener`** until an Authenticode signing identity (e.g., Azure Trusted Signing or a public CA cert) is provisioned, because unsigned MSIX packages cannot be installed on standard Windows machines.
-- **For local/dev prototyping: GO via Sparse MSIX**:
-  1. Keep `superior-island.exe` functional without package identity (checking `GetCurrentPackageFullName` before touching `UserNotificationListener`).
-  2. When ready to prototype `NotificationModule`, create a sparse `AppxManifest.xml` declaring `rescap:userNotificationListener`, pack with `makeappx.exe pack /nv`, sign with a dev cert via `signtool.exe`, and register with `Add-AppxPackage -Path <pkg.msix> -ExternalLocation <dir>`.
-  3. Surface an explicit, opt-in toggle in `Style → Options` (and `Settings.notifications_enabled`), defaulting to `false`, and show a clear "Package identity required" status in the portable build rather than failing silently.
+- **For general public releases right now: NO-GO on shipping signed notifications** until an Authenticode signing identity (e.g., Azure Trusted Signing or a public CA cert) is provisioned, because unsigned MSIX packages cannot be installed on standard Windows machines.
+- **For local/dev prototyping: GO via Sparse MSIX (implemented)**:
+  1. `src/notifications.rs` checks `GetCurrentPackageFullName` before calling `UserNotificationListener`, so the portable `superior-island.exe` remains safe and functional (reporting `RequiresPackageIdentity` / `"needs MSIX"` when unpackaged).
+  2. `packaging/AppxManifest.xml` declares `uap10:AllowExternalContent`, `rescap:runFullTrust`, and `rescap:userNotificationListener` (validated via `makeappx.exe` `10.0.26100.9457`).
+  3. `packaging/build-sparse-msix.ps1` packs the sparse `.msix` with `makeappx.exe pack /nv` and optionally signs with `signtool.exe`, ready for `Add-AppxPackage -Path <pkg.msix> -ExternalLocation <dir>`.
+  4. `Style → Prefs` exposes the explicit opt-in `NOTIF LISTENER` toggle (`Settings.notifications_enabled`, defaulting to `false`).

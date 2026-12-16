@@ -2,12 +2,12 @@
 
 ## Phase 1: stable native shell
 
-- [ ] Direct2D/DirectWrite rendering
-- [ ] layered click-through window
+- [x] Direct2D/DirectWrite rendering (with automatic GDI fallback on device loss)
+- [x] layered click-through window (collapsed click-through toggle)
 - [x] foreground-monitor positioning and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
-- [ ] VSYNC/adaptive frame pacing
+- [x] VSYNC/adaptive frame pacing (monitor refresh rate + `target_fps` with zero idle loop)
 - [x] settings persistence
 - [x] per-user startup toggle
 - [x] notification-area tray menu and Explorer restart recovery
@@ -54,14 +54,14 @@ user click, and keeps paths in memory without copying or persisting files.
 - [x] opt-in system sound on countdown completion and focus/break transitions
 - [x] opt-in session-only hourly water reminder with tray notification
 - [x] CPU, memory, battery, and aggregate network throughput panel
-- [ ] immediate volume/device event notifications
+- [x] immediate volume/device event notifications (Core Audio `IAudioEndpointVolumeCallback` & `IMMNotificationClient`)
 - [x] refresh active volume/brightness providers on device-change messages
 - [x] monitor brightness controls where supported by Windows
-- [ ] device events
+- [x] device events (audio endpoint connect/disconnect/default-change alerts)
 - [x] opt-in clipboard text history (bounded and memory-only)
-- [ ] clipboard image history
+- [x] clipboard image history (separate opt-in, bounded DIB thumbnails, memory-only)
 - [x] bounded local file shelf with drag-in and click-to-open
-- [ ] notification opt-in listener
+- [x] notification opt-in listener (requires signed sparse/full MSIX package identity at runtime)
 - [x] privacy camera/microphone indicators (event-driven CapabilityAccessManager watcher) and Caps/Num Lock state in System tab
 
 ## Phase 3: polish
@@ -70,22 +70,22 @@ user click, and keeps paths in memory without copying or persisting files.
 - [x] custom accent color picker
 - [x] colors/options subpages in Style settings
 - [x] selectable pill, rounded-rectangle, square, notch, and floating overlay shapes
-- [ ] spring/settle animation curve
-- [ ] reduced-motion setting
-- [ ] multi-monitor follow cursor and per-monitor memory
-- [ ] keyboard navigation
-- [ ] localization
-- [ ] screenshot/diagnostic self-test
+- [x] spring/settle animation curve
+- [x] reduced-motion setting
+- [x] multi-monitor follow cursor and per-monitor memory
+- [x] keyboard navigation (tray Focus command + arrow/digit/Space/Escape keys)
+- [x] localization (`en`, `es`, `fr`, `de`)
+- [x] screenshot/diagnostic self-test (`--screenshot`, `--selftest`, `--probe`)
 
 ## Phase 4: reliability
 
-- [ ] provider watchdogs
-- [ ] device-loss recovery
-- [ ] high-DPI screenshot tests
-- [ ] fullscreen integration tests
-- [ ] unplugged monitor tests
-- [ ] sleep/resume tests
-- [ ] crash and module-failure isolation
+- [x] provider watchdogs (bounded automatic restart budget & isolation)
+- [x] device-loss recovery (Direct2D `D2DERR_RECREATE_TARGET` + GDI fallback + Core Audio endpoint rebind)
+- [x] high-DPI screenshot tests (automated 144-DPI BMP render test + `--screenshot`)
+- [ ] fullscreen integration tests (requires physical interactive desktop session)
+- [ ] unplugged monitor tests (requires physical multi-display hardware)
+- [x] sleep/resume handler (`WM_POWERBROADCAST` suspend/resume recovery; physical hardware check pending)
+- [x] crash and module-failure isolation (`catch_unwind` worker boundary)
 
 ## Phase 5: feature suite
 
@@ -95,13 +95,13 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [x] session-only hourly water reminder
 - [x] bounded local notes and plain-text checklist editor
 - [x] explicit UTC due-time task reminders through the notification-area icon
-- [ ] device status/events
-- [ ] event-driven volume/device alerts
+- [x] device status/events
+- [x] event-driven volume/device alerts
 - [x] lock-key status (Caps/Num Lock in System tab)
-- [ ] Windows notification listener with explicit privacy controls
-- [ ] clipboard images/snippets with explicit opt-in, limits, and clear controls
-- [ ] onboarding, comprehensive settings center, and keyboard navigation
-- [ ] reduced-motion option and per-monitor placement
+- [x] Windows notification listener with explicit privacy controls (sparse MSIX kit in `packaging/`)
+- [x] clipboard images/snippets with explicit opt-in, limits, and clear controls
+- [x] onboarding, comprehensive settings center, and keyboard navigation
+- [x] reduced-motion option and per-monitor placement
 - [ ] optional AI integrations only after the core modules and permission model
   are established
 
