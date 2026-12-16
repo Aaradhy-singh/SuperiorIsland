@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
@@ -109,81 +109,87 @@ impl MediaClient {
         let worker_snapshot = Arc::clone(&snapshot);
         let worker_refresh_queued = Arc::clone(&refresh_queued);
 
-        let worker = thread::spawn(move || {
-            let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            if let Err(error) = initialized.ok() {
-                eprintln!("Could not initialize the media worker COM apartment: {error}");
-                publish_and_notify(
-                    &worker_snapshot,
-                    MediaSnapshot::unavailable(),
-                    notify_hwnd,
-                    notify_message,
-                );
-                return;
-            }
-
-            match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                .and_then(|operation| operation.get())
-            {
-                Ok(manager) => {
-                    while let Ok(command) = receiver.recv() {
-                        match command {
-                            WorkerCommand::Refresh => {
-                                worker_refresh_queued.store(false, Ordering::SeqCst);
-                                publish_and_notify(
-                                    &worker_snapshot,
-                                    read_snapshot(&manager),
-                                    notify_hwnd,
-                                    notify_message,
-                                );
-                            }
-                            WorkerCommand::Transport(action) => {
-                                match send_transport(&manager, action) {
-                                    Ok(Some(false)) => {
-                                        eprintln!(
-                                            "The active media session rejected a transport action."
-                                        );
-                                        publish_and_notify(
-                                            &worker_snapshot,
-                                            read_snapshot(&manager),
-                                            notify_hwnd,
-                                            notify_message,
-                                        );
-                                    }
-                                    Ok(_) => publish_and_notify(
-                                        &worker_snapshot,
-                                        read_snapshot(&manager),
-                                        notify_hwnd,
-                                        notify_message,
-                                    ),
-                                    Err(error) => {
-                                        eprintln!("Media transport command failed: {error}");
-                                        publish_and_notify(
-                                            &worker_snapshot,
-                                            MediaSnapshot::unavailable(),
-                                            notify_hwnd,
-                                            notify_message,
-                                        );
-                                    }
-                                }
-                            }
-                            WorkerCommand::Shutdown => break,
-                        }
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Could not connect to Windows media sessions: {error}");
+        let worker = crate::modules::spawn_isolated_worker(
+            "media",
+            "superior-media",
+            notify_hwnd,
+            notify_message,
+            move || {
+                let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                if let Err(error) = initialized.ok() {
+                    eprintln!("Could not initialize the media worker COM apartment: {error}");
                     publish_and_notify(
                         &worker_snapshot,
                         MediaSnapshot::unavailable(),
                         notify_hwnd,
                         notify_message,
                     );
+                    return;
                 }
-            }
 
-            unsafe { CoUninitialize() };
-        });
+                match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                    .and_then(|operation| operation.get())
+                {
+                    Ok(manager) => {
+                        while let Ok(command) = receiver.recv() {
+                            match command {
+                                WorkerCommand::Refresh => {
+                                    worker_refresh_queued.store(false, Ordering::SeqCst);
+                                    publish_and_notify(
+                                        &worker_snapshot,
+                                        read_snapshot(&manager),
+                                        notify_hwnd,
+                                        notify_message,
+                                    );
+                                }
+                                WorkerCommand::Transport(action) => {
+                                    match send_transport(&manager, action) {
+                                        Ok(Some(false)) => {
+                                            eprintln!(
+                                                "The active media session rejected a transport action."
+                                            );
+                                            publish_and_notify(
+                                                &worker_snapshot,
+                                                read_snapshot(&manager),
+                                                notify_hwnd,
+                                                notify_message,
+                                            );
+                                        }
+                                        Ok(_) => publish_and_notify(
+                                            &worker_snapshot,
+                                            read_snapshot(&manager),
+                                            notify_hwnd,
+                                            notify_message,
+                                        ),
+                                        Err(error) => {
+                                            eprintln!("Media transport command failed: {error}");
+                                            publish_and_notify(
+                                                &worker_snapshot,
+                                                MediaSnapshot::unavailable(),
+                                                notify_hwnd,
+                                                notify_message,
+                                            );
+                                        }
+                                    }
+                                }
+                                WorkerCommand::Shutdown => break,
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("Could not connect to Windows media sessions: {error}");
+                        publish_and_notify(
+                            &worker_snapshot,
+                            MediaSnapshot::unavailable(),
+                            notify_hwnd,
+                            notify_message,
+                        );
+                    }
+                }
+
+                unsafe { CoUninitialize() };
+            },
+        );
 
         (
             Self {

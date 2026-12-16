@@ -3,7 +3,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME};
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -72,26 +72,35 @@ impl SystemClient {
         let worker_snapshot = Arc::clone(&snapshot);
         let worker_refresh_queued = Arc::clone(&refresh_queued);
 
-        let worker = thread::spawn(move || {
-            let mut previous_cpu = None;
-            let mut previous_network = None;
-            while let Ok(command) = receiver.recv() {
-                match command {
-                    WorkerCommand::Refresh => {
-                        worker_refresh_queued.store(false, Ordering::SeqCst);
-                        let next =
-                            read_snapshot(&mut previous_cpu, &mut previous_network, Instant::now());
-                        crate::modules::publish_if_changed(
-                            &worker_snapshot,
-                            next,
-                            notify_hwnd,
-                            notify_message,
-                        );
+        let worker = crate::modules::spawn_isolated_worker(
+            "system",
+            "superior-system",
+            notify_hwnd,
+            notify_message,
+            move || {
+                let mut previous_cpu = None;
+                let mut previous_network = None;
+                while let Ok(command) = receiver.recv() {
+                    match command {
+                        WorkerCommand::Refresh => {
+                            worker_refresh_queued.store(false, Ordering::SeqCst);
+                            let next = read_snapshot(
+                                &mut previous_cpu,
+                                &mut previous_network,
+                                Instant::now(),
+                            );
+                            crate::modules::publish_if_changed(
+                                &worker_snapshot,
+                                next,
+                                notify_hwnd,
+                                notify_message,
+                            );
+                        }
+                        WorkerCommand::Shutdown => break,
                     }
-                    WorkerCommand::Shutdown => break,
                 }
-            }
-        });
+            },
+        );
 
         (
             Self {

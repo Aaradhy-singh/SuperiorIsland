@@ -149,13 +149,50 @@ fn parse_utc_minute(value: &str) -> Option<u64> {
     u64::try_from(seconds).ok()
 }
 
+pub fn format_utc_minute(epoch_seconds: u64) -> String {
+    let days_since_epoch = (epoch_seconds / 86_400) as i64;
+    let rem = epoch_seconds % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+
+    let z = days_since_epoch + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}Z")
+}
+
+pub fn format_checklist_entry(title: &str, due_epoch_seconds: Option<u64>) -> Option<String> {
+    let cleaned = title
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    if cleaned.is_empty() || cleaned.encode_utf16().count() > MAX_REMINDER_TITLE_CHARS {
+        return None;
+    }
+    Some(match due_epoch_seconds {
+        Some(epoch) => format!("- [ ] @{} | {cleaned}", format_utc_minute(epoch)),
+        None => format!("- [ ] {cleaned}"),
+    })
+}
+
 fn is_leap_year(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TaskReminderQueue, parse_reminders, parse_utc_minute};
+    use super::{
+        TaskReminderQueue, format_checklist_entry, format_utc_minute, parse_reminders,
+        parse_utc_minute,
+    };
 
     #[test]
     fn parses_only_open_tasks_with_valid_utc_due_times() {
@@ -204,5 +241,22 @@ mod tests {
         assert_eq!(parse_utc_minute("1970-01-01T00:00"), None);
         assert_eq!(parse_utc_minute("1970-13-01T00:00Z"), None);
         assert_eq!(parse_utc_minute("1969-12-31T23:59Z"), None);
+    }
+
+    #[test]
+    fn formats_utc_minutes_and_checklist_entries_round_trip() {
+        assert_eq!(format_utc_minute(0), "1970-01-01T00:00Z");
+        let sample = parse_utc_minute("2024-02-29T23:59Z").unwrap();
+        assert_eq!(format_utc_minute(sample), "2024-02-29T23:59Z");
+
+        let entry = format_checklist_entry("Review PR", Some(sample)).unwrap();
+        assert_eq!(entry, "- [ ] @2024-02-29T23:59Z | Review PR");
+        let parsed = parse_reminders(&entry);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].due_epoch_seconds, sample);
+        assert_eq!(
+            format_checklist_entry("Plain task", None).as_deref(),
+            Some("- [ ] Plain task")
+        );
     }
 }

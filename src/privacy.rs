@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET,
@@ -53,79 +53,85 @@ impl PrivacyClient {
 
         let worker_snapshot = Arc::clone(&snapshot);
         let worker_shutdown = Arc::clone(&shutdown);
-        let worker = thread::spawn(move || {
-            let initial = read_privacy_snapshot();
-            publish(&worker_snapshot, initial);
-            if initial.camera_active || initial.microphone_active {
-                notify(notify_hwnd, notify_message);
-            }
-
-            let webcam_key = open_notify_key(WEBCAM_KEY);
-            let mic_key = open_notify_key(MICROPHONE_KEY);
-            if webcam_key.is_none() && mic_key.is_none() {
-                close_handle(shutdown_event);
-                return;
-            }
-
-            let webcam_event =
-                webcam_key.and_then(|_| unsafe { CreateEventW(None, false, false, None) }.ok());
-            let mic_event =
-                mic_key.and_then(|_| unsafe { CreateEventW(None, false, false, None) }.ok());
-
-            let mut last = initial;
-            while !worker_shutdown.load(Ordering::SeqCst) {
-                let mut handles = Vec::with_capacity(3);
-                if shutdown_event != 0 {
-                    handles.push(HANDLE(shutdown_event as *mut c_void));
-                }
-                if let (Some(key), Some(event)) = (webcam_key, webcam_event)
-                    && arm_registry_watch(key, event)
-                {
-                    handles.push(event);
-                }
-                if let (Some(key), Some(event)) = (mic_key, mic_event)
-                    && arm_registry_watch(key, event)
-                {
-                    handles.push(event);
-                }
-                if handles.len() <= usize::from(shutdown_event != 0) {
-                    break;
-                }
-
-                let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-                if wait == WAIT_FAILED || (shutdown_event != 0 && wait == WAIT_OBJECT_0) {
-                    break;
-                }
-                if worker_shutdown.load(Ordering::SeqCst) {
-                    break;
-                }
-
-                let next = read_privacy_snapshot();
-                if next != last {
-                    last = next;
-                    publish(&worker_snapshot, next);
+        let worker = crate::modules::spawn_isolated_worker(
+            "privacy",
+            "superior-privacy",
+            notify_hwnd,
+            notify_message,
+            move || {
+                let initial = read_privacy_snapshot();
+                publish(&worker_snapshot, initial);
+                if initial.camera_active || initial.microphone_active {
                     notify(notify_hwnd, notify_message);
                 }
-            }
 
-            if let Some(event) = webcam_event {
-                close_handle(event.0 as isize);
-            }
-            if let Some(event) = mic_event {
-                close_handle(event.0 as isize);
-            }
-            if let Some(key) = webcam_key {
-                unsafe {
-                    let _ = RegCloseKey(key);
+                let webcam_key = open_notify_key(WEBCAM_KEY);
+                let mic_key = open_notify_key(MICROPHONE_KEY);
+                if webcam_key.is_none() && mic_key.is_none() {
+                    close_handle(shutdown_event);
+                    return;
                 }
-            }
-            if let Some(key) = mic_key {
-                unsafe {
-                    let _ = RegCloseKey(key);
+
+                let webcam_event =
+                    webcam_key.and_then(|_| unsafe { CreateEventW(None, false, false, None) }.ok());
+                let mic_event =
+                    mic_key.and_then(|_| unsafe { CreateEventW(None, false, false, None) }.ok());
+
+                let mut last = initial;
+                while !worker_shutdown.load(Ordering::SeqCst) {
+                    let mut handles = Vec::with_capacity(3);
+                    if shutdown_event != 0 {
+                        handles.push(HANDLE(shutdown_event as *mut c_void));
+                    }
+                    if let (Some(key), Some(event)) = (webcam_key, webcam_event)
+                        && arm_registry_watch(key, event)
+                    {
+                        handles.push(event);
+                    }
+                    if let (Some(key), Some(event)) = (mic_key, mic_event)
+                        && arm_registry_watch(key, event)
+                    {
+                        handles.push(event);
+                    }
+                    if handles.len() <= usize::from(shutdown_event != 0) {
+                        break;
+                    }
+
+                    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                    if wait == WAIT_FAILED || (shutdown_event != 0 && wait == WAIT_OBJECT_0) {
+                        break;
+                    }
+                    if worker_shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+
+                    let next = read_privacy_snapshot();
+                    if next != last {
+                        last = next;
+                        publish(&worker_snapshot, next);
+                        notify(notify_hwnd, notify_message);
+                    }
                 }
-            }
-            close_handle(shutdown_event);
-        });
+
+                if let Some(event) = webcam_event {
+                    close_handle(event.0 as isize);
+                }
+                if let Some(event) = mic_event {
+                    close_handle(event.0 as isize);
+                }
+                if let Some(key) = webcam_key {
+                    unsafe {
+                        let _ = RegCloseKey(key);
+                    }
+                }
+                if let Some(key) = mic_key {
+                    unsafe {
+                        let _ = RegCloseKey(key);
+                    }
+                }
+                close_handle(shutdown_event);
+            },
+        );
 
         (
             Self {

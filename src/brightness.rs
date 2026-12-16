@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
@@ -41,33 +41,41 @@ impl BrightnessClient {
         let worker_snapshot = Arc::clone(&snapshot);
         let worker_refresh_queued = Arc::clone(&refresh_queued);
 
-        let worker = thread::spawn(move || {
-            while let Ok(command) = receiver.recv() {
-                match command {
-                    WorkerCommand::Refresh(monitor) => {
-                        worker_refresh_queued.store(false, Ordering::SeqCst);
-                        publish_and_notify(
-                            &worker_snapshot,
-                            read_snapshot(monitor),
-                            notify_hwnd,
-                            notify_message,
-                        );
-                    }
-                    WorkerCommand::Action(monitor, action) => {
-                        if !adjust_brightness(monitor, action) {
-                            eprintln!("The current monitor rejected the brightness adjustment.");
+        let worker = crate::modules::spawn_isolated_worker(
+            "brightness",
+            "superior-brightness",
+            notify_hwnd,
+            notify_message,
+            move || {
+                while let Ok(command) = receiver.recv() {
+                    match command {
+                        WorkerCommand::Refresh(monitor) => {
+                            worker_refresh_queued.store(false, Ordering::SeqCst);
+                            publish_and_notify(
+                                &worker_snapshot,
+                                read_snapshot(monitor),
+                                notify_hwnd,
+                                notify_message,
+                            );
                         }
-                        publish_and_notify(
-                            &worker_snapshot,
-                            read_snapshot(monitor),
-                            notify_hwnd,
-                            notify_message,
-                        );
+                        WorkerCommand::Action(monitor, action) => {
+                            if !adjust_brightness(monitor, action) {
+                                eprintln!(
+                                    "The current monitor rejected the brightness adjustment."
+                                );
+                            }
+                            publish_and_notify(
+                                &worker_snapshot,
+                                read_snapshot(monitor),
+                                notify_hwnd,
+                                notify_message,
+                            );
+                        }
+                        WorkerCommand::Shutdown => break,
                     }
-                    WorkerCommand::Shutdown => break,
                 }
-            }
-        });
+            },
+        );
 
         (
             Self {
