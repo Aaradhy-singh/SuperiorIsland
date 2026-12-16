@@ -53,6 +53,11 @@ pub struct Strings {
     pub shelf_click_hint: &'static str,
     pub onboarding_msg: &'static str,
     pub got_it: &'static str,
+    pub lyrics_btn: &'static str,
+    pub paste: &'static str,
+    pub weather_label: &'static str,
+    pub lookup_hint: &'static str,
+    pub dnd_active: &'static str,
 }
 
 const EN: Strings = Strings {
@@ -74,10 +79,15 @@ const EN: Strings = Strings {
     capture_off: "CAPTURE OFF",
     clipboard_off_msg: "Capture is off; clipboard is not read.",
     clipboard_empty: "No copied items yet.",
-    shelf_drop_hint: "Drop up to 4 files onto the island.",
-    shelf_click_hint: "Click a file below to open it.",
-    onboarding_msg: "Tip: Ctrl+Alt+D toggles · Tray icon focuses",
+    shelf_drop_hint: "Drop files or paste snippets here.",
+    shelf_click_hint: "Click an item to open or copy it.",
+    onboarding_msg: "Ctrl+Alt+D toggle · Space lookup · G HUD",
     got_it: "GOT IT",
+    lyrics_btn: "LYR",
+    paste: "PASTE",
+    weather_label: "WEATHER",
+    lookup_hint: "Type query & press Enter (Esc closes)",
+    dnd_active: "DND ACTIVE",
 };
 
 const ES: Strings = Strings {
@@ -99,10 +109,15 @@ const ES: Strings = Strings {
     capture_off: "CAPTURA OFF",
     clipboard_off_msg: "Captura desactivada; sin lectura.",
     clipboard_empty: "Sin elementos copiados.",
-    shelf_drop_hint: "Suelta hasta 4 archivos en la isla.",
-    shelf_click_hint: "Haz clic abajo para abrir.",
-    onboarding_msg: "Tip: Ctrl+Alt+D oculta · Bandeja enfoca",
+    shelf_drop_hint: "Suelta archivos o pega texto aqui.",
+    shelf_click_hint: "Haz clic abajo para abrir o copiar.",
+    onboarding_msg: "Ctrl+Alt+D oculta · Espacio busca · G HUD",
     got_it: "LISTO",
+    lyrics_btn: "LET",
+    paste: "PEGAR",
+    weather_label: "CLIMA",
+    lookup_hint: "Escribe y pulsa Enter (Esc cierra)",
+    dnd_active: "NO MOLESTAR",
 };
 
 const FR: Strings = Strings {
@@ -124,10 +139,15 @@ const FR: Strings = Strings {
     capture_off: "CAPTURE OFF",
     clipboard_off_msg: "Capture inactive; presse-papiers ignore.",
     clipboard_empty: "Aucun element copie.",
-    shelf_drop_hint: "Deposez jusqu'a 4 fichiers ici.",
-    shelf_click_hint: "Cliquez sur un fichier pour l'ouvrir.",
-    onboarding_msg: "Ctrl+Alt+D bascule · Menu icone active",
+    shelf_drop_hint: "Deposez des fichiers ou collez du texte.",
+    shelf_click_hint: "Cliquez pour ouvrir ou copier.",
+    onboarding_msg: "Ctrl+Alt+D bascule · Espace cherche · G HUD",
     got_it: "COMPRIS",
+    lyrics_btn: "PAR",
+    paste: "COLLER",
+    weather_label: "METEO",
+    lookup_hint: "Tapez et Entree (Echap ferme)",
+    dnd_active: "NE PAS DERANGER",
 };
 
 const DE: Strings = Strings {
@@ -149,10 +169,15 @@ const DE: Strings = Strings {
     capture_off: "ERFASSUNG AUS",
     clipboard_off_msg: "Erfassung aus; Zwischenablage geschuetzt.",
     clipboard_empty: "Noch keine Eintraege.",
-    shelf_drop_hint: "Bis zu 4 Dateien hier ablegen.",
-    shelf_click_hint: "Zum Oeffnen unten anklicken.",
-    onboarding_msg: "Ctrl+Alt+D umschalten · Tray fokussiert",
+    shelf_drop_hint: "Dateien ablegen oder Text einfuegen.",
+    shelf_click_hint: "Zum Oeffnen oder Kopieren klicken.",
+    onboarding_msg: "Ctrl+Alt+D umschalten · Space Suche · G HUD",
     got_it: "OK",
+    lyrics_btn: "TXT",
+    paste: "EINF.",
+    weather_label: "WETTER",
+    lookup_hint: "Eingabe + Enter (Esc schliesst)",
+    dnd_active: "BITTE NICHT STOEREN",
 };
 
 pub fn strings(language: Language) -> &'static Strings {
@@ -175,6 +200,7 @@ mod tests {
             let s = strings(lang);
             assert!(!s.hide.is_empty());
             assert!(!s.system_status.is_empty());
+            assert!(!s.weather_label.is_empty());
             assert!(!lang.label().is_empty());
             lang = lang.next();
         }

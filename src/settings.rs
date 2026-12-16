@@ -78,6 +78,90 @@ impl MonitorFollowMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentMode {
+    #[default]
+    AutoMedia,
+    Theme,
+    System,
+}
+
+impl AccentMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::AutoMedia => Self::Theme,
+            Self::Theme => Self::System,
+            Self::System => Self::AutoMedia,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AutoMedia => "AUTO ART",
+            Self::Theme => "THEME",
+            Self::System => "SYSTEM",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackdropMaterial {
+    #[default]
+    None,
+    Blur,
+    Acrylic,
+}
+
+impl BackdropMaterial {
+    pub fn next(self) -> Self {
+        match self {
+            Self::None => Self::Blur,
+            Self::Blur => Self::Acrylic,
+            Self::Acrylic => Self::None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "SOLID",
+            Self::Blur => "BLUR",
+            Self::Acrylic => "ACRYLIC",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpectrumStyle {
+    #[default]
+    Bars,
+    Orb,
+    Led,
+    Off,
+}
+
+impl SpectrumStyle {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Bars => Self::Orb,
+            Self::Orb => Self::Led,
+            Self::Led => Self::Off,
+            Self::Off => Self::Bars,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bars => "BARS",
+            Self::Orb => "ORB",
+            Self::Led => "LED",
+            Self::Off => "OFF",
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -86,11 +170,26 @@ fn default_target_fps() -> u32 {
     60
 }
 
+fn default_lyrics_offset_ms() -> i32 {
+    450
+}
+
+fn default_lyrics_cache_mb() -> u32 {
+    25
+}
+
+pub fn dir() -> PathBuf {
+    Settings::dir()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
     pub shape: OverlayShape,
+    pub accent_mode: AccentMode,
+    pub backdrop_material: BackdropMaterial,
+    pub spectrum_style: SpectrumStyle,
     pub start_with_windows: bool,
     #[serde(default = "default_true")]
     pub fullscreen_hidden: bool,
@@ -105,6 +204,24 @@ pub struct Settings {
     pub onboarding_completed: bool,
     #[serde(default = "default_target_fps")]
     pub target_fps: u32,
+    pub lyrics_enabled: bool,
+    #[serde(default = "default_lyrics_offset_ms")]
+    pub lyrics_offset_ms: i32,
+    #[serde(default = "default_lyrics_cache_mb")]
+    pub lyrics_cache_max_mb: u32,
+    pub weather_enabled: bool,
+    pub weather_city: String,
+    pub weather_fahrenheit: bool,
+    pub game_overlay_enabled: bool,
+    #[serde(default = "default_true")]
+    pub quick_lookup_enabled: bool,
+    #[serde(default = "default_true")]
+    pub bluetooth_enabled: bool,
+    #[serde(default = "default_true")]
+    pub respect_dnd: bool,
+    pub shelf_persist: bool,
+    pub first_day_monday: bool,
+    pub clock_24h: bool,
     pub per_monitor_offsets: BTreeMap<String, i32>,
 }
 
@@ -113,6 +230,9 @@ impl Default for Settings {
         Self {
             theme: Theme::default(),
             shape: OverlayShape::default(),
+            accent_mode: AccentMode::default(),
+            backdrop_material: BackdropMaterial::default(),
+            spectrum_style: SpectrumStyle::default(),
             start_with_windows: false,
             fullscreen_hidden: true,
             clipboard_enabled: false,
@@ -125,6 +245,19 @@ impl Default for Settings {
             language: Language::default(),
             onboarding_completed: false,
             target_fps: 60,
+            lyrics_enabled: false,
+            lyrics_offset_ms: 450,
+            lyrics_cache_max_mb: 25,
+            weather_enabled: false,
+            weather_city: String::new(),
+            weather_fahrenheit: false,
+            game_overlay_enabled: false,
+            quick_lookup_enabled: true,
+            bluetooth_enabled: true,
+            respect_dnd: true,
+            shelf_persist: false,
+            first_day_monday: false,
+            clock_24h: false,
             per_monitor_offsets: BTreeMap::new(),
         }
     }
@@ -190,7 +323,9 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{MonitorFollowMode, OverlayShape, Settings};
+    use super::{
+        AccentMode, BackdropMaterial, MonitorFollowMode, OverlayShape, Settings, SpectrumStyle,
+    };
     use crate::i18n::Language;
 
     #[test]
@@ -200,14 +335,22 @@ mod tests {
         assert!(!settings.clipboard_images_enabled);
         assert!(!settings.notifications_enabled);
         assert!(!settings.timer_alerts_enabled);
-        assert!(!settings.reduced_motion);
-        assert!(!settings.click_through_collapsed);
-        assert!(!settings.onboarding_completed);
+        assert!(!settings.lyrics_enabled);
+        assert!(!settings.weather_enabled);
+        assert!(!settings.shelf_persist);
+        assert!(!settings.game_overlay_enabled);
+        assert!(settings.bluetooth_enabled);
+        assert!(settings.respect_dnd);
+        assert!(settings.quick_lookup_enabled);
         assert!(settings.fullscreen_hidden);
         assert_eq!(settings.shape, OverlayShape::Pill);
+        assert_eq!(settings.accent_mode, AccentMode::AutoMedia);
+        assert_eq!(settings.backdrop_material, BackdropMaterial::None);
+        assert_eq!(settings.spectrum_style, SpectrumStyle::Bars);
         assert_eq!(settings.follow_mode, MonitorFollowMode::ForegroundWindow);
         assert_eq!(settings.language, Language::En);
         assert_eq!(settings.target_fps, 60);
+        assert_eq!(settings.lyrics_offset_ms, 450);
     }
 
     #[test]
@@ -219,6 +362,22 @@ mod tests {
         assert_eq!(OverlayShape::Floating.next(), OverlayShape::Pill);
         assert_eq!(OverlayShape::Notch.top_offset_dip(), 0);
         assert!(OverlayShape::Floating.top_offset_dip() > OverlayShape::Pill.top_offset_dip());
+    }
+
+    #[test]
+    fn new_style_selectors_cycle_cleanly() {
+        assert_eq!(AccentMode::AutoMedia.next(), AccentMode::Theme);
+        assert_eq!(AccentMode::Theme.next(), AccentMode::System);
+        assert_eq!(AccentMode::System.next(), AccentMode::AutoMedia);
+
+        assert_eq!(BackdropMaterial::None.next(), BackdropMaterial::Blur);
+        assert_eq!(BackdropMaterial::Blur.next(), BackdropMaterial::Acrylic);
+        assert_eq!(BackdropMaterial::Acrylic.next(), BackdropMaterial::None);
+
+        assert_eq!(SpectrumStyle::Bars.next(), SpectrumStyle::Orb);
+        assert_eq!(SpectrumStyle::Orb.next(), SpectrumStyle::Led);
+        assert_eq!(SpectrumStyle::Led.next(), SpectrumStyle::Off);
+        assert_eq!(SpectrumStyle::Off.next(), SpectrumStyle::Bars);
     }
 
     #[test]

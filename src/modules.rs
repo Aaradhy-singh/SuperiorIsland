@@ -187,26 +187,36 @@ macro_rules! module {
 }
 
 module!(MediaModule, "media", "Media");
-module!(VolumeModule, "volume", "Volume");
+module!(LyricsModule, "lyrics", "Lyrics");
+module!(VolumeModule, "volume", "Volume & Spectrum");
 module!(BrightnessModule, "brightness", "Brightness");
 module!(ClipboardModule, "clipboard", "Clipboard");
-module!(SystemModule, "system", "System");
+module!(SystemModule, "system", "System & GPU");
+module!(BluetoothModule, "bluetooth", "Bluetooth");
 module!(PrivacyModule, "privacy", "Privacy & Keys");
 module!(TimerModule, "timer", "Timer");
+module!(CalendarModule, "calendar", "Calendar & Weather");
+module!(LookupModule, "lookup", "Quick Lookup");
+module!(GameOverlayModule, "game-overlay", "Game Overlay");
 module!(ShelfModule, "shelf", "Shelf");
 module!(NotesModule, "notes", "Notes & Tasks");
 module!(TaskReminderModule, "task-reminders", "Task Reminders");
-module!(NotificationModule, "notifications", "Notifications");
+module!(NotificationModule, "notifications", "Notifications & DND");
 
 pub fn defaults() -> Vec<Box<dyn Module>> {
     vec![
         Box::new(MediaModule),
+        Box::new(LyricsModule),
         Box::new(VolumeModule),
         Box::new(BrightnessModule),
         Box::new(ClipboardModule),
         Box::new(SystemModule),
+        Box::new(BluetoothModule),
         Box::new(PrivacyModule),
         Box::new(TimerModule),
+        Box::new(CalendarModule),
+        Box::new(LookupModule),
+        Box::new(GameOverlayModule),
         Box::new(ShelfModule),
         Box::new(NotesModule),
         Box::new(TaskReminderModule),

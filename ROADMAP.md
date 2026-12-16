@@ -2,9 +2,9 @@
 
 ## Phase 1: stable native shell
 
-- [x] Direct2D/DirectWrite rendering (with automatic GDI fallback on device loss)
-- [x] layered click-through window (collapsed click-through toggle)
-- [x] foreground-monitor positioning and per-monitor DPI scaling
+- [x] Direct2D/DirectWrite rendering (with automatic GDI fallback on device loss + optional DWM Blur/Acrylic companion backdrop)
+- [x] layered click-through window (collapsed click-through toggle & Game HUD overlay)
+- [x] foreground-monitor positioning, dynamic idle sizing, and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
 - [x] VSYNC/adaptive frame pacing (monitor refresh rate + `target_fps` with zero idle loop)
@@ -46,14 +46,20 @@ user click, and keeps paths in memory without copying or persisting files.
 
 ## Phase 2: core utility
 
-- [x] Windows media sessions, track metadata, and transport controls
+- [x] Windows media sessions, WIC album artwork, dynamic contrast accenting, timeline scrubber seek, multi-source dock, and transport controls
+- [x] gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, zero idle CPU)
+- [x] opt-in synced LRC & plain lyrics (`lrclib.net`) with bounded local cache and offset tuning
 - [x] Core Audio master volume/mute state and user controls
+- [x] Bluetooth connected device & PnP battery watcher with connect/disconnect alerts
+- [x] CPU, memory, GPU 3D engine %, Disk %, battery, and aggregate network throughput panel + compact `Ctrl+Alt+G` Game HUD strip
+- [x] Focus Assist / Do Not Disturb awareness (`SHQueryUserNotificationState`)
+- [x] interactive monthly calendar with scheduled task highlights & opt-in Open-Meteo weather
+- [x] explicit `Ctrl+Alt+Space` Quick Lookup card (Dictionary + Wikipedia REST summary)
 - [x] countdown timer with presets, pause/resume, adjustment, and restart
 - [x] stopwatch with pause/resume and reset
 - [x] Pomodoro focus and break cycles
 - [x] opt-in system sound on countdown completion and focus/break transitions
 - [x] opt-in session-only hourly water reminder with tray notification
-- [x] CPU, memory, battery, and aggregate network throughput panel
 - [x] immediate volume/device event notifications (Core Audio `IAudioEndpointVolumeCallback` & `IMMNotificationClient`)
 - [x] refresh active volume/brightness providers on device-change messages
 - [x] monitor brightness controls where supported by Windows
@@ -73,9 +79,10 @@ user click, and keeps paths in memory without copying or persisting files.
 - [x] spring/settle animation curve
 - [x] reduced-motion setting
 - [x] multi-monitor follow cursor and per-monitor memory
-- [x] keyboard navigation (tray Focus command + arrow/digit/Space/Escape keys)
+- [x] keyboard navigation (tray Focus command, mouse-wheel tab cycling, hotkeys, and arrow/digit/Space/Escape keys)
 - [x] localization (`en`, `es`, `fr`, `de`)
 - [x] screenshot/diagnostic self-test (`--screenshot`, `--selftest`, `--probe`)
+- [x] enhanced file shelf (clipboard paste, text snippets, per-item remove, and opt-in `shelf.json` persistence)
 
 ## Phase 4: reliability
 

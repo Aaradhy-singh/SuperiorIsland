@@ -1,36 +1,56 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod backdrop;
+mod bluetooth;
 mod brightness;
+mod calendar;
 mod clipboard;
+mod dnd;
 mod i18n;
+mod lookup;
+mod lyrics;
 mod media;
 mod modules;
+mod net;
 mod notes;
 mod notifications;
 mod privacy;
 mod render;
 mod settings;
 mod shelf;
+mod spectrum;
 mod startup;
 mod system;
 mod tasks;
 mod theme;
 mod timer;
+mod weather;
 
 use audio::{AudioAction, AudioAvailability, AudioClient, AudioSnapshot};
+use backdrop::{BackdropManager, BackdropSyncSpec};
+use bluetooth::BluetoothClient;
 use brightness::{BrightnessAction, BrightnessClient};
 use clipboard::ClipboardClient;
-use media::{Availability, MediaClient, MediaSnapshot, PlaybackState, TransportAction};
+use lookup::{LookupClient, LookupStatus};
+use lyrics::{LyricsClient, LyricsStatus};
+use media::{
+    Availability, MediaClient, MediaSnapshot, PlaybackState, TransportAction,
+    current_windows_ticks, ensure_contrast_against_bg, format_duration_ms,
+    interpolated_position_ms, timeline_fraction,
+};
 use modules::{ProviderHealthState, with_watchdog};
 use notifications::{NotificationAccess, NotificationClient};
 use privacy::{PrivacyClient, read_lock_keys};
 use render::{
-    DrawSurface, Renderer, ThumbnailSpec, adaptive_frame_interval_ms, colorref, lerp_i32,
-    render_to_bmp, rgb_from_colorref, scale_for_dpi, spring_settle,
+    DrawSurface, RectStrokeSpec, Renderer, ThumbnailSpec, adaptive_frame_interval_ms, colorref,
+    lerp_i32, render_to_bmp, rgb_from_colorref, scale_for_dpi, spring_settle,
 };
-use settings::{MonitorFollowMode, OverlayShape, Settings};
-use shelf::{FileShelf, MAX_SHELF_ITEMS};
+use settings::{
+    AccentMode, BackdropMaterial, MonitorFollowMode, OverlayShape, Settings, SpectrumStyle,
+};
+use shelf::{FileShelf, MAX_SHELF_ITEMS, ShelfItem};
+use spectrum::{SPECTRUM_BANDS, SpectrumClient};
 use std::ffi::OsString;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -42,13 +62,17 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use system::{BatteryStatus, SystemClient};
 use tasks::TaskReminderQueue;
 use timer::{CountdownTimer, FocusPhase, PomodoroTimer, Stopwatch, WaterReminder};
+use weather::{WeatherClient, WeatherSnapshot, WeatherStatus};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::{
-    AddClipboardFormatListener, RemoveClipboardFormatListener,
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
+    RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::*;
@@ -64,26 +88,36 @@ use windows::core::*;
 
 const CLASS_NAME: &str = "SuperiorIslandOverlay";
 const HOTKEY_ID: i32 = 1;
+const HOTKEY_LOOKUP_ID: i32 = 2;
+const HOTKEY_GAME_HUD_ID: i32 = 3;
 const COLLAPSED_WIDTH: i32 = 180;
-const EXPANDED_WIDTH: i32 = 380;
+const EXPANDED_WIDTH: i32 = 420;
 const COLLAPSED_HEIGHT: i32 = 48;
-const EXPANDED_HEIGHT: i32 = 224;
+const EXPANDED_HEIGHT: i32 = 256;
+const GAME_HUD_WIDTH: i32 = 340;
+const GAME_HUD_HEIGHT: i32 = 54;
 const TAB_MEDIA: u32 = 0;
 const TAB_VOLUME: u32 = 1;
 const TAB_CLIPBOARD: u32 = 2;
 const TAB_TIMER: u32 = 3;
 const TAB_SYSTEM: u32 = 4;
-const TAB_SHELF: u32 = 5;
-const TAB_SETTINGS: u32 = 6;
+const TAB_PLAN: u32 = 5;
+const TAB_SHELF: u32 = 6;
+const TAB_SETTINGS: u32 = 7;
+const TAB_COUNT: i32 = 8;
 const PROVIDER_TIMER_ID: usize = 2;
 const COUNTDOWN_TIMER_ID: usize = 3;
 const TASK_REMINDER_TIMER_ID: usize = 4;
 const ANIMATION_TIMER_ID: usize = 5;
 const AUDIO_ALERT_TIMER_ID: usize = 6;
+const BT_ALERT_TIMER_ID: usize = 7;
+const SPECTRUM_TIMER_ID: usize = 8;
 const PROVIDER_REFRESH_MS: u32 = 750;
 const SYSTEM_REFRESH_MS: u32 = 1000;
+const SPECTRUM_REFRESH_MS: u32 = 40;
 const ANIMATION_DURATION_MS: u64 = 180;
 const AUDIO_ALERT_MS: u32 = 2200;
+const BT_ALERT_MS: u32 = 3200;
 const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
 const WM_SHELF_OPEN_RESULT: u32 = WM_APP + 2;
 const WM_TRAY_CALLBACK: u32 = WM_APP + 3;
@@ -94,12 +128,18 @@ const TRAY_SHOW_COMMAND: usize = 1001;
 const TRAY_EXIT_COMMAND: usize = 1002;
 const TRAY_FOCUS_COMMAND: usize = 1003;
 const TRAY_CLICK_THROUGH_COMMAND: usize = 1004;
+const TRAY_LOOKUP_COMMAND: usize = 1005;
+const TRAY_GAME_HUD_COMMAND: usize = 1006;
 const TIMER_MODE_COUNTDOWN: u32 = 0;
 const TIMER_MODE_STOPWATCH: u32 = 1;
 const TIMER_MODE_POMODORO: u32 = 2;
 const STYLE_PAGE_COLORS: u32 = 0;
 const STYLE_PAGE_OPTIONS: u32 = 1;
 const STYLE_PAGE_PREFS: u32 = 2;
+
+const WEATHER_PRESET_CITIES: &[&str] = &[
+    "Seattle", "New York", "London", "Tokyo", "Berlin", "Paris", "Delhi", "Sydney",
+];
 
 #[derive(Clone, Copy)]
 struct ButtonRect {
@@ -124,30 +164,58 @@ impl ButtonRect {
     }
 }
 
-const HIDE_BUTTON: ButtonRect = ButtonRect::new(296, 9, 66, 26);
-const ONBOARDING_GOT_IT_BUTTON: ButtonRect = ButtonRect::new(294, 197, 64, 22);
-const CLIP_CAPTURE_BUTTON: ButtonRect = ButtonRect::new(20, 86, 134, 28);
-const CLIP_IMAGES_BUTTON: ButtonRect = ButtonRect::new(160, 86, 118, 28);
-const CLIP_CLEAR_BUTTON: ButtonRect = ButtonRect::new(284, 86, 78, 28);
-const SHELF_NOTES_BUTTON: ButtonRect = ButtonRect::new(190, 86, 80, 28);
-const SHELF_CLEAR_BUTTON: ButtonRect = ButtonRect::new(278, 86, 84, 28);
-const WATER_TOGGLE_BUTTON: ButtonRect = ButtonRect::new(22, 200, 224, 22);
-const WATER_RESET_BUTTON: ButtonRect = ButtonRect::new(254, 200, 104, 22);
-const STYLE_COLORS_BUTTON: ButtonRect = ButtonRect::new(20, 86, 108, 26);
-const STYLE_OPTIONS_BUTTON: ButtonRect = ButtonRect::new(136, 86, 108, 26);
-const STYLE_PREFS_BUTTON: ButtonRect = ButtonRect::new(252, 86, 108, 26);
-const STYLE_CUSTOM_ACCENT_BUTTON: ButtonRect = ButtonRect::new(18, 200, 344, 22);
-const STYLE_FULLSCREEN_BUTTON: ButtonRect = ButtonRect::new(18, 134, 344, 24);
-const STYLE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(18, 166, 168, 24);
-const STYLE_SOUND_BUTTON: ButtonRect = ButtonRect::new(194, 166, 168, 24);
-const STYLE_SHAPE_BUTTON: ButtonRect = ButtonRect::new(18, 198, 344, 24);
-const PREFS_MOTION_BUTTON: ButtonRect = ButtonRect::new(18, 134, 168, 24);
-const PREFS_CLICK_THROUGH_BUTTON: ButtonRect = ButtonRect::new(194, 134, 168, 24);
-const PREFS_FOLLOW_BUTTON: ButtonRect = ButtonRect::new(18, 166, 168, 24);
-const PREFS_LANG_BUTTON: ButtonRect = ButtonRect::new(194, 166, 168, 24);
-const PREFS_NOTIF_BUTTON: ButtonRect = ButtonRect::new(18, 198, 168, 24);
-const PREFS_OFFSET_LEFT_BUTTON: ButtonRect = ButtonRect::new(194, 198, 80, 24);
-const PREFS_OFFSET_RIGHT_BUTTON: ButtonRect = ButtonRect::new(282, 198, 80, 24);
+const HIDE_BUTTON: ButtonRect = ButtonRect::new(340, 9, 68, 26);
+const ONBOARDING_GOT_IT_BUTTON: ButtonRect = ButtonRect::new(336, 234, 66, 18);
+const MEDIA_LYR_BUTTON: ButtonRect = ButtonRect::new(358, 86, 44, 20);
+const MEDIA_LYR_CLR_BUTTON: ButtonRect = ButtonRect::new(204, 86, 44, 20);
+const MEDIA_LYR_OFFSET_DEC: ButtonRect = ButtonRect::new(252, 86, 48, 20);
+const MEDIA_LYR_OFFSET_INC: ButtonRect = ButtonRect::new(304, 86, 48, 20);
+const MEDIA_ENABLE_LYRICS_BUTTON: ButtonRect = ButtonRect::new(130, 148, 160, 28);
+const CLIP_CAPTURE_BUTTON: ButtonRect = ButtonRect::new(20, 86, 144, 28);
+const CLIP_IMAGES_BUTTON: ButtonRect = ButtonRect::new(172, 86, 134, 28);
+const CLIP_CLEAR_BUTTON: ButtonRect = ButtonRect::new(314, 86, 86, 28);
+const SHELF_PASTE_BUTTON: ButtonRect = ButtonRect::new(150, 86, 78, 28);
+const SHELF_NOTES_BUTTON: ButtonRect = ButtonRect::new(236, 86, 80, 28);
+const SHELF_CLEAR_BUTTON: ButtonRect = ButtonRect::new(324, 86, 78, 28);
+const WATER_TOGGLE_BUTTON: ButtonRect = ButtonRect::new(22, 214, 258, 26);
+const WATER_RESET_BUTTON: ButtonRect = ButtonRect::new(290, 214, 110, 26);
+const CAL_PREV_BUTTON: ButtonRect = ButtonRect::new(18, 86, 24, 20);
+const CAL_NEXT_BUTTON: ButtonRect = ButtonRect::new(190, 86, 24, 20);
+const PLAN_WEATHER_UNIT_BUTTON: ButtonRect = ButtonRect::new(364, 88, 36, 18);
+const PLAN_WEATHER_TOGGLE_BUTTON: ButtonRect = ButtonRect::new(230, 128, 168, 24);
+const PLAN_WEATHER_CITY_BUTTON: ButtonRect = ButtonRect::new(230, 134, 108, 20);
+const PLAN_WEATHER_REFRESH_BUTTON: ButtonRect = ButtonRect::new(342, 134, 58, 20);
+const PLAN_NOTES_BUTTON: ButtonRect = ButtonRect::new(230, 222, 168, 22);
+const LOOKUP_CLOSE_BUTTON: ButtonRect = ButtonRect::new(340, 9, 68, 26);
+const LOOKUP_SEARCH_BUTTON: ButtonRect = ButtonRect::new(330, 48, 72, 28);
+const LOOKUP_CLEAR_BUTTON: ButtonRect = ButtonRect::new(336, 84, 66, 20);
+
+const STYLE_COLORS_BUTTON: ButtonRect = ButtonRect::new(18, 86, 122, 26);
+const STYLE_OPTIONS_BUTTON: ButtonRect = ButtonRect::new(149, 86, 122, 26);
+const STYLE_PREFS_BUTTON: ButtonRect = ButtonRect::new(280, 86, 122, 26);
+const STYLE_ACCENT_MODE_BUTTON: ButtonRect = ButtonRect::new(18, 200, 122, 22);
+const STYLE_CUSTOM_ACCENT_BUTTON: ButtonRect = ButtonRect::new(149, 200, 122, 22);
+const STYLE_BACKDROP_BUTTON: ButtonRect = ButtonRect::new(280, 200, 122, 22);
+
+const STYLE_FULLSCREEN_BUTTON: ButtonRect = ButtonRect::new(18, 132, 186, 24);
+const STYLE_SHAPE_BUTTON: ButtonRect = ButtonRect::new(216, 132, 186, 24);
+const STYLE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(18, 162, 186, 24);
+const STYLE_SOUND_BUTTON: ButtonRect = ButtonRect::new(216, 162, 186, 24);
+const STYLE_SPECTRUM_BUTTON: ButtonRect = ButtonRect::new(18, 192, 186, 24);
+const STYLE_GAME_HUD_BUTTON: ButtonRect = ButtonRect::new(216, 192, 186, 24);
+const STYLE_LYRICS_BUTTON: ButtonRect = ButtonRect::new(18, 222, 186, 24);
+const STYLE_WEATHER_BUTTON: ButtonRect = ButtonRect::new(216, 222, 186, 24);
+
+const PREFS_MOTION_BUTTON: ButtonRect = ButtonRect::new(18, 132, 186, 24);
+const PREFS_CLICK_THROUGH_BUTTON: ButtonRect = ButtonRect::new(216, 132, 186, 24);
+const PREFS_FOLLOW_BUTTON: ButtonRect = ButtonRect::new(18, 162, 186, 24);
+const PREFS_LANG_BUTTON: ButtonRect = ButtonRect::new(216, 162, 186, 24);
+const PREFS_NOTIF_BUTTON: ButtonRect = ButtonRect::new(18, 192, 186, 24);
+const PREFS_SHELF_PERSIST_BUTTON: ButtonRect = ButtonRect::new(216, 192, 186, 24);
+const PREFS_OFFSET_LEFT_BUTTON: ButtonRect = ButtonRect::new(18, 222, 90, 24);
+const PREFS_OFFSET_RIGHT_BUTTON: ButtonRect = ButtonRect::new(114, 222, 90, 24);
+const PREFS_WEEKDAY_BUTTON: ButtonRect = ButtonRect::new(216, 222, 90, 24);
+const PREFS_CLOCK_24H_BUTTON: ButtonRect = ButtonRect::new(312, 222, 90, 24);
 
 static EXPANDED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_TAB: AtomicU32 = AtomicU32::new(TAB_MEDIA);
@@ -160,6 +228,12 @@ static WAS_VISIBLE_BEFORE_LOCK: AtomicBool = AtomicBool::new(false);
 static SETTINGS: OnceLock<Mutex<Settings>> = OnceLock::new();
 static RENDERER: OnceLock<Mutex<Renderer>> = OnceLock::new();
 static MEDIA: OnceLock<MediaClient> = OnceLock::new();
+static SPECTRUM: OnceLock<SpectrumClient> = OnceLock::new();
+static LYRICS: OnceLock<LyricsClient> = OnceLock::new();
+static WEATHER: OnceLock<WeatherClient> = OnceLock::new();
+static LOOKUP: OnceLock<LookupClient> = OnceLock::new();
+static BLUETOOTH: OnceLock<BluetoothClient> = OnceLock::new();
+static BACKDROP: OnceLock<Mutex<Option<BackdropManager>>> = OnceLock::new();
 static AUDIO: OnceLock<AudioClient> = OnceLock::new();
 static BRIGHTNESS: OnceLock<BrightnessClient> = OnceLock::new();
 static CLIPBOARD: OnceLock<ClipboardClient> = OnceLock::new();
@@ -193,6 +267,15 @@ static ANIM_STARTED_AT: OnceLock<Mutex<Instant>> = OnceLock::new();
 static LAST_AUDIO_EVENT_SEQ: AtomicU64 = AtomicU64::new(0);
 static AUDIO_ALERT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static AUDIO_ALERT_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
+static BT_ALERT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static BT_ALERT_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
+static LAST_BT_ALERT_KEY: OnceLock<Mutex<Option<bluetooth::BluetoothAlert>>> = OnceLock::new();
+static MEDIA_LYRICS_VIEW: AtomicBool = AtomicBool::new(false);
+static IS_SCRUBBING: AtomicBool = AtomicBool::new(false);
+static LOOKUP_UI_OPEN: AtomicBool = AtomicBool::new(false);
+static LOOKUP_INPUT: OnceLock<Mutex<String>> = OnceLock::new();
+static CALENDAR_OFFSET_MONTHS: AtomicI32 = AtomicI32::new(0);
+static TASKS_TEXT_CACHE: OnceLock<Mutex<String>> = OnceLock::new();
 
 fn wstr(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -226,17 +309,37 @@ fn reload_task_reminders() {
     match std::fs::metadata(&path) {
         Ok(metadata) if metadata.len() > tasks::TASKS_FILE_MAX_BYTES as u64 => {
             eprintln!("Task reminders are disabled because the checklist exceeds 8 KB.");
+            set_cached_tasks_text("");
             with_task_reminders(|reminders| reminders.replace_from_text(""));
         }
         Ok(_) => match std::fs::read_to_string(path) {
-            Ok(text) => with_task_reminders(|reminders| reminders.replace_from_text(&text)),
+            Ok(text) => {
+                set_cached_tasks_text(&text);
+                with_task_reminders(|reminders| reminders.replace_from_text(&text));
+            }
             Err(error) => eprintln!("Could not read the task checklist for reminders: {error}"),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            set_cached_tasks_text("");
             with_task_reminders(|reminders| reminders.replace_from_text(""));
         }
         Err(error) => eprintln!("Could not inspect the task checklist for reminders: {error}"),
     }
+}
+
+fn set_cached_tasks_text(text: &str) {
+    *TASKS_TEXT_CACHE
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = text.to_owned();
+}
+
+fn cached_tasks_text() -> String {
+    TASKS_TEXT_CACHE
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 unsafe fn update_task_reminder_timer(hwnd: HWND) {
@@ -254,7 +357,14 @@ unsafe fn update_task_reminder_timer(hwnd: HWND) {
     }
 }
 
+fn dnd_suppresses_alerts() -> bool {
+    settings_snapshot().is_some_and(|s| s.respect_dnd) && dnd::query_dnd_status().active
+}
+
 fn show_water_notification(hwnd: HWND) {
+    if dnd_suppresses_alerts() {
+        return;
+    }
     show_tray_notification(
         hwnd,
         "Water break",
@@ -264,7 +374,7 @@ fn show_water_notification(hwnd: HWND) {
 }
 
 fn show_task_notifications(hwnd: HWND, titles: &[String]) {
-    if titles.is_empty() {
+    if titles.is_empty() || dnd_suppresses_alerts() {
         return;
     }
     let summary = titles.join("\n");
@@ -339,9 +449,45 @@ fn unscale(value: i32) -> i32 {
     ((value as i64 * 96) / DPI.load(Ordering::SeqCst).max(1) as i64) as i32
 }
 
+fn compute_idle_width_dip(
+    settings: &Settings,
+    weather: &weather::WeatherSnapshot,
+    dnd_active: bool,
+) -> i32 {
+    if settings.game_overlay_enabled {
+        return GAME_HUD_WIDTH;
+    }
+    let mut w = COLLAPSED_WIDTH;
+    if settings.weather_enabled && weather.status == WeatherStatus::Ready {
+        w += 52;
+    }
+    if settings.respect_dnd && dnd_active {
+        w += 22;
+    }
+    w.clamp(COLLAPSED_WIDTH, 280)
+}
+
+fn active_collapsed_dims() -> (i32, i32) {
+    let settings = settings_snapshot().unwrap_or_default();
+    if settings.game_overlay_enabled {
+        return (GAME_HUD_WIDTH, GAME_HUD_HEIGHT);
+    }
+    let weather = WEATHER
+        .get()
+        .map(WeatherClient::snapshot)
+        .unwrap_or_default();
+    let dnd_active = settings.respect_dnd && dnd::query_dnd_status().active;
+    (
+        compute_idle_width_dip(&settings, &weather, dnd_active),
+        COLLAPSED_HEIGHT,
+    )
+}
+
 fn window_height(expanded: bool) -> i32 {
     if expanded {
         EXPANDED_HEIGHT
+    } else if settings_snapshot().is_some_and(|s| s.game_overlay_enabled) {
+        GAME_HUD_HEIGHT
     } else {
         COLLAPSED_HEIGHT
     }
@@ -351,7 +497,7 @@ fn window_width(expanded: bool) -> i32 {
     if expanded {
         EXPANDED_WIDTH
     } else {
-        COLLAPSED_WIDTH
+        active_collapsed_dims().0
     }
 }
 
@@ -363,7 +509,11 @@ fn current_dimensions_dip() -> (i32, i32) {
         )
     } else {
         let expanded = EXPANDED.load(Ordering::SeqCst);
-        (window_width(expanded), window_height(expanded))
+        if expanded {
+            (EXPANDED_WIDTH, EXPANDED_HEIGHT)
+        } else {
+            active_collapsed_dims()
+        }
     }
 }
 
@@ -489,7 +639,40 @@ unsafe fn position_overlay_with_dims(hwnd: HWND, width_dip: i32, height_dip: i32
             height,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
+        sync_backdrop(hwnd, x, y, width, height);
     }
+}
+
+unsafe fn sync_backdrop(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
+    let Some(holder) = BACKDROP.get() else {
+        return;
+    };
+    let Ok(mut guard) = holder.lock() else {
+        return;
+    };
+    let Some(manager) = guard.as_mut() else {
+        return;
+    };
+    let settings = settings_snapshot().unwrap_or_default();
+    let visible = unsafe { IsWindowVisible(hwnd).as_bool() }
+        && !FULLSCREEN_SUPPRESSED.load(Ordering::SeqCst)
+        && !SESSION_LOCKED.load(Ordering::SeqCst);
+    let rect = RECT {
+        left: x,
+        top: y,
+        right: x + width,
+        bottom: y + height,
+    };
+    let dpi = DPI.load(Ordering::SeqCst).max(96);
+    manager.sync(BackdropSyncSpec {
+        overlay_hwnd: hwnd,
+        rect,
+        dpi,
+        shape: settings.shape,
+        material: settings.backdrop_material,
+        tint_rgb: settings.theme.surface,
+        visible,
+    });
 }
 
 unsafe fn position_overlay(hwnd: HWND) {
@@ -532,10 +715,11 @@ unsafe fn set_window_shape(hwnd: HWND, expanded: bool) {
 
 unsafe fn update_click_through_style(hwnd: HWND) {
     let expanded = EXPANDED.load(Ordering::SeqCst);
+    let lookup_open = LOOKUP_UI_OPEN.load(Ordering::SeqCst);
+    let settings = settings_snapshot().unwrap_or_default();
     let click_through = !expanded
-        && settings_snapshot()
-            .map(|s| s.click_through_collapsed)
-            .unwrap_or(false);
+        && !lookup_open
+        && (settings.click_through_collapsed || settings.game_overlay_enabled);
     unsafe {
         let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let next = if click_through {
@@ -683,7 +867,9 @@ unsafe fn update_fullscreen_state(hwnd: HWND) {
             }
             if IsWindowVisible(hwnd).as_bool() {
                 update_active_provider_timer(hwnd, false);
+                sync_spectrum_gate(hwnd, false);
                 let _ = ShowWindow(hwnd, SW_HIDE);
+                sync_backdrop(hwnd, 0, 0, 1, 1);
             }
             return;
         }
@@ -707,7 +893,9 @@ unsafe fn update_session_lock_state(hwnd: HWND, locked: bool) {
             }
             if IsWindowVisible(hwnd).as_bool() {
                 update_active_provider_timer(hwnd, false);
+                sync_spectrum_gate(hwnd, false);
                 let _ = ShowWindow(hwnd, SW_HIDE);
+                sync_backdrop(hwnd, 0, 0, 1, 1);
             }
         } else if SESSION_LOCKED.swap(false, Ordering::SeqCst)
             && WAS_VISIBLE_BEFORE_LOCK.swap(false, Ordering::SeqCst)
@@ -771,9 +959,11 @@ fn draw_button(
 unsafe fn update_active_provider_timer(hwnd: HWND, enabled: bool) {
     unsafe {
         let active_tab = ACTIVE_TAB.load(Ordering::SeqCst);
-        let provider_active = matches!(active_tab, TAB_MEDIA | TAB_VOLUME | TAB_SYSTEM);
-        if enabled && provider_active && IsWindowVisible(hwnd).as_bool() {
-            let interval = if active_tab == TAB_SYSTEM {
+        let settings = settings_snapshot().unwrap_or_default();
+        let game_hud = !enabled && settings.game_overlay_enabled;
+        let provider_active = matches!(active_tab, TAB_MEDIA | TAB_VOLUME | TAB_SYSTEM | TAB_PLAN);
+        if ((enabled && provider_active) || game_hud) && IsWindowVisible(hwnd).as_bool() {
+            let interval = if active_tab == TAB_SYSTEM || game_hud {
                 SYSTEM_REFRESH_MS
             } else {
                 PROVIDER_REFRESH_MS
@@ -785,6 +975,47 @@ unsafe fn update_active_provider_timer(hwnd: HWND, enabled: bool) {
         } else {
             let _ = KillTimer(hwnd, PROVIDER_TIMER_ID);
         }
+        sync_spectrum_gate(hwnd, enabled);
+    }
+}
+
+unsafe fn sync_spectrum_gate(hwnd: HWND, expanded: bool) {
+    let settings = settings_snapshot().unwrap_or_default();
+    let visible = unsafe { IsWindowVisible(hwnd).as_bool() }
+        && !FULLSCREEN_SUPPRESSED.load(Ordering::SeqCst)
+        && !SESSION_LOCKED.load(Ordering::SeqCst);
+    let playing = MEDIA
+        .get()
+        .is_some_and(|m| m.snapshot().playback == PlaybackState::Playing);
+    let tab_wants = !expanded || ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA;
+    let active = visible
+        && playing
+        && tab_wants
+        && !LOOKUP_UI_OPEN.load(Ordering::SeqCst)
+        && !settings.game_overlay_enabled
+        && settings.spectrum_style != SpectrumStyle::Off;
+    if let Some(spectrum) = SPECTRUM.get() {
+        spectrum.set_active(active);
+    }
+    unsafe {
+        if active {
+            let _ = SetTimer(hwnd, SPECTRUM_TIMER_ID, SPECTRUM_REFRESH_MS, None);
+        } else {
+            let _ = KillTimer(hwnd, SPECTRUM_TIMER_ID);
+        }
+    }
+}
+
+fn sync_lyrics_for_media(media: &MediaSnapshot, settings: &Settings) {
+    if let Some(lyrics) = LYRICS.get() {
+        lyrics.request(
+            settings.lyrics_enabled,
+            &media.artist,
+            &media.title,
+            &media.album_title,
+            media.duration_ms,
+            settings.lyrics_cache_max_mb,
+        );
     }
 }
 
@@ -793,6 +1024,13 @@ fn window_monitor_id(hwnd: HWND) -> isize {
 }
 
 fn refresh_active_provider(hwnd: HWND) {
+    let settings = settings_snapshot().unwrap_or_default();
+    if !EXPANDED.load(Ordering::SeqCst) && settings.game_overlay_enabled {
+        if let Some(system) = SYSTEM.get() {
+            system.refresh();
+        }
+        return;
+    }
     match ACTIVE_TAB.load(Ordering::SeqCst) {
         TAB_MEDIA => {
             if let Some(media) = MEDIA.get() {
@@ -811,8 +1049,17 @@ fn refresh_active_provider(hwnd: HWND) {
             if let Some(system) = SYSTEM.get() {
                 system.refresh();
             }
+            if let Some(bt) = BLUETOOTH.get() {
+                bt.refresh();
+            }
             if let Some(notifications) = NOTIFICATIONS.get() {
                 notifications.refresh();
+            }
+        }
+        TAB_PLAN => {
+            reload_task_reminders();
+            if let Some(weather) = WEATHER.get() {
+                weather.configure(settings.weather_enabled, &settings.weather_city);
             }
         }
         TAB_CLIPBOARD | TAB_TIMER | TAB_SHELF | TAB_SETTINGS => {}
@@ -825,20 +1072,21 @@ fn tab_at(x: i32, y: i32) -> Option<u32> {
         return None;
     }
     match x {
-        12..=55 => Some(TAB_MEDIA),
-        64..=107 => Some(TAB_VOLUME),
-        116..=159 => Some(TAB_CLIPBOARD),
-        168..=211 => Some(TAB_TIMER),
-        220..=263 => Some(TAB_SYSTEM),
-        272..=315 => Some(TAB_SHELF),
-        324..=367 => Some(TAB_SETTINGS),
+        12..=57 => Some(TAB_MEDIA),
+        62..=107 => Some(TAB_VOLUME),
+        112..=157 => Some(TAB_CLIPBOARD),
+        162..=207 => Some(TAB_TIMER),
+        212..=257 => Some(TAB_SYSTEM),
+        262..=307 => Some(TAB_PLAN),
+        312..=357 => Some(TAB_SHELF),
+        362..=407 => Some(TAB_SETTINGS),
         _ => None,
     }
 }
 
 fn cycle_tab(delta: i32) -> u32 {
     let cur = ACTIVE_TAB.load(Ordering::SeqCst) as i32;
-    let next = (cur + delta).rem_euclid(7) as u32;
+    let next = (cur + delta).rem_euclid(TAB_COUNT) as u32;
     ACTIVE_TAB.store(next, Ordering::SeqCst);
     next
 }
@@ -864,15 +1112,15 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
 
 fn settings_palette_index(x: i32, y: i32) -> Option<usize> {
     let row = match y {
-        136..=162 => 0,
-        168..=194 => 1,
+        132..=157 => 0,
+        164..=189 => 1,
         _ => return None,
     };
     let column = match x {
-        18..=100 => 0,
-        104..=186 => 1,
-        190..=272 => 2,
-        276..=358 => 3,
+        18..=107 => 0,
+        116..=205 => 1,
+        214..=303 => 2,
+        312..=401 => 3,
         _ => return None,
     };
     Some(row * 4 + column)
@@ -887,11 +1135,19 @@ fn with_countdown<T>(update: impl FnOnce(&mut CountdownTimer) -> T) -> T {
 }
 
 fn with_file_shelf<T>(update: impl FnOnce(&mut FileShelf) -> T) -> T {
-    let shelf = FILE_SHELF.get_or_init(|| Mutex::new(FileShelf::default()));
+    let shelf = FILE_SHELF.get_or_init(|| {
+        let persist = settings_snapshot().is_some_and(|s| s.shelf_persist);
+        Mutex::new(FileShelf::load_persisted(persist))
+    });
     let mut shelf = shelf
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     update(&mut shelf)
+}
+
+fn save_shelf_state() {
+    let persist = settings_snapshot().is_some_and(|s| s.shelf_persist);
+    with_file_shelf(|shelf| shelf.save_if_enabled(persist));
 }
 
 unsafe fn dropped_paths(drop: HDROP) -> Vec<PathBuf> {
@@ -910,38 +1166,118 @@ unsafe fn dropped_paths(drop: HDROP) -> Vec<PathBuf> {
         .collect()
 }
 
+fn copy_unicode_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
+    let wide = wstr(text);
+    let byte_len = wide.len() * size_of::<u16>();
+    unsafe {
+        if OpenClipboard(hwnd).is_err() {
+            return false;
+        }
+        if EmptyClipboard().is_err() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), ptr.cast::<u8>(), byte_len);
+        let _ = GlobalUnlock(hmem);
+        let res = SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(hmem.0));
+        let _ = CloseClipboard();
+        res.is_ok()
+    }
+}
+
+fn paste_into_shelf(hwnd: HWND) {
+    unsafe {
+        if OpenClipboard(hwnd).is_err() {
+            return;
+        }
+        if let Ok(hdrop) = GetClipboardData(CF_HDROP.0 as u32)
+            && !hdrop.0.is_null()
+        {
+            let paths = dropped_paths(HDROP(hdrop.0));
+            let _ = CloseClipboard();
+            if !paths.is_empty() {
+                with_file_shelf(|shelf| {
+                    shelf.add(paths);
+                });
+                save_shelf_state();
+            }
+            return;
+        }
+        let text_opt = GetClipboardData(CF_UNICODETEXT.0 as u32)
+            .ok()
+            .and_then(|h| {
+                let hglobal = HGLOBAL(h.0);
+                let ptr = GlobalLock(hglobal);
+                if ptr.is_null() {
+                    return None;
+                }
+                let wide_ptr = ptr.cast::<u16>();
+                let mut len = 0usize;
+                while len < 4096 && *wide_ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(wide_ptr, len);
+                let s = String::from_utf16_lossy(slice);
+                let _ = GlobalUnlock(hglobal);
+                Some(s)
+            });
+        let _ = CloseClipboard();
+        if let Some(text) = text_opt
+            && with_file_shelf(|shelf| shelf.add_snippet(&text))
+        {
+            save_shelf_state();
+        }
+    }
+}
+
 fn open_shelf_item(hwnd: HWND, index: usize) {
-    let path = with_file_shelf(|shelf| shelf.items().get(index).cloned());
-    if let Some(path) = path {
-        let hwnd = hwnd.0 as isize;
-        std::thread::spawn(move || {
-            let operation = wstr("open");
-            let file = path
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect::<Vec<_>>();
-            let instance = unsafe {
-                ShellExecuteW(
-                    HWND::default(),
-                    PCWSTR(operation.as_ptr()),
-                    PCWSTR(file.as_ptr()),
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                    SW_SHOWNORMAL,
-                )
-            };
-            let failed = (instance.0 as isize) <= 32;
-            let hwnd = HWND(hwnd as *mut c_void);
-            let _ = unsafe {
-                PostMessageW(
-                    hwnd,
-                    WM_SHELF_OPEN_RESULT,
-                    WPARAM(if failed { 1 } else { 0 }),
-                    LPARAM(0),
-                )
-            };
-        });
+    let item = with_file_shelf(|shelf| shelf.items().get(index).cloned());
+    match item {
+        Some(ShelfItem::File(path)) => {
+            let hwnd = hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let operation = wstr("open");
+                let file = path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect::<Vec<_>>();
+                let instance = unsafe {
+                    ShellExecuteW(
+                        HWND::default(),
+                        PCWSTR(operation.as_ptr()),
+                        PCWSTR(file.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                let failed = (instance.0 as isize) <= 32;
+                let hwnd = HWND(hwnd as *mut c_void);
+                let _ = unsafe {
+                    PostMessageW(
+                        hwnd,
+                        WM_SHELF_OPEN_RESULT,
+                        WPARAM(if failed { 1 } else { 0 }),
+                        LPARAM(0),
+                    )
+                };
+            });
+        }
+        Some(ShelfItem::Snippet(text)) => {
+            let ok = copy_unicode_text_to_clipboard(hwnd, &text);
+            SHELF_OPEN_ERROR.store(!ok, Ordering::SeqCst);
+        }
+        None => {}
     }
 }
 
@@ -990,14 +1326,105 @@ fn remove_tray_icon(hwnd: HWND) {
 unsafe fn toggle_overlay(hwnd: HWND) {
     unsafe {
         if IsWindowVisible(hwnd).as_bool() {
+            LOOKUP_UI_OPEN.store(false, Ordering::SeqCst);
             update_active_provider_timer(hwnd, false);
+            sync_spectrum_gate(hwnd, false);
             let _ = ShowWindow(hwnd, SW_HIDE);
+            sync_backdrop(hwnd, 0, 0, 1, 1);
         } else {
             position_overlay(hwnd);
             set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            position_overlay(hwnd);
             update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
             update_fullscreen_state(hwnd);
+        }
+    }
+}
+
+unsafe fn open_quick_lookup(hwnd: HWND) {
+    if !settings_snapshot().is_some_and(|s| s.quick_lookup_enabled) {
+        return;
+    }
+    unsafe {
+        reveal_overlay(hwnd);
+        LOOKUP_UI_OPEN.store(true, Ordering::SeqCst);
+        *LOOKUP_INPUT
+            .get_or_init(|| Mutex::new(String::new()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = String::new();
+        if let Some(lookup) = LOOKUP.get() {
+            lookup.reset_view();
+        }
+        update_click_through_style(hwnd);
+        begin_expand_transition(hwnd, true);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
+unsafe fn close_quick_lookup(hwnd: HWND) {
+    LOOKUP_UI_OPEN.store(false, Ordering::SeqCst);
+    unsafe {
+        update_click_through_style(hwnd);
+        begin_expand_transition(hwnd, false);
+        update_active_provider_timer(hwnd, false);
+        update_countdown_timer(hwnd);
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
+unsafe fn submit_quick_lookup(hwnd: HWND) {
+    let query = LOOKUP_INPUT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .trim()
+        .to_string();
+    if query.is_empty() {
+        return;
+    }
+    if let Some(city_raw) = query
+        .strip_prefix("@city ")
+        .or_else(|| query.strip_prefix("@weather "))
+    {
+        let city = city_raw.trim().to_string();
+        if !city.is_empty()
+            && update_saved_settings(|s| {
+                s.weather_city = city.clone();
+                s.weather_enabled = true;
+            })
+            && let Some(weather) = WEATHER.get()
+        {
+            weather.configure(true, &city);
+        }
+        unsafe { close_quick_lookup(hwnd) };
+        ACTIVE_TAB.store(TAB_PLAN, Ordering::SeqCst);
+        unsafe {
+            begin_expand_transition(hwnd, true);
+            update_active_provider_timer(hwnd, true);
+        }
+        return;
+    }
+    if let Some(lookup) = LOOKUP.get() {
+        lookup.lookup(&query);
+    }
+    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+}
+
+unsafe fn toggle_game_hud(hwnd: HWND) {
+    let next = !settings_snapshot().is_some_and(|s| s.game_overlay_enabled);
+    if update_saved_settings(|s| s.game_overlay_enabled = next) {
+        if next {
+            EXPANDED.store(false, Ordering::SeqCst);
+            LOOKUP_UI_OPEN.store(false, Ordering::SeqCst);
+        }
+        unsafe {
+            update_click_through_style(hwnd);
+            set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
+            position_overlay(hwnd);
+            update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
+            let _ = InvalidateRect(hwnd, None, false);
         }
     }
 }
@@ -1029,6 +1456,13 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         };
         let show_label = wstr("Show / Hide SuperiorIsland");
         let focus_label = wstr("Focus Overlay (Keyboard Nav)");
+        let lookup_label = wstr("Quick Lookup (Ctrl+Alt+Space)");
+        let game_hud_on = settings_snapshot().is_some_and(|s| s.game_overlay_enabled);
+        let game_hud_label = wstr(if game_hud_on {
+            "Disable Game HUD (Ctrl+Alt+G)"
+        } else {
+            "Enable Game HUD (Ctrl+Alt+G)"
+        });
         let click_through_on = settings_snapshot().is_some_and(|s| s.click_through_collapsed);
         let click_label = wstr(if click_through_on {
             "Disable Click-Through"
@@ -1039,6 +1473,8 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         let items = [
             (TRAY_SHOW_COMMAND, &show_label),
             (TRAY_FOCUS_COMMAND, &focus_label),
+            (TRAY_LOOKUP_COMMAND, &lookup_label),
+            (TRAY_GAME_HUD_COMMAND, &game_hud_label),
             (TRAY_CLICK_THROUGH_COMMAND, &click_label),
         ];
         for (cmd, label) in items {
@@ -1302,9 +1738,47 @@ fn trigger_primary_tab_action(hwnd: HWND) {
                 update_countdown_timer(hwnd);
             }
         }
+        TAB_PLAN => notes::open(hwnd),
         TAB_SHELF => notes::open(hwnd),
         _ => {}
     }
+}
+
+fn read_windows_accent_rgb() -> Option<u32> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut abgr: u32 = 0;
+    let mut size: u32 = size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\DWM"),
+            w!("AccentColor"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut abgr as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    if status != ERROR_SUCCESS || abgr == 0 {
+        return None;
+    }
+    let r = abgr & 0xFF;
+    let g = (abgr >> 8) & 0xFF;
+    let b = (abgr >> 16) & 0xFF;
+    Some((r << 16) | (g << 8) | b)
+}
+
+fn resolve_accent_color(settings: &Settings, media: &MediaSnapshot) -> u32 {
+    let raw = match settings.accent_mode {
+        AccentMode::AutoMedia => media
+            .art
+            .as_ref()
+            .map(|art| art.accent_rgb)
+            .unwrap_or(settings.theme.accent),
+        AccentMode::Theme => settings.theme.accent,
+        AccentMode::System => read_windows_accent_rgb().unwrap_or(settings.theme.accent),
+    };
+    ensure_contrast_against_bg(raw, settings.theme.surface)
 }
 
 fn check_audio_alert(hwnd: HWND) {
@@ -1335,6 +1809,58 @@ fn check_audio_alert(hwnd: HWND) {
     }
 }
 
+fn check_bt_alert(hwnd: HWND) {
+    let Some(bt) = BLUETOOTH.get() else {
+        return;
+    };
+    let snap = bt.snapshot();
+    let Some(alert) = snap.latest_alert else {
+        return;
+    };
+    let slot = LAST_BT_ALERT_KEY.get_or_init(|| Mutex::new(None));
+    let mut prev = slot.lock().unwrap_or_else(|p| p.into_inner());
+    if prev.as_ref() == Some(&alert) {
+        return;
+    }
+    *prev = Some(alert.clone());
+    drop(prev);
+
+    let state = if alert.connected {
+        "CONNECTED"
+    } else {
+        "DISCONNECTED"
+    };
+    let bat = alert
+        .battery_percent
+        .map(|p| format!(" · {p}%"))
+        .unwrap_or_default();
+    let msg = format!("{} ({}{})", alert.name, state, bat);
+    *BT_ALERT_TEXT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = msg;
+    BT_ALERT_ACTIVE.store(true, Ordering::SeqCst);
+    unsafe {
+        let _ = SetTimer(hwnd, BT_ALERT_TIMER_ID, BT_ALERT_MS, None);
+    }
+}
+
+unsafe fn sync_provider_driven_ui(hwnd: HWND) {
+    let settings = settings_snapshot().unwrap_or_default();
+    if let Some(media) = MEDIA.get() {
+        let m = media.snapshot();
+        sync_lyrics_for_media(&m, &settings);
+    }
+    let expanded = EXPANDED.load(Ordering::SeqCst);
+    unsafe {
+        sync_spectrum_gate(hwnd, expanded);
+        if !expanded && !ANIM_ACTIVE.load(Ordering::SeqCst) {
+            set_window_shape(hwnd, false);
+            position_overlay(hwnd);
+        }
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     message: u32,
@@ -1351,6 +1877,8 @@ unsafe extern "system" fn wnd_proc(
             WM_ERASEBKGND => LRESULT(1),
             message if message == WM_PROVIDER_UPDATED => {
                 check_audio_alert(hwnd);
+                check_bt_alert(hwnd);
+                sync_provider_driven_ui(hwnd);
                 if IsWindowVisible(hwnd).as_bool() {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -1361,6 +1889,8 @@ unsafe extern "system" fn wnd_proc(
                 let _ = KillTimer(hwnd, TASK_REMINDER_TIMER_ID);
                 let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
                 let _ = KillTimer(hwnd, AUDIO_ALERT_TIMER_ID);
+                let _ = KillTimer(hwnd, BT_ALERT_TIMER_ID);
+                let _ = KillTimer(hwnd, SPECTRUM_TIMER_ID);
                 remove_tray_icon(hwnd);
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -1380,6 +1910,20 @@ unsafe extern "system" fn wnd_proc(
             WM_TIMER if wparam.0 == AUDIO_ALERT_TIMER_ID => {
                 AUDIO_ALERT_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, AUDIO_ALERT_TIMER_ID);
+                if IsWindowVisible(hwnd).as_bool() {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == BT_ALERT_TIMER_ID => {
+                BT_ALERT_ACTIVE.store(false, Ordering::SeqCst);
+                let _ = KillTimer(hwnd, BT_ALERT_TIMER_ID);
+                if IsWindowVisible(hwnd).as_bool() {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == SPECTRUM_TIMER_ID => {
                 if IsWindowVisible(hwnd).as_bool() {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -1456,12 +2000,32 @@ unsafe extern "system" fn wnd_proc(
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
+            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_LOOKUP_COMMAND => {
+                open_quick_lookup(hwnd);
+                LRESULT(0)
+            }
+            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_GAME_HUD_COMMAND => {
+                toggle_game_hud(hwnd);
+                LRESULT(0)
+            }
             WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_EXIT_COMMAND => {
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
             WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
                 toggle_overlay(hwnd);
+                LRESULT(0)
+            }
+            WM_HOTKEY if wparam.0 == HOTKEY_LOOKUP_ID as usize => {
+                if LOOKUP_UI_OPEN.load(Ordering::SeqCst) {
+                    close_quick_lookup(hwnd);
+                } else {
+                    open_quick_lookup(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_HOTKEY if wparam.0 == HOTKEY_GAME_HUD_ID as usize => {
+                toggle_game_hud(hwnd);
                 LRESULT(0)
             }
             message if message == WM_ACTIVATE_EXISTING => {
@@ -1479,6 +2043,9 @@ unsafe extern "system" fn wnd_proc(
             WM_DEVICECHANGE => {
                 if let Some(audio) = AUDIO.get() {
                     audio.refresh();
+                }
+                if let Some(bt) = BLUETOOTH.get() {
+                    bt.refresh();
                 }
                 update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
                 LRESULT(0)
@@ -1522,6 +2089,7 @@ unsafe extern "system" fn wnd_proc(
                 with_file_shelf(|shelf| {
                     shelf.add(paths);
                 });
+                save_shelf_state();
                 SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
@@ -1542,6 +2110,43 @@ unsafe extern "system" fn wnd_proc(
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
+            WM_CHAR if LOOKUP_UI_OPEN.load(Ordering::SeqCst) => {
+                let code = wparam.0 as u32;
+                if let Some(ch) = char::from_u32(code) {
+                    match code {
+                        0x08 => {
+                            let mut input = LOOKUP_INPUT
+                                .get_or_init(|| Mutex::new(String::new()))
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner());
+                            input.pop();
+                        }
+                        0x0D => submit_quick_lookup(hwnd),
+                        0x1B => close_quick_lookup(hwnd),
+                        _ if !ch.is_control() => {
+                            let mut input = LOOKUP_INPUT
+                                .get_or_init(|| Mutex::new(String::new()))
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner());
+                            if input.chars().count() < 64 {
+                                input.push(ch);
+                            }
+                        }
+                        _ => {}
+                    }
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if LOOKUP_UI_OPEN.load(Ordering::SeqCst) => {
+                let vk = VIRTUAL_KEY(wparam.0 as u16);
+                match vk {
+                    VK_ESCAPE => close_quick_lookup(hwnd),
+                    VK_RETURN => submit_quick_lookup(hwnd),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
             WM_KEYDOWN => {
                 let vk = VIRTUAL_KEY(wparam.0 as u16);
                 match vk {
@@ -1560,7 +2165,7 @@ unsafe extern "system" fn wnd_proc(
                         update_active_provider_timer(hwnd, true);
                         update_countdown_timer(hwnd);
                     }
-                    VK_1 | VK_2 | VK_3 | VK_4 | VK_5 | VK_6 | VK_7
+                    VK_1 | VK_2 | VK_3 | VK_4 | VK_5 | VK_6 | VK_7 | VK_8
                         if EXPANDED.load(Ordering::SeqCst) =>
                     {
                         ACTIVE_TAB.store((vk.0 - VK_1.0) as u32, Ordering::SeqCst);
@@ -1581,11 +2186,52 @@ unsafe extern "system" fn wnd_proc(
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
+            WM_MOUSEWHEEL
+                if EXPANDED.load(Ordering::SeqCst) && !LOOKUP_UI_OPEN.load(Ordering::SeqCst) =>
+            {
+                let delta = ((wparam.0 >> 16) as u16) as i16;
+                if delta != 0 {
+                    let _ = cycle_tab(if delta < 0 { 1 } else { -1 });
+                    update_active_provider_timer(hwnd, true);
+                    update_countdown_timer(hwnd);
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
             WM_NCHITTEST => LRESULT(HTCLIENT as isize),
+            WM_LBUTTONDOWN => {
+                let x = unscale((lparam.0 as u16) as i32);
+                let y = unscale(((lparam.0 >> 16) as i16) as i32);
+                if EXPANDED.load(Ordering::SeqCst)
+                    && !LOOKUP_UI_OPEN.load(Ordering::SeqCst)
+                    && ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA
+                    && !MEDIA_LYRICS_VIEW.load(Ordering::SeqCst)
+                    && (152..=174).contains(&y)
+                    && (20..=400).contains(&x)
+                    && MEDIA.get().is_some_and(|m| m.snapshot().duration_ms > 0)
+                {
+                    IS_SCRUBBING.store(true, Ordering::SeqCst);
+                    let _ = SetCapture(hwnd);
+                    seek_media_at_x(x);
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE if IS_SCRUBBING.load(Ordering::SeqCst) => {
+                let x = unscale(((lparam.0 as u16) as i16) as i32);
+                seek_media_at_x(x);
+                let _ = InvalidateRect(hwnd, None, false);
+                LRESULT(0)
+            }
             WM_LBUTTONUP => {
                 let x = unscale((lparam.0 as u16) as i32);
                 let y = unscale(((lparam.0 >> 16) as i16) as i32);
-                handle_click(hwnd, x, y);
+                if IS_SCRUBBING.swap(false, Ordering::SeqCst) {
+                    let _ = ReleaseCapture();
+                    seek_media_at_x(x);
+                } else {
+                    handle_click(hwnd, x, y);
+                }
                 let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
@@ -1624,8 +2270,66 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+fn seek_media_at_x(x: i32) {
+    let Some(media) = MEDIA.get() else {
+        return;
+    };
+    let snap = media.snapshot();
+    if snap.duration_ms == 0 {
+        return;
+    }
+    let frac = ((x - 20) as f32 / 380.0).clamp(0.0, 1.0);
+    let pos_ms = ((snap.duration_ms as f64) * (frac as f64)).round() as u64;
+    media.seek_ms(pos_ms);
+}
+
+fn cycle_weather_city(current: &str) -> String {
+    let trimmed = current.trim();
+    if let Some(pos) = WEATHER_PRESET_CITIES
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case(trimmed))
+    {
+        return WEATHER_PRESET_CITIES[(pos + 1) % WEATHER_PRESET_CITIES.len()].to_owned();
+    }
+    WEATHER_PRESET_CITIES[0].to_owned()
+}
+
 unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
+    if LOOKUP_UI_OPEN.load(Ordering::SeqCst) {
+        if LOOKUP_CLOSE_BUTTON.contains(x, y) {
+            unsafe { close_quick_lookup(hwnd) };
+            return;
+        }
+        if LOOKUP_SEARCH_BUTTON.contains(x, y) {
+            unsafe { submit_quick_lookup(hwnd) };
+            return;
+        }
+        if LOOKUP_CLEAR_BUTTON.contains(x, y) {
+            if let Some(lookup) = LOOKUP.get() {
+                lookup.clear_history();
+            }
+            return;
+        }
+        if let Some(lookup) = LOOKUP.get() {
+            let snap = lookup.snapshot();
+            if snap.status == LookupStatus::Idle && (112..=200).contains(&y) {
+                let row = ((y - 112) / 22) as usize;
+                if let Some(entry) = snap.recent.get(row) {
+                    *LOOKUP_INPUT
+                        .get_or_init(|| Mutex::new(String::new()))
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = entry.query.clone();
+                    lookup.lookup(&entry.query);
+                }
+            }
+        }
+        return;
+    }
+
     if !EXPANDED.load(Ordering::SeqCst) {
+        if settings_snapshot().is_some_and(|s| s.game_overlay_enabled) {
+            return;
+        }
         unsafe {
             begin_expand_transition(hwnd, true);
             update_active_provider_timer(hwnd, true);
@@ -1653,19 +2357,97 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
     }
 
     match ACTIVE_TAB.load(Ordering::SeqCst) {
+        TAB_MEDIA if MEDIA_LYR_BUTTON.contains(x, y) => {
+            let next = !MEDIA_LYRICS_VIEW.load(Ordering::SeqCst);
+            MEDIA_LYRICS_VIEW.store(next, Ordering::SeqCst);
+        }
         TAB_MEDIA
-            if !settings_snapshot().is_some_and(|s| s.onboarding_completed)
+            if MEDIA_LYRICS_VIEW.load(Ordering::SeqCst)
+                && settings_snapshot().is_some_and(|s| s.lyrics_enabled)
+                && MEDIA_LYR_CLR_BUTTON.contains(x, y) =>
+        {
+            if let Some(lyrics) = LYRICS.get() {
+                lyrics.clear_cache();
+                if let Some(media) = MEDIA.get() {
+                    let snap = media.snapshot();
+                    let settings = settings_snapshot().unwrap_or_default();
+                    sync_lyrics_for_media(&snap, &settings);
+                }
+            }
+        }
+        TAB_MEDIA
+            if MEDIA_LYRICS_VIEW.load(Ordering::SeqCst)
+                && settings_snapshot().is_some_and(|s| s.lyrics_enabled)
+                && (MEDIA_LYR_OFFSET_DEC.contains(x, y) || MEDIA_LYR_OFFSET_INC.contains(x, y)) =>
+        {
+            let delta = if MEDIA_LYR_OFFSET_DEC.contains(x, y) {
+                -100
+            } else {
+                100
+            };
+            let _ = update_saved_settings(|s| {
+                s.lyrics_offset_ms = (s.lyrics_offset_ms + delta).clamp(-3000, 3000);
+            });
+        }
+        TAB_MEDIA
+            if MEDIA_LYRICS_VIEW.load(Ordering::SeqCst)
+                && settings_snapshot().is_some_and(|s| s.lyrics_enabled)
+                && MEDIA_LYR_CLR_BUTTON.contains(x, y) =>
+        {
+            if let Some(lyrics) = LYRICS.get() {
+                lyrics.clear_cache();
+                if let Some(media) = MEDIA.get() {
+                    let snap = media.snapshot();
+                    let settings = settings_snapshot().unwrap_or_default();
+                    sync_lyrics_for_media(&snap, &settings);
+                }
+            }
+        }
+        TAB_MEDIA
+            if MEDIA_LYRICS_VIEW.load(Ordering::SeqCst)
+                && !settings_snapshot().is_some_and(|s| s.lyrics_enabled)
+                && MEDIA_ENABLE_LYRICS_BUTTON.contains(x, y) =>
+        {
+            if update_saved_settings(|s| s.lyrics_enabled = true)
+                && let Some(media) = MEDIA.get()
+            {
+                let snap = media.snapshot();
+                let settings = settings_snapshot().unwrap_or_default();
+                sync_lyrics_for_media(&snap, &settings);
+            }
+        }
+        TAB_MEDIA if !MEDIA_LYRICS_VIEW.load(Ordering::SeqCst) && (86..=106).contains(&y) => {
+            if let Some(media) = MEDIA.get() {
+                if (100..=148).contains(&x) {
+                    media.select_source(None);
+                } else if (152..=216).contains(&x) {
+                    if let Some(src) = media.snapshot().sources.first() {
+                        media.select_source(Some(src.aumid.clone()));
+                    }
+                } else if (220..=284).contains(&x)
+                    && let Some(src) = media.snapshot().sources.get(1)
+                {
+                    media.select_source(Some(src.aumid.clone()));
+                }
+            }
+        }
+        TAB_MEDIA
+            if !MEDIA_LYRICS_VIEW.load(Ordering::SeqCst)
+                && !settings_snapshot().is_some_and(|s| s.onboarding_completed)
                 && ONBOARDING_GOT_IT_BUTTON.contains(x, y) =>
         {
             let _ = update_saved_settings(|s| s.onboarding_completed = true);
         }
-        TAB_MEDIA if (153..=191).contains(&y) => {
+        TAB_MEDIA
+            if (MEDIA_LYRICS_VIEW.load(Ordering::SeqCst) && (210..=242).contains(&y))
+                || (!MEDIA_LYRICS_VIEW.load(Ordering::SeqCst) && (196..=230).contains(&y)) =>
+        {
             if let Some(media) = MEDIA.get() {
-                let action = if (22..122).contains(&x) {
+                let action = if (20..138).contains(&x) {
                     Some(TransportAction::Previous)
-                } else if (140..240).contains(&x) {
+                } else if (151..269).contains(&x) {
                     Some(TransportAction::TogglePlayback)
-                } else if (258..358).contains(&x) {
+                } else if (282..400).contains(&x) {
                     Some(TransportAction::Next)
                 } else {
                     None
@@ -1675,13 +2457,13 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                 }
             }
         }
-        TAB_VOLUME if (153..=191).contains(&y) => {
+        TAB_VOLUME if (158..=196).contains(&y) => {
             if let Some(audio) = AUDIO.get() {
-                let action = if (22..122).contains(&x) {
+                let action = if (22..140).contains(&x) {
                     Some(AudioAction::Down)
-                } else if (140..240).contains(&x) {
+                } else if (151..269).contains(&x) {
                     Some(AudioAction::ToggleMute)
-                } else if (258..358).contains(&x) {
+                } else if (280..398).contains(&x) {
                     Some(AudioAction::Up)
                 } else {
                     None
@@ -1691,11 +2473,11 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                 }
             }
         }
-        TAB_VOLUME if (198..=222).contains(&y) => {
+        TAB_VOLUME if (208..=236).contains(&y) => {
             if let Some(brightness) = BRIGHTNESS.get() {
-                if (22..122).contains(&x) {
+                if (22..140).contains(&x) {
                     brightness.action(window_monitor_id(hwnd), BrightnessAction::Down);
-                } else if (258..358).contains(&x) {
+                } else if (280..398).contains(&x) {
                     brightness.action(window_monitor_id(hwnd), BrightnessAction::Up);
                 }
             }
@@ -1717,17 +2499,17 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                 clipboard.clear();
             }
         }
-        TAB_CLIPBOARD if (120..=196).contains(&y) => {
+        TAB_CLIPBOARD if (122..=222).contains(&y) => {
             if let Some(clipboard) = CLIPBOARD.get() {
                 let snap = clipboard.snapshot();
                 let image_rows = snap.images.len().min(1);
-                if image_rows > 0 && y >= 162 {
-                    if x >= 326 {
+                if image_rows > 0 && y >= 172 {
+                    if x >= 364 {
                         clipboard.delete_image(0);
                     }
                 } else {
-                    let index = ((y - 120) / 18) as usize;
-                    if x >= 326 {
+                    let index = ((y - 122) / 20) as usize;
+                    if x >= 364 {
                         clipboard.delete(index);
                     } else {
                         clipboard.copy_item(index);
@@ -1735,21 +2517,85 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                 }
             }
         }
+        TAB_PLAN if CAL_PREV_BUTTON.contains(x, y) => {
+            CALENDAR_OFFSET_MONTHS.fetch_sub(1, Ordering::SeqCst);
+        }
+        TAB_PLAN if CAL_NEXT_BUTTON.contains(x, y) => {
+            CALENDAR_OFFSET_MONTHS.fetch_add(1, Ordering::SeqCst);
+        }
+        TAB_PLAN if PLAN_WEATHER_UNIT_BUTTON.contains(x, y) => {
+            let next = !settings_snapshot().is_some_and(|s| s.weather_fahrenheit);
+            let _ = update_saved_settings(|s| s.weather_fahrenheit = next);
+        }
+        TAB_PLAN
+            if PLAN_WEATHER_TOGGLE_BUTTON.contains(x, y)
+                && !settings_snapshot().is_some_and(|s| s.weather_enabled) =>
+        {
+            if update_saved_settings(|s| {
+                s.weather_enabled = true;
+                if s.weather_city.trim().is_empty() {
+                    s.weather_city = WEATHER_PRESET_CITIES[0].to_owned();
+                }
+            }) && let Some(weather) = WEATHER.get()
+            {
+                let settings = settings_snapshot().unwrap_or_default();
+                weather.configure(true, &settings.weather_city);
+            }
+        }
+        TAB_PLAN
+            if settings_snapshot().is_some_and(|s| s.weather_enabled)
+                && PLAN_WEATHER_CITY_BUTTON.contains(x, y) =>
+        {
+            let next_city = cycle_weather_city(
+                &settings_snapshot()
+                    .map(|s| s.weather_city)
+                    .unwrap_or_default(),
+            );
+            if update_saved_settings(|s| s.weather_city = next_city.clone())
+                && let Some(weather) = WEATHER.get()
+            {
+                weather.configure(true, &next_city);
+            }
+        }
+        TAB_PLAN
+            if settings_snapshot().is_some_and(|s| s.weather_enabled)
+                && PLAN_WEATHER_REFRESH_BUTTON.contains(x, y) =>
+        {
+            if let Some(weather) = WEATHER.get() {
+                weather.refresh_now();
+            }
+        }
+        TAB_PLAN if PLAN_NOTES_BUTTON.contains(x, y) => {
+            notes::open(hwnd);
+        }
+        TAB_SHELF if SHELF_PASTE_BUTTON.contains(x, y) => {
+            paste_into_shelf(hwnd);
+            SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
+        }
         TAB_SHELF if SHELF_CLEAR_BUTTON.contains(x, y) => {
             with_file_shelf(FileShelf::clear);
+            save_shelf_state();
             SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
         }
         TAB_SHELF if SHELF_NOTES_BUTTON.contains(x, y) => {
             notes::open(hwnd);
         }
-        TAB_SHELF if (120..=191).contains(&y) => {
-            open_shelf_item(hwnd, ((y - 120) / 18) as usize);
+        TAB_SHELF if (124..=220).contains(&y) => {
+            let row = ((y - 124) / 24) as usize;
+            if x >= 368 {
+                with_file_shelf(|shelf| {
+                    let _ = shelf.remove(row);
+                });
+                save_shelf_state();
+            } else {
+                open_shelf_item(hwnd, row);
+            }
         }
         TAB_TIMER if (86..=114).contains(&y) => {
             let mode = match x {
-                22..=125 => Some(TIMER_MODE_COUNTDOWN),
-                138..=241 => Some(TIMER_MODE_STOPWATCH),
-                254..=357 => Some(TIMER_MODE_POMODORO),
+                22..=140 => Some(TIMER_MODE_COUNTDOWN),
+                150..=270 => Some(TIMER_MODE_STOPWATCH),
+                280..=398 => Some(TIMER_MODE_POMODORO),
                 _ => None,
             };
             if let Some(mode) = mode {
@@ -1773,12 +2619,12 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
         }
         TAB_TIMER
             if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_COUNTDOWN
-                && (142..=170).contains(&y) =>
+                && (148..=176).contains(&y) =>
         {
             let minutes = match x {
-                22..=109 => Some(5),
-                140..=227 => Some(10),
-                258..=355 => Some(25),
+                22..=140 => Some(5),
+                150..=270 => Some(10),
+                280..=398 => Some(25),
                 _ => None,
             };
             if let Some(minutes) = minutes {
@@ -1790,17 +2636,17 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
         }
         TAB_TIMER
             if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_COUNTDOWN
-                && (176..=210).contains(&y) =>
+                && (186..=224).contains(&y) =>
         {
             match x {
-                22..=109 => with_countdown(|timer| timer.adjust_minutes(-1, Instant::now())),
-                140..=239 => with_countdown(|timer| {
+                22..=140 => with_countdown(|timer| timer.adjust_minutes(-1, Instant::now())),
+                150..=270 => with_countdown(|timer| {
                     if timer.is_finished() {
                         timer.reset();
                     }
                     timer.toggle(Instant::now());
                 }),
-                258..=355 => with_countdown(|timer| timer.adjust_minutes(1, Instant::now())),
+                280..=398 => with_countdown(|timer| timer.adjust_minutes(1, Instant::now())),
                 _ => {}
             }
             unsafe {
@@ -1809,11 +2655,11 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
         }
         TAB_TIMER
             if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_STOPWATCH
-                && (164..=200).contains(&y) =>
+                && (178..=216).contains(&y) =>
         {
             match x {
-                60..=159 => with_stopwatch(Stopwatch::reset),
-                220..=319 => with_stopwatch(|stopwatch| stopwatch.toggle(Instant::now())),
+                70..=190 => with_stopwatch(Stopwatch::reset),
+                230..=350 => with_stopwatch(|stopwatch| stopwatch.toggle(Instant::now())),
                 _ => {}
             }
             unsafe {
@@ -1822,11 +2668,11 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
         }
         TAB_TIMER
             if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_POMODORO
-                && (164..=200).contains(&y) =>
+                && (178..=216).contains(&y) =>
         {
             match x {
-                60..=159 => with_pomodoro(PomodoroTimer::reset),
-                220..=319 => with_pomodoro(|pomodoro| pomodoro.toggle(Instant::now())),
+                70..=190 => with_pomodoro(PomodoroTimer::reset),
+                230..=350 => with_pomodoro(|pomodoro| pomodoro.toggle(Instant::now())),
                 _ => {}
             }
             unsafe {
@@ -1855,13 +2701,38 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
         }
         TAB_SETTINGS
             if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_COLORS
+                && STYLE_ACCENT_MODE_BUTTON.contains(x, y) =>
+        {
+            let next = settings_snapshot()
+                .map(|s| s.accent_mode.next())
+                .unwrap_or_default();
+            let _ = update_saved_settings(|s| s.accent_mode = next);
+        }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_COLORS
                 && STYLE_CUSTOM_ACCENT_BUTTON.contains(x, y) =>
         {
             let current = settings_snapshot()
                 .map(|settings| settings.theme.accent)
                 .unwrap_or_default();
             if let Some(accent) = unsafe { choose_custom_accent(hwnd, current) } {
-                update_saved_settings(|settings| settings.theme.accent = accent);
+                let _ = update_saved_settings(|settings| {
+                    settings.theme.accent = accent;
+                    settings.accent_mode = AccentMode::Theme;
+                });
+            }
+        }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_COLORS
+                && STYLE_BACKDROP_BUTTON.contains(x, y) =>
+        {
+            let next = settings_snapshot()
+                .map(|s| s.backdrop_material.next())
+                .unwrap_or_default();
+            if update_saved_settings(|s| s.backdrop_material = next) {
+                unsafe {
+                    position_overlay(hwnd);
+                }
             }
         }
         TAB_SETTINGS
@@ -1901,6 +2772,52 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                     set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
                     position_overlay(hwnd);
                 }
+            }
+        }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_OPTIONS
+                && STYLE_SPECTRUM_BUTTON.contains(x, y) =>
+        {
+            let next = settings_snapshot()
+                .map(|s| s.spectrum_style.next())
+                .unwrap_or_default();
+            if update_saved_settings(|s| s.spectrum_style = next) {
+                unsafe { sync_spectrum_gate(hwnd, EXPANDED.load(Ordering::SeqCst)) };
+            }
+        }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_OPTIONS
+                && STYLE_GAME_HUD_BUTTON.contains(x, y) =>
+        {
+            unsafe { toggle_game_hud(hwnd) };
+        }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_OPTIONS
+                && STYLE_LYRICS_BUTTON.contains(x, y) =>
+        {
+            let next = !settings_snapshot().is_some_and(|s| s.lyrics_enabled);
+            if update_saved_settings(|s| s.lyrics_enabled = next)
+                && let Some(media) = MEDIA.get()
+            {
+                let snap = media.snapshot();
+                let settings = settings_snapshot().unwrap_or_default();
+                sync_lyrics_for_media(&snap, &settings);
+            }
+        }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_OPTIONS
+                && STYLE_WEATHER_BUTTON.contains(x, y) =>
+        {
+            let next = !settings_snapshot().is_some_and(|s| s.weather_enabled);
+            if update_saved_settings(|s| {
+                s.weather_enabled = next;
+                if next && s.weather_city.trim().is_empty() {
+                    s.weather_city = WEATHER_PRESET_CITIES[0].to_owned();
+                }
+            }) && let Some(weather) = WEATHER.get()
+            {
+                let settings = settings_snapshot().unwrap_or_default();
+                weather.configure(settings.weather_enabled, &settings.weather_city);
             }
         }
         TAB_SETTINGS
@@ -1956,6 +2873,15 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
         }
         TAB_SETTINGS
             if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_PREFS
+                && PREFS_SHELF_PERSIST_BUTTON.contains(x, y) =>
+        {
+            let next = !settings_snapshot().is_some_and(|s| s.shelf_persist);
+            if update_saved_settings(|s| s.shelf_persist = next) {
+                save_shelf_state();
+            }
+        }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_PREFS
                 && (PREFS_OFFSET_LEFT_BUTTON.contains(x, y)
                     || PREFS_OFFSET_RIGHT_BUTTON.contains(x, y)) =>
         {
@@ -1975,6 +2901,20 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                 }
             }
         }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_PREFS
+                && PREFS_WEEKDAY_BUTTON.contains(x, y) =>
+        {
+            let next = !settings_snapshot().is_some_and(|s| s.first_day_monday);
+            let _ = update_saved_settings(|s| s.first_day_monday = next);
+        }
+        TAB_SETTINGS
+            if STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_PREFS
+                && PREFS_CLOCK_24H_BUTTON.contains(x, y) =>
+        {
+            let next = !settings_snapshot().is_some_and(|s| s.clock_24h);
+            let _ = update_saved_settings(|s| s.clock_24h = next);
+        }
         _ => {}
     }
 }
@@ -1990,6 +2930,1111 @@ fn render_frame(dc: HDC, width_dip: i32, height_dip: i32, dpi: u32, expanded: bo
     });
 }
 
+struct ExpandedSnapshots {
+    media: MediaSnapshot,
+    audio: AudioSnapshot,
+    brightness: brightness::BrightnessSnapshot,
+    clipboard: clipboard::ClipboardSnapshot,
+    system: system::SystemSnapshot,
+    privacy: privacy::PrivacySnapshot,
+    notifs: notifications::NotificationSnapshot,
+    spectrum: spectrum::SpectrumSnapshot,
+    lyrics: lyrics::LyricsSnapshot,
+    weather: WeatherSnapshot,
+    bluetooth: bluetooth::BluetoothSnapshot,
+    dnd: dnd::DndStatus,
+    shelf_items: Vec<ShelfItem>,
+    lock_keys: privacy::LockKeysSnapshot,
+}
+
+fn effective_theme(settings: &Settings, media: &MediaSnapshot) -> theme::Theme {
+    let mut theme = settings.theme;
+    theme.accent = resolve_accent_color(settings, media);
+    theme
+}
+
+fn draw_button_accent(
+    surface: &mut DrawSurface<'_>,
+    text: &str,
+    rect: ButtonRect,
+    theme: theme::Theme,
+    selected: bool,
+) {
+    draw_button(surface, text, rect, theme, selected);
+}
+
+fn paint_spectrum(
+    surface: &mut DrawSurface<'_>,
+    style: SpectrumStyle,
+    snap: &spectrum::SpectrumSnapshot,
+    rect: ButtonRect,
+    theme: theme::Theme,
+) {
+    if style == SpectrumStyle::Off {
+        return;
+    }
+    match style {
+        SpectrumStyle::Bars | SpectrumStyle::Led => {
+            let count = SPECTRUM_BANDS as i32;
+            let gap = 3;
+            let bar_w = ((rect.width - gap * (count - 1)) / count).max(4);
+            for (idx, level) in snap.bands.iter().enumerate() {
+                let x = rect.x + idx as i32 * (bar_w + gap);
+                let fill_h = ((rect.height as f32) * level.clamp(0.08, 1.0)).round() as i32;
+                let y = rect.y + (rect.height - fill_h);
+                let color = if style == SpectrumStyle::Led && *level > 0.72 {
+                    theme.warning
+                } else if *level > 0.12 {
+                    theme.accent
+                } else {
+                    theme.background
+                };
+                surface.fill_rounded_rect(x, y, bar_w, fill_h, 2.0, color);
+            }
+        }
+        SpectrumStyle::Orb => {
+            let cx = rect.x as f32 + rect.width as f32 * 0.5;
+            let cy = rect.y as f32 + rect.height as f32 * 0.5;
+            let r = (rect.height as f32 * 0.28) + snap.peak * (rect.height as f32 * 0.24);
+            surface.draw_circle(cx, cy, r + 4.0, 1.5, theme.background);
+            surface.fill_circle(cx, cy, r, theme.accent);
+        }
+        SpectrumStyle::Off => {}
+    }
+}
+
+fn paint_collapsed_overlay(
+    surface: &mut DrawSurface<'_>,
+    width_dip: i32,
+    height_dip: i32,
+    settings: &Settings,
+    theme: theme::Theme,
+    snaps: &ExpandedSnapshots,
+    strings: &i18n::Strings,
+) {
+    if settings.game_overlay_enabled && !LOOKUP_UI_OPEN.load(Ordering::SeqCst) {
+        let cpu = snaps
+            .system
+            .cpu_percent
+            .map(|v| format!("CPU {v}%"))
+            .unwrap_or_else(|| "CPU --".to_owned());
+        let gpu = snaps
+            .system
+            .gpu_percent
+            .map(|v| format!("GPU {v}%"))
+            .unwrap_or_else(|| "GPU --".to_owned());
+        let ram = snaps
+            .system
+            .memory_percent
+            .map(|v| format!("RAM {v}%"))
+            .unwrap_or_else(|| "RAM --".to_owned());
+        let disk = snaps
+            .system
+            .disk_used_percent
+            .map(|v| format!("DSK {v}%"))
+            .unwrap_or_else(|| "DSK --".to_owned());
+        surface.draw_text("HUD", 28, 8, 40, theme.accent, true);
+        surface.draw_text(
+            &format!("{cpu}  ·  {gpu}  ·  {ram}  ·  {disk}"),
+            28,
+            26,
+            width_dip - 40,
+            theme.text,
+            false,
+        );
+        return;
+    }
+
+    let now_local = calendar::current_local_datetime();
+    let (remaining_seconds, timer_running, timer_finished) = countdown_status(Instant::now());
+    let (elapsed_seconds, stopwatch_running) = stopwatch_status(Instant::now());
+    let (focus_phase, _done, focus_remaining, focus_running) = with_pomodoro(|pomodoro| {
+        (
+            pomodoro.phase(),
+            pomodoro.completed_focus_sessions(),
+            pomodoro.remaining_seconds(Instant::now()),
+            pomodoro.is_running(),
+        )
+    });
+
+    let alert_text = AUDIO_ALERT_ACTIVE.load(Ordering::SeqCst).then(|| {
+        AUDIO_ALERT_TEXT
+            .get()
+            .map(|m| m.lock().unwrap_or_else(|p| p.into_inner()).clone())
+            .unwrap_or_default()
+    });
+    let bt_alert = BT_ALERT_ACTIVE.load(Ordering::SeqCst).then(|| {
+        BT_ALERT_TEXT
+            .get()
+            .map(|m| m.lock().unwrap_or_else(|p| p.into_inner()).clone())
+            .unwrap_or_default()
+    });
+
+    let (title, subtitle, warn_sub) = if let Some(bt) = bt_alert
+        && !bt.is_empty()
+    {
+        ("BLUETOOTH".to_owned(), bt, false)
+    } else if let Some(alert) = alert_text
+        && !alert.is_empty()
+    {
+        ("AUDIO".to_owned(), alert, false)
+    } else if timer_finished {
+        (
+            "TIMER FINISHED".to_owned(),
+            "Tap to restart".to_owned(),
+            true,
+        )
+    } else if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_STOPWATCH && stopwatch_running {
+        (
+            "STOPWATCH".to_owned(),
+            format!("Elapsed {}", format_stopwatch(elapsed_seconds)),
+            false,
+        )
+    } else if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_POMODORO && focus_running {
+        (
+            match focus_phase {
+                FocusPhase::Focus => "FOCUS SESSION".to_owned(),
+                FocusPhase::Break => "BREAK".to_owned(),
+            },
+            format!("Remaining {}", format_timer(focus_remaining)),
+            false,
+        )
+    } else if timer_running {
+        (
+            "TIMER".to_owned(),
+            format!("Remaining {}", format_timer(remaining_seconds)),
+            false,
+        )
+    } else if snaps.media.availability == Availability::Ready {
+        (
+            media_title(&snaps.media, strings),
+            truncate_text(
+                if snaps.media.artist.is_empty() {
+                    strings.tap_to_open
+                } else {
+                    &snaps.media.artist
+                },
+                24,
+            ),
+            false,
+        )
+    } else if snaps.privacy.camera_active || snaps.privacy.microphone_active {
+        let active = match (snaps.privacy.camera_active, snaps.privacy.microphone_active) {
+            (true, true) => "CAM + MIC ACTIVE",
+            (true, false) => "CAMERA ACTIVE",
+            (false, true) => "MICROPHONE ACTIVE",
+            (false, false) => unreachable!(),
+        };
+        ("SUPERIOR ISLAND".to_owned(), active.to_owned(), true)
+    } else {
+        (
+            calendar::format_clock(now_local, settings.clock_24h, false),
+            calendar::format_short_date(now_local),
+            false,
+        )
+    };
+
+    let right_reserve = if settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready
+    {
+        60
+    } else {
+        16
+    };
+    let text_w = (width_dip - 32 - right_reserve).max(90);
+    surface.draw_text(&truncate_text(&title, 20), 32, 6, text_w, theme.text, true);
+    surface.draw_text(
+        &truncate_text(&subtitle, 22),
+        32,
+        25,
+        text_w + 8,
+        if warn_sub { theme.warning } else { theme.muted },
+        false,
+    );
+
+    if settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready {
+        let temp = weather::format_temperature(snaps.weather.temp_c, settings.weather_fahrenheit);
+        surface.draw_text(&temp, width_dip - 54, 15, 44, theme.accent, true);
+    }
+
+    if snaps.privacy.camera_active || snaps.privacy.microphone_active {
+        surface.fill_circle((width_dip - 12) as f32, 24.0, 4.0, theme.warning);
+    } else if settings.respect_dnd && snaps.dnd.active {
+        surface.fill_circle((width_dip - 12) as f32, 24.0, 3.5, theme.accent);
+    }
+    let _ = height_dip;
+}
+
+fn paint_lookup_overlay(
+    surface: &mut DrawSurface<'_>,
+    theme: theme::Theme,
+    strings: &i18n::Strings,
+) {
+    surface.draw_text("QUICK LOOKUP", 42, 11, 240, theme.accent, true);
+    draw_button(surface, strings.hide, LOOKUP_CLOSE_BUTTON, theme, false);
+    surface.fill_rounded_rect(20, 46, 304, 30, 8.0, theme.background);
+    surface.draw_rounded_rect(RectStrokeSpec {
+        x: 20,
+        y: 46,
+        width: 304,
+        height: 30,
+        radius: 8.0,
+        stroke_width: 1.0,
+        rgb: theme.accent,
+    });
+    let input = LOOKUP_INPUT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let display = if input.is_empty() {
+        strings.lookup_hint.to_owned()
+    } else {
+        format!("{input}_")
+    };
+    surface.draw_text(
+        &truncate_text(&display, 38),
+        28,
+        53,
+        288,
+        if input.is_empty() {
+            theme.muted
+        } else {
+            theme.text
+        },
+        false,
+    );
+    draw_button(surface, "FIND", LOOKUP_SEARCH_BUTTON, theme, true);
+
+    let snap = LOOKUP.get().map(LookupClient::snapshot).unwrap_or_default();
+    match snap.status {
+        LookupStatus::Idle => {
+            surface.draw_text(
+                "RECENT LOOKUPS (MEMORY ONLY)",
+                20,
+                86,
+                260,
+                theme.muted,
+                true,
+            );
+            draw_button(surface, strings.clear, LOOKUP_CLEAR_BUTTON, theme, false);
+            if snap.recent.is_empty() {
+                surface.draw_text(
+                    "Type any word or topic, or '@city London' for weather.",
+                    20,
+                    124,
+                    380,
+                    theme.text,
+                    false,
+                );
+            } else {
+                for (idx, item) in snap.recent.iter().enumerate() {
+                    let row_y = 112 + idx as i32 * 22;
+                    draw_button(
+                        surface,
+                        &truncate_text(
+                            &format!("{} ({}) - {}", item.title, item.source, item.definition),
+                            48,
+                        ),
+                        ButtonRect::new(20, row_y, 382, 20),
+                        theme,
+                        false,
+                    );
+                }
+            }
+        }
+        LookupStatus::Loading => {
+            surface.draw_text(
+                &format!("Searching for \"{}\"...", snap.query),
+                20,
+                110,
+                380,
+                theme.text,
+                false,
+            );
+        }
+        LookupStatus::Found => {
+            surface.draw_text(
+                &truncate_text(&format!("{} [{}]", snap.title, snap.source), 40),
+                20,
+                92,
+                380,
+                theme.accent,
+                true,
+            );
+            if !snap.subtitle.is_empty() {
+                surface.draw_text(
+                    &truncate_text(&snap.subtitle, 48),
+                    20,
+                    112,
+                    380,
+                    theme.muted,
+                    false,
+                );
+            }
+            surface.fill_rounded_rect(20, 134, 382, 74, 8.0, theme.background);
+            let chars: Vec<char> = snap.definition.chars().collect();
+            let line1: String = chars.iter().take(52).collect();
+            let line2: String = chars.iter().skip(52).take(52).collect();
+            let line3: String = chars.iter().skip(104).take(52).collect();
+            surface.draw_text(&line1, 28, 140, 366, theme.text, false);
+            if !line2.is_empty() {
+                surface.draw_text(&line2, 28, 159, 366, theme.text, false);
+            }
+            if !line3.is_empty() {
+                surface.draw_text(&truncate_text(&line3, 49), 28, 178, 366, theme.text, false);
+            }
+            if !snap.example.is_empty() {
+                surface.draw_text(
+                    &truncate_text(&format!("Ex: {}", snap.example), 52),
+                    20,
+                    218,
+                    380,
+                    theme.muted,
+                    false,
+                );
+            }
+        }
+        LookupStatus::NotFound => {
+            surface.draw_text(
+                &format!("No dictionary or Wikipedia match for \"{}\".", snap.query),
+                20,
+                110,
+                380,
+                theme.warning,
+                false,
+            );
+        }
+    }
+}
+
+fn paint_media_tab(
+    surface: &mut DrawSurface<'_>,
+    settings: &Settings,
+    snaps: &ExpandedSnapshots,
+    strings: &i18n::Strings,
+    theme: theme::Theme,
+) {
+    if let Some(art) = snaps.media.art.as_ref() {
+        surface.draw_bgra_thumbnail(ThumbnailSpec {
+            x: 20,
+            y: 86,
+            width: 60,
+            height: 60,
+            img_w: art.width,
+            img_h: art.height,
+            bgra_top_down: &art.bgra,
+        });
+    } else {
+        surface.fill_rounded_rect(20, 86, 60, 60, 10.0, theme.background);
+        surface.draw_circle(50.0, 116.0, 18.0, 2.0, theme.muted);
+        surface.fill_circle(50.0, 116.0, 5.0, theme.accent);
+    }
+
+    let lyrics_view = MEDIA_LYRICS_VIEW.load(Ordering::SeqCst);
+    draw_button_accent(
+        surface,
+        if lyrics_view {
+            "BACK"
+        } else {
+            strings.lyrics_btn
+        },
+        MEDIA_LYR_BUTTON,
+        theme,
+        lyrics_view,
+    );
+
+    if lyrics_view {
+        if settings.lyrics_enabled {
+            draw_button(surface, strings.clear, MEDIA_LYR_CLR_BUTTON, theme, false);
+            draw_button(surface, "-100ms", MEDIA_LYR_OFFSET_DEC, theme, false);
+            draw_button(surface, "+100ms", MEDIA_LYR_OFFSET_INC, theme, false);
+        }
+        surface.draw_text(
+            &media_title(&snaps.media, strings),
+            92,
+            110,
+            310,
+            theme.text,
+            true,
+        );
+        surface.draw_text(
+            &truncate_text(
+                if snaps.media.artist.is_empty() {
+                    "Artist unavailable"
+                } else {
+                    &snaps.media.artist
+                },
+                38,
+            ),
+            92,
+            128,
+            310,
+            theme.muted,
+            false,
+        );
+        if !settings.lyrics_enabled {
+            surface.draw_text(
+                "Live lyrics are off (privacy default).",
+                92,
+                148,
+                310,
+                theme.muted,
+                false,
+            );
+            draw_button(
+                surface,
+                "ENABLE LYRICS",
+                MEDIA_ENABLE_LYRICS_BUTTON,
+                theme,
+                true,
+            );
+        } else {
+            let live_pos = interpolated_position_ms(&snaps.media, current_windows_ticks());
+            match snaps.lyrics.status {
+                LyricsStatus::Fetching => {
+                    surface.draw_text(
+                        "Fetching lyrics from lrclib.net...",
+                        22,
+                        160,
+                        376,
+                        theme.muted,
+                        false,
+                    );
+                }
+                LyricsStatus::NotFound | LyricsStatus::Idle | LyricsStatus::Disabled => {
+                    surface.draw_text(
+                        "No synchronized lyrics found for track.",
+                        22,
+                        160,
+                        376,
+                        theme.muted,
+                        false,
+                    );
+                }
+                LyricsStatus::Synced | LyricsStatus::Plain => {
+                    let active_idx = lyrics::active_line_index(
+                        &snaps.lyrics.lines,
+                        live_pos,
+                        settings.lyrics_offset_ms,
+                    )
+                    .unwrap_or(0);
+                    let prev_txt = active_idx
+                        .checked_sub(1)
+                        .and_then(|i| snaps.lyrics.lines.get(i))
+                        .map(|l| l.text.as_str())
+                        .unwrap_or("");
+                    let cur_txt = snaps
+                        .lyrics
+                        .lines
+                        .get(active_idx)
+                        .map(|l| l.text.as_str())
+                        .unwrap_or("");
+                    let next_txt = snaps
+                        .lyrics
+                        .lines
+                        .get(active_idx + 1)
+                        .map(|l| l.text.as_str())
+                        .unwrap_or("");
+                    surface.draw_text(
+                        &truncate_text(prev_txt, 46),
+                        22,
+                        146,
+                        376,
+                        theme.muted,
+                        false,
+                    );
+                    surface.draw_text(
+                        &truncate_text(cur_txt, 44),
+                        22,
+                        165,
+                        376,
+                        theme.accent,
+                        true,
+                    );
+                    surface.draw_text(
+                        &truncate_text(next_txt, 46),
+                        22,
+                        185,
+                        376,
+                        theme.muted,
+                        false,
+                    );
+                }
+            }
+        }
+        let toggle_label = match snaps.media.playback {
+            PlaybackState::Playing => "PAUSE",
+            PlaybackState::Paused | PlaybackState::Stopped => "PLAY",
+            PlaybackState::Unknown => "PLAY / PAUSE",
+        };
+        draw_button(
+            surface,
+            "PREV",
+            ButtonRect::new(20, 210, 118, 32),
+            theme,
+            false,
+        );
+        draw_button(
+            surface,
+            toggle_label,
+            ButtonRect::new(151, 210, 118, 32),
+            theme,
+            snaps.media.playback == PlaybackState::Playing,
+        );
+        draw_button(
+            surface,
+            "NEXT",
+            ButtonRect::new(282, 210, 118, 32),
+            theme,
+            false,
+        );
+        return;
+    }
+
+    // Multi-source switcher pills
+    draw_button(
+        surface,
+        "AUTO",
+        ButtonRect::new(100, 86, 48, 20),
+        theme,
+        snaps.media.sources.len() <= 1,
+    );
+    for (idx, src) in snaps.media.sources.iter().take(2).enumerate() {
+        let bx = 152 + idx as i32 * 68;
+        draw_button(
+            surface,
+            &truncate_text(&src.label, 8),
+            ButtonRect::new(bx, 86, 64, 20),
+            theme,
+            src.aumid == snaps.media.source_id && snaps.media.sources.len() > 1,
+        );
+    }
+
+    let playback = match snaps.media.playback {
+        PlaybackState::Playing => "Playing",
+        PlaybackState::Paused => "Paused",
+        PlaybackState::Stopped => "Stopped",
+        PlaybackState::Unknown => strings.now_playing,
+    };
+    let artist = if snaps.media.artist.is_empty() {
+        "Artist unavailable"
+    } else {
+        &snaps.media.artist
+    };
+    surface.draw_text(
+        &media_title(&snaps.media, strings),
+        92,
+        110,
+        308,
+        theme.text,
+        true,
+    );
+    surface.draw_text(
+        &truncate_text(&format!("{playback} · {artist}"), 40),
+        92,
+        129,
+        308,
+        theme.muted,
+        false,
+    );
+
+    let live_pos = interpolated_position_ms(&snaps.media, current_windows_ticks());
+    let frac = timeline_fraction(live_pos, snaps.media.duration_ms);
+    surface.fill_rounded_rect(20, 160, 380, 6, 3.0, theme.background);
+    let fill_w = (380.0 * frac).round() as i32;
+    if fill_w > 0 {
+        surface.fill_rounded_rect(20, 160, fill_w.max(4), 6, 3.0, theme.accent);
+    }
+    if snaps.media.duration_ms > 0 {
+        surface.fill_circle(20.0 + 380.0 * frac, 163.0, 5.0, theme.text);
+    }
+
+    surface.draw_text(
+        &format_duration_ms(live_pos),
+        20,
+        171,
+        50,
+        theme.muted,
+        false,
+    );
+    surface.draw_text(
+        &format_duration_ms(snaps.media.duration_ms),
+        356,
+        171,
+        46,
+        theme.muted,
+        false,
+    );
+    paint_spectrum(
+        surface,
+        settings.spectrum_style,
+        &snaps.spectrum,
+        ButtonRect::new(76, 171, 270, 18),
+        theme,
+    );
+
+    let toggle_label = match snaps.media.playback {
+        PlaybackState::Playing => "PAUSE",
+        PlaybackState::Paused | PlaybackState::Stopped => "PLAY",
+        PlaybackState::Unknown => "PLAY / PAUSE",
+    };
+    draw_button(
+        surface,
+        "PREVIOUS",
+        ButtonRect::new(20, 196, 118, 34),
+        theme,
+        false,
+    );
+    draw_button(
+        surface,
+        toggle_label,
+        ButtonRect::new(151, 196, 118, 34),
+        theme,
+        snaps.media.playback == PlaybackState::Playing,
+    );
+    draw_button(
+        surface,
+        "NEXT",
+        ButtonRect::new(282, 196, 118, 34),
+        theme,
+        false,
+    );
+
+    if !settings.onboarding_completed {
+        surface.draw_text(strings.onboarding_msg, 20, 235, 310, theme.muted, false);
+        draw_button(
+            surface,
+            strings.got_it,
+            ONBOARDING_GOT_IT_BUTTON,
+            theme,
+            true,
+        );
+    } else {
+        let footer = format!(
+            "Source: {} · Spectrum: {}",
+            if snaps.media.source_label.is_empty() {
+                "Auto"
+            } else {
+                &snaps.media.source_label
+            },
+            settings.spectrum_style.label()
+        );
+        surface.draw_text(&footer, 20, 235, 380, theme.muted, false);
+    }
+}
+
+fn paint_plan_tab(
+    surface: &mut DrawSurface<'_>,
+    settings: &Settings,
+    snaps: &ExpandedSnapshots,
+    strings: &i18n::Strings,
+    theme: theme::Theme,
+) {
+    let now = calendar::current_local_datetime();
+    let total_months =
+        now.year * 12 + (now.month as i32 - 1) + CALENDAR_OFFSET_MONTHS.load(Ordering::SeqCst);
+    let view_year = total_months.div_euclid(12);
+    let view_month = (total_months.rem_euclid(12) + 1) as u8;
+    let tasks_text = cached_tasks_text();
+    let task_days = calendar::open_task_days_in_month(&tasks_text, view_year, view_month);
+    let grid = calendar::month_grid(
+        view_year,
+        view_month,
+        (now.year, now.month, now.day),
+        settings.first_day_monday,
+        &task_days,
+    );
+
+    draw_button(surface, "<", CAL_PREV_BUTTON, theme, false);
+    surface.draw_centered_text(
+        &format!("{} {}", calendar::month_full_name(view_month), view_year),
+        44,
+        86,
+        144,
+        20,
+        theme.text,
+    );
+    draw_button(surface, ">", CAL_NEXT_BUTTON, theme, false);
+
+    for (col, label) in calendar::weekday_headers(settings.first_day_monday)
+        .iter()
+        .enumerate()
+    {
+        surface.draw_centered_text(label, 18 + col as i32 * 28, 108, 24, 16, theme.muted);
+    }
+    for (idx, cell) in grid.iter().enumerate() {
+        let col = (idx % 7) as i32;
+        let row = (idx / 7) as i32;
+        let cx = 18 + col * 28;
+        let cy = 126 + row * 19;
+        if cell.is_today {
+            surface.fill_rounded_rect(cx, cy, 24, 17, 6.0, theme.accent);
+        } else if cell.has_task {
+            surface.draw_rounded_rect(RectStrokeSpec {
+                x: cx,
+                y: cy,
+                width: 24,
+                height: 17,
+                radius: 5.0,
+                stroke_width: 1.5,
+                rgb: theme.accent,
+            });
+        }
+        let fg = if cell.is_today {
+            theme.surface
+        } else if cell.in_month {
+            theme.text
+        } else {
+            theme.muted
+        };
+        surface.draw_centered_text(&cell.day.to_string(), cx, cy, 24, 17, fg);
+    }
+
+    surface.fill_rounded_rect(224, 86, 180, 74, 10.0, theme.background);
+    surface.draw_text(strings.weather_label, 232, 90, 120, theme.accent, true);
+    draw_button(
+        surface,
+        if settings.weather_fahrenheit {
+            "F"
+        } else {
+            "C"
+        },
+        PLAN_WEATHER_UNIT_BUTTON,
+        theme,
+        false,
+    );
+    if !settings.weather_enabled {
+        surface.draw_text("Weather off (opt-in)", 232, 108, 164, theme.muted, false);
+        draw_button(
+            surface,
+            "ENABLE WEATHER",
+            PLAN_WEATHER_TOGGLE_BUTTON,
+            theme,
+            true,
+        );
+    } else {
+        let status_line = match snaps.weather.status {
+            WeatherStatus::Ready => format!(
+                "{} · {}",
+                weather::format_temperature(snaps.weather.temp_c, settings.weather_fahrenheit),
+                snaps.weather.condition
+            ),
+            WeatherStatus::Loading => "Updating weather...".to_owned(),
+            WeatherStatus::NeedsCity => "Pick a city below".to_owned(),
+            WeatherStatus::Unavailable | WeatherStatus::Disabled => {
+                "Weather unavailable".to_owned()
+            }
+        };
+        surface.draw_text(
+            &truncate_text(&status_line, 24),
+            232,
+            110,
+            164,
+            theme.text,
+            false,
+        );
+        let city_lbl = if settings.weather_city.trim().is_empty() {
+            "SET CITY".to_owned()
+        } else {
+            truncate_text(&settings.weather_city, 12)
+        };
+        draw_button(surface, &city_lbl, PLAN_WEATHER_CITY_BUTTON, theme, false);
+        draw_button(surface, "SYNC", PLAN_WEATHER_REFRESH_BUTTON, theme, false);
+    }
+
+    surface.fill_rounded_rect(224, 166, 180, 82, 10.0, theme.background);
+    let (open_cnt, done_cnt) = calendar::open_and_done_task_counts(&tasks_text);
+    surface.draw_text(
+        &format!("TASKS: {open_cnt} open · {done_cnt} done"),
+        232,
+        170,
+        166,
+        theme.accent,
+        true,
+    );
+    let upcoming = calendar::upcoming_task_summaries(&tasks_text, 2);
+    if upcoming.is_empty() {
+        surface.draw_text(
+            "No open checklist tasks.",
+            232,
+            189,
+            166,
+            theme.muted,
+            false,
+        );
+    } else {
+        for (idx, line) in upcoming.iter().enumerate() {
+            surface.draw_text(
+                &truncate_text(line, 23),
+                232,
+                188 + idx as i32 * 16,
+                166,
+                theme.text,
+                false,
+            );
+        }
+    }
+    draw_button(
+        surface,
+        "EDIT TASKS / NOTES",
+        PLAN_NOTES_BUTTON,
+        theme,
+        false,
+    );
+}
+
+fn paint_settings_tab(
+    surface: &mut DrawSurface<'_>,
+    settings: &Settings,
+    strings: &i18n::Strings,
+    theme: theme::Theme,
+) {
+    let page = STYLE_PAGE.load(Ordering::SeqCst);
+    draw_button(
+        surface,
+        strings.colors,
+        STYLE_COLORS_BUTTON,
+        theme,
+        page == STYLE_PAGE_COLORS,
+    );
+    draw_button(
+        surface,
+        strings.options,
+        STYLE_OPTIONS_BUTTON,
+        theme,
+        page == STYLE_PAGE_OPTIONS,
+    );
+    draw_button(
+        surface,
+        strings.prefs,
+        STYLE_PREFS_BUTTON,
+        theme,
+        page == STYLE_PAGE_PREFS,
+    );
+    let status_hint = if SETTINGS_SAVE_ERROR.load(Ordering::SeqCst) {
+        "Could not save settings."
+    } else if page == STYLE_PAGE_OPTIONS && STARTUP_SETTING_ERROR.load(Ordering::SeqCst) {
+        "Could not update startup setting."
+    } else if page == STYLE_PAGE_COLORS {
+        "Palettes, dynamic accent & DWM backdrop"
+    } else if page == STYLE_PAGE_OPTIONS {
+        "Behavior, shape, audio visualizer & feeds"
+    } else {
+        "Motion, monitors, persistence & clock"
+    };
+    surface.draw_text(status_hint, 18, 115, 384, theme.muted, false);
+
+    if page == STYLE_PAGE_COLORS {
+        for (index, name) in theme::Theme::PRESET_NAMES.iter().enumerate() {
+            let column = (index % 4) as i32;
+            let row = (index / 4) as i32;
+            let x = 18 + column * 98;
+            let y = 132 + row * 32;
+            let selected = settings.theme.preset_name() == Some(*name);
+            draw_button(
+                surface,
+                &name.to_uppercase(),
+                ButtonRect::new(x, y, 90, 26),
+                theme,
+                selected,
+            );
+        }
+        draw_button(
+            surface,
+            &format!("ACCENT: {}", settings.accent_mode.label()),
+            STYLE_ACCENT_MODE_BUTTON,
+            theme,
+            settings.accent_mode != AccentMode::Theme,
+        );
+        draw_button(
+            surface,
+            "CUSTOM ACCENT",
+            STYLE_CUSTOM_ACCENT_BUTTON,
+            theme,
+            settings.theme.preset_name().is_none(),
+        );
+        draw_button(
+            surface,
+            &format!("BACKDROP: {}", settings.backdrop_material.label()),
+            STYLE_BACKDROP_BUTTON,
+            theme,
+            settings.backdrop_material != BackdropMaterial::None,
+        );
+        surface.draw_text(
+            "Blur/Acrylic renders on the live GPU desktop overlay.",
+            18,
+            231,
+            384,
+            theme.muted,
+            false,
+        );
+    } else if page == STYLE_PAGE_OPTIONS {
+        draw_button(
+            surface,
+            if settings.fullscreen_hidden {
+                "FULLSCREEN HIDE: ON"
+            } else {
+                "FULLSCREEN HIDE: OFF"
+            },
+            STYLE_FULLSCREEN_BUTTON,
+            theme,
+            settings.fullscreen_hidden,
+        );
+        draw_button(
+            surface,
+            &format!("SHAPE: {}", settings.shape.label()),
+            STYLE_SHAPE_BUTTON,
+            theme,
+            true,
+        );
+        draw_button(
+            surface,
+            if settings.start_with_windows {
+                "STARTUP: ON"
+            } else {
+                "STARTUP: OFF"
+            },
+            STYLE_STARTUP_BUTTON,
+            theme,
+            settings.start_with_windows,
+        );
+        draw_button(
+            surface,
+            if settings.timer_alerts_enabled {
+                "TIMER SOUND: ON"
+            } else {
+                "TIMER SOUND: OFF"
+            },
+            STYLE_SOUND_BUTTON,
+            theme,
+            settings.timer_alerts_enabled,
+        );
+        draw_button(
+            surface,
+            &format!("SPECTRUM: {}", settings.spectrum_style.label()),
+            STYLE_SPECTRUM_BUTTON,
+            theme,
+            settings.spectrum_style != SpectrumStyle::Off,
+        );
+        draw_button(
+            surface,
+            if settings.game_overlay_enabled {
+                "GAME HUD: ON"
+            } else {
+                "GAME HUD: OFF"
+            },
+            STYLE_GAME_HUD_BUTTON,
+            theme,
+            settings.game_overlay_enabled,
+        );
+        draw_button(
+            surface,
+            if settings.lyrics_enabled {
+                "LYRICS: ON (LRCLIB)"
+            } else {
+                "LYRICS: OFF"
+            },
+            STYLE_LYRICS_BUTTON,
+            theme,
+            settings.lyrics_enabled,
+        );
+        draw_button(
+            surface,
+            if settings.weather_enabled {
+                "WEATHER: ON"
+            } else {
+                "WEATHER: OFF"
+            },
+            STYLE_WEATHER_BUTTON,
+            theme,
+            settings.weather_enabled,
+        );
+    } else {
+        draw_button(
+            surface,
+            if settings.reduced_motion {
+                "REDUCED MOTION: ON"
+            } else {
+                "REDUCED MOTION: OFF"
+            },
+            PREFS_MOTION_BUTTON,
+            theme,
+            settings.reduced_motion,
+        );
+        draw_button(
+            surface,
+            if settings.click_through_collapsed {
+                "CLICK-THROUGH: ON"
+            } else {
+                "CLICK-THROUGH: OFF"
+            },
+            PREFS_CLICK_THROUGH_BUTTON,
+            theme,
+            settings.click_through_collapsed,
+        );
+        draw_button(
+            surface,
+            settings.follow_mode.label(),
+            PREFS_FOLLOW_BUTTON,
+            theme,
+            settings.follow_mode == MonitorFollowMode::MouseCursor,
+        );
+        draw_button(
+            surface,
+            settings.language.label(),
+            PREFS_LANG_BUTTON,
+            theme,
+            false,
+        );
+        draw_button(
+            surface,
+            if settings.notifications_enabled {
+                "NOTIF LISTENER: ON"
+            } else {
+                "NOTIF LISTENER: OFF"
+            },
+            PREFS_NOTIF_BUTTON,
+            theme,
+            settings.notifications_enabled,
+        );
+        draw_button(
+            surface,
+            if settings.shelf_persist {
+                "SHELF SAVE: ON"
+            } else {
+                "SHELF SAVE: OFF"
+            },
+            PREFS_SHELF_PERSIST_BUTTON,
+            theme,
+            settings.shelf_persist,
+        );
+        draw_button(surface, "SHIFT <", PREFS_OFFSET_LEFT_BUTTON, theme, false);
+        draw_button(surface, "SHIFT >", PREFS_OFFSET_RIGHT_BUTTON, theme, false);
+        draw_button(
+            surface,
+            if settings.first_day_monday {
+                "CAL: MON"
+            } else {
+                "CAL: SUN"
+            },
+            PREFS_WEEKDAY_BUTTON,
+            theme,
+            settings.first_day_monday,
+        );
+        draw_button(
+            surface,
+            if settings.clock_24h {
+                "CLK: 24H"
+            } else {
+                "CLK: 12H"
+            },
+            PREFS_CLOCK_24H_BUTTON,
+            theme,
+            settings.clock_24h,
+        );
+    }
+}
+
 fn paint_overlay_surface(
     surface: &mut DrawSurface<'_>,
     width_dip: i32,
@@ -1997,7 +4042,11 @@ fn paint_overlay_surface(
     expanded: bool,
     settings: &Settings,
 ) {
-    let theme = settings.theme;
+    let media = MEDIA
+        .get()
+        .map(MediaClient::snapshot)
+        .unwrap_or_else(MediaSnapshot::no_session);
+    let theme = effective_theme(settings, &media);
     let strings = i18n::strings(settings.language);
     surface.fill_rect(0, 0, width_dip, height_dip, theme.surface);
 
@@ -2007,33 +4056,90 @@ fn paint_overlay_surface(
         surface.fill_rounded_rect(15, 19, 10, 10, 3.0, theme.accent);
     }
 
-    let media = MEDIA
-        .get()
-        .map(MediaClient::snapshot)
-        .unwrap_or_else(MediaSnapshot::no_session);
-    let audio = AUDIO
-        .get()
-        .map(AudioClient::snapshot)
-        .unwrap_or_else(AudioSnapshot::unavailable);
-    let brightness = BRIGHTNESS
-        .get()
-        .map(BrightnessClient::snapshot)
-        .unwrap_or_default();
-    let clipboard = CLIPBOARD
-        .get()
-        .map(ClipboardClient::snapshot)
-        .unwrap_or_default();
-    let system = SYSTEM.get().map(SystemClient::snapshot).unwrap_or_default();
-    let privacy = PRIVACY
-        .get()
-        .map(PrivacyClient::snapshot)
-        .unwrap_or_default();
-    let notifs = NOTIFICATIONS
-        .get()
-        .map(NotificationClient::snapshot)
-        .unwrap_or_default();
-    let lock_keys = read_lock_keys();
-    let shelf_items = with_file_shelf(|shelf| shelf.items().to_vec());
+    if LOOKUP_UI_OPEN.load(Ordering::SeqCst) && expanded && height_dip >= 180 {
+        paint_lookup_overlay(surface, theme, strings);
+        return;
+    }
+
+    let snaps = ExpandedSnapshots {
+        media,
+        audio: AUDIO
+            .get()
+            .map(AudioClient::snapshot)
+            .unwrap_or_else(AudioSnapshot::unavailable),
+        brightness: BRIGHTNESS
+            .get()
+            .map(BrightnessClient::snapshot)
+            .unwrap_or_default(),
+        clipboard: CLIPBOARD
+            .get()
+            .map(ClipboardClient::snapshot)
+            .unwrap_or_default(),
+        system: SYSTEM.get().map(SystemClient::snapshot).unwrap_or_default(),
+        privacy: PRIVACY
+            .get()
+            .map(PrivacyClient::snapshot)
+            .unwrap_or_default(),
+        notifs: NOTIFICATIONS
+            .get()
+            .map(NotificationClient::snapshot)
+            .unwrap_or_default(),
+        spectrum: SPECTRUM
+            .get()
+            .map(SpectrumClient::snapshot)
+            .unwrap_or_default(),
+        lyrics: LYRICS.get().map(LyricsClient::snapshot).unwrap_or_default(),
+        weather: WEATHER
+            .get()
+            .map(WeatherClient::snapshot)
+            .unwrap_or_default(),
+        bluetooth: BLUETOOTH
+            .get()
+            .map(BluetoothClient::snapshot)
+            .unwrap_or_default(),
+        dnd: dnd::query_dnd_status(),
+        shelf_items: with_file_shelf(|shelf| shelf.items().to_vec()),
+        lock_keys: read_lock_keys(),
+    };
+
+    if !expanded || height_dip < 140 {
+        paint_collapsed_overlay(
+            surface, width_dip, height_dip, settings, theme, &snaps, strings,
+        );
+        return;
+    }
+
+    surface.draw_text("SUPERIOR ISLAND", 40, 11, 180, theme.text, true);
+    if settings.respect_dnd && snaps.dnd.active {
+        draw_button(
+            surface,
+            snaps.dnd.reason.short_label(),
+            ButtonRect::new(260, 11, 70, 22),
+            theme,
+            true,
+        );
+    }
+    draw_button(surface, strings.hide, HIDE_BUTTON, theme, false);
+    for (label, x, tab) in [
+        ("MED", 12, TAB_MEDIA),
+        ("VOL", 62, TAB_VOLUME),
+        ("CLIP", 112, TAB_CLIPBOARD),
+        ("TMR", 162, TAB_TIMER),
+        ("SYS", 212, TAB_SYSTEM),
+        ("PLAN", 262, TAB_PLAN),
+        ("FILE", 312, TAB_SHELF),
+        ("STYLE", 362, TAB_SETTINGS),
+    ] {
+        draw_button(
+            surface,
+            label,
+            ButtonRect::new(x, 42, 46, 28),
+            theme,
+            ACTIVE_TAB.load(Ordering::SeqCst) == tab,
+        );
+    }
+    surface.fill_rect(18, 78, EXPANDED_WIDTH - 36, 1, theme.background);
+
     let (remaining_seconds, timer_running, timer_finished) = countdown_status(Instant::now());
     let (elapsed_seconds, stopwatch_running) = stopwatch_status(Instant::now());
     let (focus_phase, completed_focus_sessions, focus_remaining, focus_running) =
@@ -2046,187 +4152,17 @@ fn paint_overlay_surface(
             )
         });
 
-    if !expanded || height_dip < 140 {
-        let alert_text = AUDIO_ALERT_ACTIVE.load(Ordering::SeqCst).then(|| {
-            AUDIO_ALERT_TEXT
-                .get()
-                .map(|m| m.lock().unwrap_or_else(|p| p.into_inner()).clone())
-                .unwrap_or_default()
-        });
-        let (title, subtitle, warn_sub) = if let Some(alert) = alert_text
-            && !alert.is_empty()
-        {
-            ("AUDIO".to_owned(), alert, false)
-        } else if timer_finished {
-            (
-                "TIMER FINISHED".to_owned(),
-                "Tap to restart".to_owned(),
-                true,
-            )
-        } else if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_STOPWATCH && stopwatch_running {
-            (
-                "STOPWATCH".to_owned(),
-                format!("Elapsed {}", format_stopwatch(elapsed_seconds)),
-                false,
-            )
-        } else if TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_POMODORO && focus_running {
-            (
-                match focus_phase {
-                    FocusPhase::Focus => "FOCUS SESSION".to_owned(),
-                    FocusPhase::Break => "BREAK".to_owned(),
-                },
-                format!("Remaining {}", format_timer(focus_remaining)),
-                false,
-            )
-        } else if timer_running {
-            (
-                "TIMER".to_owned(),
-                format!("Remaining {}", format_timer(remaining_seconds)),
-                false,
-            )
-        } else if media.availability == Availability::Ready {
-            (
-                media_title(&media, strings),
-                truncate_text(
-                    if media.artist.is_empty() {
-                        strings.tap_to_open
-                    } else {
-                        &media.artist
-                    },
-                    22,
-                ),
-                false,
-            )
-        } else if privacy.camera_active || privacy.microphone_active {
-            let active = match (privacy.camera_active, privacy.microphone_active) {
-                (true, true) => "CAM + MIC ACTIVE",
-                (true, false) => "CAMERA ACTIVE",
-                (false, true) => "MICROPHONE ACTIVE",
-                (false, false) => unreachable!(),
-            };
-            ("SUPERIOR ISLAND".to_owned(), active.to_owned(), true)
-        } else {
-            (
-                "SUPERIOR ISLAND".to_owned(),
-                match media.availability {
-                    Availability::NoSession => strings.tap_to_open.to_owned(),
-                    Availability::Unavailable => strings.media_unavailable.to_owned(),
-                    Availability::Ready => strings.tap_to_open.to_owned(),
-                },
-                false,
-            )
-        };
-        surface.draw_text(&truncate_text(&title, 18), 32, 6, 126, theme.text, true);
-        surface.draw_text(
-            &truncate_text(&subtitle, 20),
-            32,
-            25,
-            136,
-            if warn_sub { theme.warning } else { theme.muted },
-            false,
-        );
-        if privacy.camera_active || privacy.microphone_active {
-            surface.fill_rounded_rect(162, 20, 8, 8, 4.0, theme.warning);
-        }
-        return;
-    }
-
-    surface.draw_text("SUPERIOR ISLAND", 42, 11, 240, theme.text, true);
-    draw_button(surface, strings.hide, HIDE_BUTTON, theme, false);
-    for (label, x, tab) in [
-        ("MED", 12, TAB_MEDIA),
-        ("VOL", 64, TAB_VOLUME),
-        ("CLIP", 116, TAB_CLIPBOARD),
-        ("TMR", 168, TAB_TIMER),
-        ("SYS", 220, TAB_SYSTEM),
-        ("FILE", 272, TAB_SHELF),
-        ("STYLE", 324, TAB_SETTINGS),
-    ] {
-        draw_button(
-            surface,
-            label,
-            ButtonRect::new(x, 42, 44, 28),
-            theme,
-            ACTIVE_TAB.load(Ordering::SeqCst) == tab,
-        );
-    }
-    surface.fill_rect(18, 78, EXPANDED_WIDTH - 36, 1, theme.background);
-
     match ACTIVE_TAB.load(Ordering::SeqCst) {
-        TAB_MEDIA => {
-            let playback = match media.playback {
-                PlaybackState::Playing => "Playing",
-                PlaybackState::Paused => "Paused",
-                PlaybackState::Stopped => "Stopped",
-                PlaybackState::Unknown => "Status unavailable",
-            };
-            let artist = if media.artist.is_empty() {
-                "Artist unavailable"
-            } else {
-                &media.artist
-            };
-            let toggle_label = match media.playback {
-                PlaybackState::Playing => "PAUSE",
-                PlaybackState::Paused | PlaybackState::Stopped => "PLAY",
-                PlaybackState::Unknown => "PLAY / PAUSE",
-            };
-            surface.draw_text(strings.now_playing, 22, 89, 320, theme.accent, true);
-            surface.draw_text(
-                &media_title(&media, strings),
-                22,
-                111,
-                336,
-                theme.text,
-                false,
-            );
-            surface.draw_text(
-                &truncate_text(&format!("{playback} - {artist}"), 42),
-                22,
-                132,
-                336,
-                theme.muted,
-                false,
-            );
-            draw_button(
-                surface,
-                "PREVIOUS",
-                ButtonRect::new(22, 153, 100, 38),
-                theme,
-                false,
-            );
-            draw_button(
-                surface,
-                toggle_label,
-                ButtonRect::new(140, 153, 100, 38),
-                theme,
-                media.playback == PlaybackState::Playing,
-            );
-            draw_button(
-                surface,
-                "NEXT",
-                ButtonRect::new(258, 153, 100, 38),
-                theme,
-                false,
-            );
-            if !settings.onboarding_completed {
-                surface.draw_text(strings.onboarding_msg, 22, 200, 266, theme.muted, false);
-                draw_button(
-                    surface,
-                    strings.got_it,
-                    ONBOARDING_GOT_IT_BUTTON,
-                    theme,
-                    true,
-                );
-            }
-        }
+        TAB_MEDIA => paint_media_tab(surface, settings, &snaps, strings, theme),
         TAB_VOLUME => {
-            let volume_text = match audio.availability {
+            let volume_text = match snaps.audio.availability {
                 AudioAvailability::Ready => {
-                    let volume = audio
+                    let volume = snaps
+                        .audio
                         .volume_percent
                         .map(|value| format!("{value}%"))
                         .unwrap_or_else(|| "Unavailable".to_owned());
-                    let mute = match audio.muted {
+                    let mute = match snaps.audio.muted {
                         Some(true) => "Muted",
                         Some(false) => "Unmuted",
                         None => "Mute state unavailable",
@@ -2237,60 +4173,68 @@ fn paint_overlay_surface(
             };
             surface.draw_text(strings.master_output, 22, 89, 320, theme.accent, true);
             surface.draw_text(
-                &truncate_text(&volume_text, 42),
+                &truncate_text(&volume_text, 44),
                 22,
-                117,
-                336,
+                113,
+                376,
                 theme.text,
                 false,
             );
+            surface.fill_rounded_rect(22, 136, 376, 8, 4.0, theme.background);
+            if let Some(pct) = snaps.audio.volume_percent {
+                let fill = (376 * pct.min(100) as i32) / 100;
+                if fill > 0 {
+                    surface.fill_rounded_rect(22, 136, fill.max(4), 8, 4.0, theme.accent);
+                }
+            }
             draw_button(
                 surface,
                 "- 5%",
-                ButtonRect::new(22, 153, 100, 38),
+                ButtonRect::new(22, 158, 118, 38),
                 theme,
                 false,
             );
             draw_button(
                 surface,
-                if audio.muted == Some(true) {
+                if snaps.audio.muted == Some(true) {
                     "UNMUTE"
                 } else {
                     "MUTE"
                 },
-                ButtonRect::new(140, 153, 100, 38),
+                ButtonRect::new(151, 158, 118, 38),
                 theme,
-                audio.muted == Some(true),
+                snaps.audio.muted == Some(true),
             );
             draw_button(
                 surface,
                 "+ 5%",
-                ButtonRect::new(258, 153, 100, 38),
+                ButtonRect::new(280, 158, 118, 38),
                 theme,
                 false,
             );
             draw_button(
                 surface,
                 "DIM",
-                ButtonRect::new(22, 198, 100, 24),
+                ButtonRect::new(22, 208, 118, 28),
                 theme,
                 false,
             );
-            surface.draw_text(
-                &brightness
+            surface.draw_centered_text(
+                &snaps
+                    .brightness
                     .percent
                     .map(|value| format!("BRIGHT {value}%"))
                     .unwrap_or_else(|| "BRIGHT N/A".to_owned()),
-                140,
-                203,
-                112,
+                151,
+                208,
+                118,
+                28,
                 theme.muted,
-                false,
             );
             draw_button(
                 surface,
                 "BRIGHTEN",
-                ButtonRect::new(258, 198, 100, 24),
+                ButtonRect::new(280, 208, 118, 28),
                 theme,
                 false,
             );
@@ -2298,25 +4242,25 @@ fn paint_overlay_surface(
         TAB_CLIPBOARD => {
             draw_button(
                 surface,
-                if clipboard.enabled {
+                if snaps.clipboard.enabled {
                     strings.capture_on
                 } else {
                     strings.capture_off
                 },
                 CLIP_CAPTURE_BUTTON,
                 theme,
-                clipboard.enabled,
+                snaps.clipboard.enabled,
             );
             draw_button(
                 surface,
-                if clipboard.images_enabled {
+                if snaps.clipboard.images_enabled {
                     "IMAGES ON"
                 } else {
                     "IMAGES OFF"
                 },
                 CLIP_IMAGES_BUTTON,
                 theme,
-                clipboard.images_enabled,
+                snaps.clipboard.images_enabled,
             );
             draw_button(surface, strings.clear, CLIP_CLEAR_BUTTON, theme, false);
             if CLIPBOARD_SETTING_ERROR.load(Ordering::SeqCst) {
@@ -2324,59 +4268,63 @@ fn paint_overlay_surface(
                     "Could not save setting.",
                     22,
                     128,
-                    336,
+                    376,
                     theme.warning,
                     false,
                 );
-            } else if !clipboard.enabled {
-                surface.draw_text(strings.clipboard_off_msg, 22, 133, 336, theme.muted, false);
-            } else if clipboard.items.is_empty() && clipboard.images.is_empty() {
-                surface.draw_text(strings.clipboard_empty, 22, 133, 336, theme.muted, false);
+            } else if !snaps.clipboard.enabled {
+                surface.draw_text(strings.clipboard_off_msg, 22, 134, 376, theme.muted, false);
+            } else if snaps.clipboard.items.is_empty() && snaps.clipboard.images.is_empty() {
+                surface.draw_text(strings.clipboard_empty, 22, 134, 376, theme.muted, false);
             } else {
-                let text_limit = if clipboard.images.is_empty() { 4 } else { 2 };
-                for (index, item) in clipboard.items.iter().take(text_limit).enumerate() {
-                    let row_y = 122 + index as i32 * 18;
-                    surface.draw_text(&truncate_text(item, 38), 22, row_y, 300, theme.text, false);
+                let text_limit = if snaps.clipboard.images.is_empty() {
+                    4
+                } else {
+                    2
+                };
+                for (index, item) in snaps.clipboard.items.iter().take(text_limit).enumerate() {
+                    let row_y = 122 + index as i32 * 20;
+                    surface.draw_text(&truncate_text(item, 44), 22, row_y, 336, theme.text, false);
                     draw_button(
                         surface,
                         "X",
-                        ButtonRect::new(334, row_y, 26, 16),
+                        ButtonRect::new(370, row_y, 28, 18),
                         theme,
                         false,
                     );
                 }
-                if let Some(image) = clipboard.images.first() {
+                if let Some(image) = snaps.clipboard.images.first() {
                     surface.draw_bgra_thumbnail(ThumbnailSpec {
                         x: 22,
-                        y: 162,
-                        width: 42,
-                        height: 28,
+                        y: 174,
+                        width: 52,
+                        height: 34,
                         img_w: image.thumb_w,
                         img_h: image.thumb_h,
                         bgra_top_down: &image.thumb_bgra,
                     });
                     surface.draw_text(
                         &format!("Image {}x{} (memory only)", image.width, image.height),
-                        72,
-                        168,
-                        250,
+                        82,
+                        182,
+                        276,
                         theme.text,
                         false,
                     );
                     draw_button(
                         surface,
                         "X",
-                        ButtonRect::new(334, 168, 26, 16),
+                        ButtonRect::new(370, 182, 28, 18),
                         theme,
                         false,
                     );
                 }
             }
             surface.draw_text(
-                "Click item to re-copy - X deletes - memory only",
+                "Click item to re-copy · X deletes · memory only",
                 22,
-                204,
-                336,
+                232,
+                376,
                 theme.muted,
                 false,
             );
@@ -2387,21 +4335,21 @@ fn paint_overlay_surface(
             draw_button(
                 surface,
                 "COUNTDOWN",
-                ButtonRect::new(22, 86, 104, 28),
+                ButtonRect::new(22, 86, 118, 28),
                 theme,
                 countdown_selected,
             );
             draw_button(
                 surface,
                 "STOPWATCH",
-                ButtonRect::new(138, 86, 104, 28),
+                ButtonRect::new(150, 86, 120, 28),
                 theme,
                 stopwatch_selected,
             );
             draw_button(
                 surface,
                 "FOCUS",
-                ButtonRect::new(254, 86, 104, 28),
+                ButtonRect::new(280, 86, 118, 28),
                 theme,
                 TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_POMODORO,
             );
@@ -2411,32 +4359,32 @@ fn paint_overlay_surface(
                 } else {
                     format_timer(remaining_seconds)
                 };
-                surface.draw_text(&timer_label, 22, 118, 336, theme.text, true);
+                surface.draw_text(&timer_label, 22, 122, 376, theme.text, true);
                 draw_button(
                     surface,
                     "5 MIN",
-                    ButtonRect::new(22, 142, 88, 28),
+                    ButtonRect::new(22, 148, 118, 28),
                     theme,
                     false,
                 );
                 draw_button(
                     surface,
                     "10 MIN",
-                    ButtonRect::new(140, 142, 88, 28),
+                    ButtonRect::new(150, 148, 120, 28),
                     theme,
                     false,
                 );
                 draw_button(
                     surface,
                     "25 MIN",
-                    ButtonRect::new(258, 142, 98, 28),
+                    ButtonRect::new(280, 148, 118, 28),
                     theme,
                     false,
                 );
                 draw_button(
                     surface,
                     "- 1 MIN",
-                    ButtonRect::new(22, 176, 88, 34),
+                    ButtonRect::new(22, 186, 118, 38),
                     theme,
                     false,
                 );
@@ -2449,14 +4397,14 @@ fn paint_overlay_surface(
                     } else {
                         "START"
                     },
-                    ButtonRect::new(140, 176, 100, 34),
+                    ButtonRect::new(150, 186, 120, 38),
                     theme,
                     timer_running,
                 );
                 draw_button(
                     surface,
                     "+ 1 MIN",
-                    ButtonRect::new(258, 176, 98, 34),
+                    ButtonRect::new(280, 186, 118, 38),
                     theme,
                     false,
                 );
@@ -2464,15 +4412,15 @@ fn paint_overlay_surface(
                 surface.draw_text(
                     &format_stopwatch(elapsed_seconds),
                     22,
-                    128,
-                    336,
+                    138,
+                    376,
                     theme.text,
                     true,
                 );
                 draw_button(
                     surface,
                     "RESET",
-                    ButtonRect::new(60, 164, 100, 36),
+                    ButtonRect::new(70, 178, 120, 38),
                     theme,
                     false,
                 );
@@ -2483,7 +4431,7 @@ fn paint_overlay_surface(
                     } else {
                         "START / RESUME"
                     },
-                    ButtonRect::new(220, 164, 100, 36),
+                    ButtonRect::new(230, 178, 120, 38),
                     theme,
                     stopwatch_running,
                 );
@@ -2495,51 +4443,68 @@ fn paint_overlay_surface(
                     }
                     FocusPhase::Break => "SHORT BREAK".to_owned(),
                 };
-                surface.draw_text(&title, 22, 122, 336, theme.accent, true);
+                surface.draw_text(&title, 22, 128, 376, theme.accent, true);
                 surface.draw_text(
                     &format_timer(focus_remaining),
                     22,
-                    143,
-                    336,
+                    148,
+                    376,
                     theme.text,
                     false,
                 );
                 draw_button(
                     surface,
                     "RESET",
-                    ButtonRect::new(60, 164, 100, 36),
+                    ButtonRect::new(70, 178, 120, 38),
                     theme,
                     false,
                 );
                 draw_button(
                     surface,
                     if focus_running { "PAUSE" } else { "START" },
-                    ButtonRect::new(220, 164, 100, 36),
+                    ButtonRect::new(230, 178, 120, 38),
                     theme,
                     focus_running,
                 );
             }
         }
         TAB_SYSTEM => {
-            let cpu = system
+            let cpu = snaps
+                .system
                 .cpu_percent
-                .map(|value| format!("CPU load: {value}%"))
-                .unwrap_or_else(|| "CPU load: unavailable".to_owned());
-            let memory = system
+                .map(|value| format!("CPU {value}%"))
+                .unwrap_or_else(|| "CPU N/A".to_owned());
+            let memory = snaps
+                .system
                 .memory_percent
-                .map(|value| format!("Memory: {value}%"))
-                .unwrap_or_else(|| "Memory: unavailable".to_owned());
-            let battery = match system.battery {
-                BatteryStatus::Percent(value) => format!("Battery: {value}%"),
-                BatteryStatus::NoBattery => "Battery: none".to_owned(),
-                BatteryStatus::Unavailable => "Battery: N/A".to_owned(),
+                .map(|value| format!("RAM {value}%"))
+                .unwrap_or_else(|| "RAM N/A".to_owned());
+            let gpu = snaps
+                .system
+                .gpu_percent
+                .map(|value| format!("GPU {value}%"))
+                .unwrap_or_else(|| "GPU N/A".to_owned());
+            let disk = snaps
+                .system
+                .disk_used_percent
+                .map(|value| format!("Disk {value}%"))
+                .unwrap_or_else(|| "Disk N/A".to_owned());
+            let battery = match snaps.system.battery {
+                BatteryStatus::Percent(value) => format!("Bat {value}%"),
+                BatteryStatus::NoBattery => "Bat none".to_owned(),
+                BatteryStatus::Unavailable => "Bat N/A".to_owned(),
+            };
+            let dnd_lbl = if snaps.dnd.active {
+                strings.dnd_active.to_owned()
+            } else {
+                "DND: off".to_owned()
             };
             let network = match (
-                system.download_bytes_per_second,
-                system.upload_bytes_per_second,
+                snaps.system.download_bytes_per_second,
+                snaps.system.upload_bytes_per_second,
             ) {
                 (Some(download), Some(upload)) => format!(
-                    "Net RX {} TX {}",
+                    "Net RX {} · TX {}",
                     format_network_rate(download),
                     format_network_rate(upload)
                 ),
@@ -2552,21 +4517,34 @@ fn paint_overlay_surface(
                     .count()
             });
             let lock_status = format!(
-                "CAPS:{} NUM:{}",
-                if lock_keys.caps_lock { "ON" } else { "off" },
-                if lock_keys.num_lock { "ON" } else { "off" }
-            );
-            let privacy_text = format!(
-                "Cam:{} Mic:{} | {}",
-                if privacy.camera_active { "ON" } else { "off" },
-                if privacy.microphone_active {
+                "CAPS:{}  NUM:{}",
+                if snaps.lock_keys.caps_lock {
                     "ON"
                 } else {
                     "off"
                 },
-                if notifs.enabled {
-                    match notifs.access {
-                        NotificationAccess::Allowed => notifs
+                if snaps.lock_keys.num_lock {
+                    "ON"
+                } else {
+                    "off"
+                }
+            );
+            let privacy_text = format!(
+                "Cam:{} Mic:{} | {}",
+                if snaps.privacy.camera_active {
+                    "ON"
+                } else {
+                    "off"
+                },
+                if snaps.privacy.microphone_active {
+                    "ON"
+                } else {
+                    "off"
+                },
+                if snaps.notifs.enabled {
+                    match snaps.notifs.access {
+                        NotificationAccess::Allowed => snaps
+                            .notifs
                             .items
                             .first()
                             .map(|n| format!("{}: {}", n.app, n.title))
@@ -2584,40 +4562,87 @@ fn paint_overlay_surface(
                     "Health: OK".to_owned()
                 }
             );
-            surface.draw_text(strings.system_status, 22, 86, 200, theme.accent, true);
+            let bt_text = if !snaps.bluetooth.enabled {
+                "BT: disabled".to_owned()
+            } else if let Some(first) = snaps.bluetooth.connected.first() {
+                let bat = first
+                    .battery_percent
+                    .map(|p| format!(" {p}%"))
+                    .unwrap_or_default();
+                let extra = snaps.bluetooth.connected.len().saturating_sub(1);
+                if extra > 0 {
+                    format!(
+                        "BT [{}]: {}{} (+{extra})",
+                        first.category.badge(),
+                        first.name,
+                        bat
+                    )
+                } else {
+                    format!("BT [{}]: {}{}", first.category.badge(), first.name, bat)
+                }
+            } else {
+                "BT: no connected devices".to_owned()
+            };
+
+            surface.draw_text(strings.system_status, 22, 86, 220, theme.accent, true);
             surface.draw_text(
                 &lock_status,
-                238,
+                268,
                 86,
-                122,
-                if lock_keys.caps_lock {
+                132,
+                if snaps.lock_keys.caps_lock {
                     theme.warning
                 } else {
                     theme.muted
                 },
                 false,
             );
-            surface.draw_text(&cpu, 22, 105, 160, theme.text, false);
-            surface.draw_text(&memory, 194, 105, 160, theme.text, false);
-            surface.draw_text(&battery, 22, 127, 160, theme.text, false);
+            surface.draw_text(&cpu, 22, 108, 120, theme.text, false);
+            surface.draw_text(&memory, 152, 108, 120, theme.text, false);
+            surface.draw_text(&gpu, 282, 108, 120, theme.text, false);
+            surface.draw_text(&disk, 22, 128, 120, theme.text, false);
+            surface.draw_text(&battery, 152, 128, 120, theme.text, false);
             surface.draw_text(
-                &truncate_text(&network, 28),
-                194,
-                127,
-                166,
+                &dnd_lbl,
+                282,
+                128,
+                120,
+                if snaps.dnd.active {
+                    theme.accent
+                } else {
+                    theme.muted
+                },
+                false,
+            );
+            surface.draw_text(
+                &truncate_text(&network, 48),
+                22,
+                148,
+                376,
                 theme.text,
                 false,
             );
             surface.draw_text(
-                &truncate_text(&privacy_text, 44),
+                &truncate_text(&privacy_text, 48),
                 22,
-                152,
-                336,
-                if privacy.camera_active || privacy.microphone_active || isolated_count > 0 {
+                168,
+                376,
+                if snaps.privacy.camera_active
+                    || snaps.privacy.microphone_active
+                    || isolated_count > 0
+                {
                     theme.warning
                 } else {
                     theme.muted
                 },
+                false,
+            );
+            surface.draw_text(
+                &truncate_text(&bt_text, 48),
+                22,
+                188,
+                376,
+                theme.text,
                 false,
             );
             let reminder_running = with_water_reminder(|reminder| reminder.is_running());
@@ -2639,23 +4664,29 @@ fn paint_overlay_surface(
             );
             draw_button(surface, "RESET", WATER_RESET_BUTTON, theme, false);
         }
+        TAB_PLAN => paint_plan_tab(surface, settings, &snaps, strings, theme),
         TAB_SHELF => {
-            surface.draw_text(strings.file_shelf, 22, 89, 160, theme.accent, true);
+            surface.draw_text(strings.file_shelf, 20, 89, 125, theme.accent, true);
+            draw_button(surface, strings.paste, SHELF_PASTE_BUTTON, theme, false);
             draw_button(surface, strings.notes, SHELF_NOTES_BUTTON, theme, false);
             draw_button(surface, strings.clear, SHELF_CLEAR_BUTTON, theme, false);
-            if shelf_items.is_empty() {
-                surface.draw_text(strings.shelf_drop_hint, 22, 132, 336, theme.text, false);
-                surface.draw_text(strings.shelf_click_hint, 22, 156, 336, theme.muted, false);
+            if snaps.shelf_items.is_empty() {
+                surface.draw_text(strings.shelf_drop_hint, 20, 134, 380, theme.text, false);
+                surface.draw_text(strings.shelf_click_hint, 20, 158, 380, theme.muted, false);
             } else {
-                for (index, path) in shelf_items.iter().enumerate() {
-                    let name = path
-                        .file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy();
+                for (index, item) in snaps.shelf_items.iter().enumerate() {
+                    let row_y = 124 + index as i32 * 24;
                     draw_button(
                         surface,
-                        &truncate_text(&name, 40),
-                        ButtonRect::new(22, 120 + index as i32 * 18, 336, 18),
+                        &truncate_text(&item.label(), 38),
+                        ButtonRect::new(20, row_y, 344, 20),
+                        theme,
+                        false,
+                    );
+                    draw_button(
+                        surface,
+                        "X",
+                        ButtonRect::new(370, row_y, 30, 20),
                         theme,
                         false,
                     );
@@ -2663,174 +4694,23 @@ fn paint_overlay_surface(
             }
             if SHELF_OPEN_ERROR.load(Ordering::SeqCst) {
                 surface.draw_text(
-                    "Could not open that item.",
-                    22,
-                    204,
-                    336,
+                    "Could not open or copy that item.",
+                    20,
+                    228,
+                    380,
                     theme.warning,
                     false,
                 );
             } else {
-                surface.draw_text(
-                    "Paths stay in memory; no files are copied.",
-                    22,
-                    204,
-                    336,
-                    theme.muted,
-                    false,
-                );
+                let mode = if settings.shelf_persist {
+                    "Saved locally in shelf.json · X removes item."
+                } else {
+                    "Memory-only shelf · X removes item."
+                };
+                surface.draw_text(mode, 20, 228, 380, theme.muted, false);
             }
         }
-        TAB_SETTINGS => {
-            let page = STYLE_PAGE.load(Ordering::SeqCst);
-            draw_button(
-                surface,
-                strings.colors,
-                STYLE_COLORS_BUTTON,
-                theme,
-                page == STYLE_PAGE_COLORS,
-            );
-            draw_button(
-                surface,
-                strings.options,
-                STYLE_OPTIONS_BUTTON,
-                theme,
-                page == STYLE_PAGE_OPTIONS,
-            );
-            draw_button(
-                surface,
-                strings.prefs,
-                STYLE_PREFS_BUTTON,
-                theme,
-                page == STYLE_PAGE_PREFS,
-            );
-            let status_hint = if SETTINGS_SAVE_ERROR.load(Ordering::SeqCst) {
-                "Could not save settings."
-            } else if page == STYLE_PAGE_OPTIONS && STARTUP_SETTING_ERROR.load(Ordering::SeqCst) {
-                "Could not update startup setting."
-            } else if page == STYLE_PAGE_COLORS {
-                "Choose a color palette"
-            } else if page == STYLE_PAGE_OPTIONS {
-                "App behavior and shape"
-            } else {
-                "Motion, monitor memory & language"
-            };
-            surface.draw_text(status_hint, 20, 117, 340, theme.muted, false);
-            if page == STYLE_PAGE_COLORS {
-                for (index, name) in theme::Theme::PRESET_NAMES.iter().enumerate() {
-                    let column = (index % 4) as i32;
-                    let row = (index / 4) as i32;
-                    let x = 18 + column * 86;
-                    let y = 136 + row * 32;
-                    let selected = theme.preset_name() == Some(*name);
-                    draw_button(
-                        surface,
-                        &name.to_uppercase(),
-                        ButtonRect::new(x, y, 82, 26),
-                        theme,
-                        selected,
-                    );
-                }
-                draw_button(
-                    surface,
-                    "CUSTOM ACCENT",
-                    STYLE_CUSTOM_ACCENT_BUTTON,
-                    theme,
-                    theme.preset_name().is_none(),
-                );
-            } else if page == STYLE_PAGE_OPTIONS {
-                draw_button(
-                    surface,
-                    if settings.fullscreen_hidden {
-                        "HIDE IN FULLSCREEN: ON"
-                    } else {
-                        "HIDE IN FULLSCREEN: OFF"
-                    },
-                    STYLE_FULLSCREEN_BUTTON,
-                    theme,
-                    settings.fullscreen_hidden,
-                );
-                draw_button(
-                    surface,
-                    if settings.start_with_windows {
-                        "START WITH WINDOWS: ON"
-                    } else {
-                        "START WITH WINDOWS: OFF"
-                    },
-                    STYLE_STARTUP_BUTTON,
-                    theme,
-                    settings.start_with_windows,
-                );
-                draw_button(
-                    surface,
-                    if settings.timer_alerts_enabled {
-                        "TIMER SOUND: ON"
-                    } else {
-                        "TIMER SOUND: OFF"
-                    },
-                    STYLE_SOUND_BUTTON,
-                    theme,
-                    settings.timer_alerts_enabled,
-                );
-                draw_button(
-                    surface,
-                    &format!("OVERLAY SHAPE: {}", settings.shape.label()),
-                    STYLE_SHAPE_BUTTON,
-                    theme,
-                    true,
-                );
-            } else {
-                draw_button(
-                    surface,
-                    if settings.reduced_motion {
-                        "REDUCED MOTION: ON"
-                    } else {
-                        "REDUCED MOTION: OFF"
-                    },
-                    PREFS_MOTION_BUTTON,
-                    theme,
-                    settings.reduced_motion,
-                );
-                draw_button(
-                    surface,
-                    if settings.click_through_collapsed {
-                        "CLICK-THROUGH: ON"
-                    } else {
-                        "CLICK-THROUGH: OFF"
-                    },
-                    PREFS_CLICK_THROUGH_BUTTON,
-                    theme,
-                    settings.click_through_collapsed,
-                );
-                draw_button(
-                    surface,
-                    settings.follow_mode.label(),
-                    PREFS_FOLLOW_BUTTON,
-                    theme,
-                    settings.follow_mode == MonitorFollowMode::MouseCursor,
-                );
-                draw_button(
-                    surface,
-                    settings.language.label(),
-                    PREFS_LANG_BUTTON,
-                    theme,
-                    false,
-                );
-                draw_button(
-                    surface,
-                    if settings.notifications_enabled {
-                        "NOTIF LISTENER: ON"
-                    } else {
-                        "NOTIF LISTENER: OFF"
-                    },
-                    PREFS_NOTIF_BUTTON,
-                    theme,
-                    settings.notifications_enabled,
-                );
-                draw_button(surface, "SHIFT <", PREFS_OFFSET_LEFT_BUTTON, theme, false);
-                draw_button(surface, "SHIFT >", PREFS_OFFSET_RIGHT_BUTTON, theme, false);
-            }
-        }
+        TAB_SETTINGS => paint_settings_tab(surface, settings, strings, theme),
         _ => {
             ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
         }
@@ -2864,19 +4744,24 @@ fn probe() {
     let (system, system_worker) = SystemClient::start_with_notify(0, 0);
     let (privacy, privacy_worker) = PrivacyClient::start_with_notify(0, 0);
     let (notifs, notifs_worker) = NotificationClient::start_with_notify(true, 0, 0);
+    let (bluetooth, bluetooth_worker) = BluetoothClient::start_with_notify(0, 0);
+    bluetooth.set_enabled(true);
 
     media.refresh();
     audio.refresh();
     brightness.refresh(primary_monitor.0 as isize);
     system.refresh();
+    bluetooth.refresh();
     std::thread::sleep(std::time::Duration::from_millis(300));
     system.refresh();
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    std::thread::sleep(std::time::Duration::from_millis(300));
 
     println!("Media: {:?}", media.snapshot());
     println!("Audio: {:?}", audio.snapshot());
     println!("Brightness: {:?}", brightness.snapshot());
     println!("System: {:?}", system.snapshot());
+    println!("Bluetooth: {:?}", bluetooth.snapshot());
+    println!("DND: {:?}", dnd::query_dnd_status());
     println!("Privacy: {:?}", privacy.snapshot());
     println!("Notifications: {:?}", notifs.snapshot());
     println!("Lock keys: {:?}", read_lock_keys());
@@ -2891,12 +4776,14 @@ fn probe() {
     system.shutdown();
     privacy.shutdown();
     notifs.shutdown();
+    bluetooth.shutdown();
     let _ = media_worker.join();
     let _ = audio_worker.join();
     let _ = brightness_worker.join();
     let _ = system_worker.join();
     let _ = privacy_worker.join();
     let _ = notifs_worker.join();
+    let _ = bluetooth_worker.join();
     println!("RESULT: probe completed");
 }
 
@@ -3048,9 +4935,27 @@ fn main() {
         }
 
         let notify_hwnd = hwnd.0 as isize;
+        let _ = BACKDROP.set(Mutex::new(BackdropManager::create(instance.into())));
         let (media_client, _media_worker) =
             MediaClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = MEDIA.set(media_client);
+        let (spectrum_client, _spectrum_worker) =
+            SpectrumClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
+        let _ = SPECTRUM.set(spectrum_client);
+        let (lyrics_client, _lyrics_worker) =
+            LyricsClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
+        let _ = LYRICS.set(lyrics_client);
+        let (weather_client, _weather_worker) =
+            WeatherClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
+        weather_client.configure(settings.weather_enabled, &settings.weather_city);
+        let _ = WEATHER.set(weather_client);
+        let (lookup_client, _lookup_worker) =
+            LookupClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
+        let _ = LOOKUP.set(lookup_client);
+        let (bt_client, _bt_worker) =
+            BluetoothClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
+        bt_client.set_enabled(settings.bluetooth_enabled);
+        let _ = BLUETOOTH.set(bt_client);
         let (audio_client, _audio_worker) =
             AudioClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = AUDIO.set(audio_client);
@@ -3126,7 +5031,20 @@ fn main() {
         }
 
         let _ = RegisterHotKey(hwnd, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_D.0 as u32);
+        let _ = RegisterHotKey(
+            hwnd,
+            HOTKEY_LOOKUP_ID,
+            MOD_CONTROL | MOD_ALT,
+            VK_SPACE.0 as u32,
+        );
+        let _ = RegisterHotKey(
+            hwnd,
+            HOTKEY_GAME_HUD_ID,
+            MOD_CONTROL | MOD_ALT,
+            VK_G.0 as u32,
+        );
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        position_overlay(hwnd);
         update_fullscreen_state(hwnd);
 
         let mut msg = MSG::default();
@@ -3136,7 +5054,15 @@ fn main() {
         }
 
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_LOOKUP_ID);
+        let _ = UnregisterHotKey(hwnd, HOTKEY_GAME_HUD_ID);
         update_active_provider_timer(hwnd, false);
+        sync_spectrum_gate(hwnd, false);
+        if let Some(holder) = BACKDROP.get()
+            && let Ok(mut guard) = holder.lock()
+        {
+            *guard = None;
+        }
         if !foreground_hook.0.is_null() {
             let _ = UnhookWinEvent(foreground_hook);
         }
@@ -3150,6 +5076,21 @@ fn main() {
         FOREGROUND_HOOK_HWND.store(0, Ordering::SeqCst);
         if let Some(media) = MEDIA.get() {
             media.shutdown();
+        }
+        if let Some(spectrum) = SPECTRUM.get() {
+            spectrum.shutdown();
+        }
+        if let Some(lyrics) = LYRICS.get() {
+            lyrics.shutdown();
+        }
+        if let Some(weather) = WEATHER.get() {
+            weather.shutdown();
+        }
+        if let Some(lookup) = LOOKUP.get() {
+            lookup.shutdown();
+        }
+        if let Some(bt) = BLUETOOTH.get() {
+            bt.shutdown();
         }
         if let Some(audio) = AUDIO.get() {
             audio.shutdown();
@@ -3178,14 +5119,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVE_TAB, COLLAPSED_HEIGHT, COLLAPSED_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH, TAB_MEDIA,
-        TAB_SETTINGS, TAB_SHELF, TAB_SYSTEM, colorref, compute_overlay_origin,
-        countdown_tick_interval_ms, cycle_tab, format_network_rate, format_stopwatch,
-        is_shell_desktop_class, paint_overlay_surface, rect_covers_monitor, render_to_bmp,
-        rgb_from_colorref, scale_for_dpi, settings_palette_index, should_suppress_for_fullscreen,
-        tab_at, window_height, window_width,
+        ACTIVE_TAB, COLLAPSED_HEIGHT, COLLAPSED_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH,
+        GAME_HUD_WIDTH, TAB_MEDIA, TAB_PLAN, TAB_SETTINGS, TAB_SHELF, TAB_SYSTEM, colorref,
+        compute_idle_width_dip, compute_overlay_origin, countdown_tick_interval_ms, cycle_tab,
+        format_network_rate, format_stopwatch, is_shell_desktop_class, paint_overlay_surface,
+        rect_covers_monitor, render_to_bmp, resolve_accent_color, rgb_from_colorref, scale_for_dpi,
+        settings_palette_index, should_suppress_for_fullscreen, tab_at, window_height,
+        window_width,
     };
-    use crate::settings::Settings;
+    use crate::media::{MediaArt, MediaSnapshot};
+    use crate::settings::{AccentMode, Settings};
+    use crate::theme::Theme;
+    use crate::weather::{WeatherSnapshot, WeatherStatus};
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use windows::Win32::Foundation::RECT;
 
@@ -3244,6 +5190,27 @@ mod tests {
     }
 
     #[test]
+    fn idle_width_expands_cleanly_for_weather_dnd_and_game_hud() {
+        let mut settings = Settings::default();
+        let mut weather = WeatherSnapshot::default();
+        assert_eq!(
+            compute_idle_width_dip(&settings, &weather, false),
+            COLLAPSED_WIDTH
+        );
+
+        settings.weather_enabled = true;
+        weather.status = WeatherStatus::Ready;
+        assert_eq!(compute_idle_width_dip(&settings, &weather, false), 232);
+        assert_eq!(compute_idle_width_dip(&settings, &weather, true), 254);
+
+        settings.game_overlay_enabled = true;
+        assert_eq!(
+            compute_idle_width_dip(&settings, &weather, false),
+            GAME_HUD_WIDTH
+        );
+    }
+
+    #[test]
     fn per_monitor_origin_clamps_within_work_area() {
         let work = RECT {
             left: 1920,
@@ -3251,17 +5218,17 @@ mod tests {
             right: 3840,
             bottom: 1040,
         };
-        assert_eq!(compute_overlay_origin(work, 380, 0, 0), (2690, 0));
-        assert_eq!(compute_overlay_origin(work, 380, 14, -5000), (1920, 14));
-        assert_eq!(compute_overlay_origin(work, 380, 8, 5000), (3460, 8));
+        assert_eq!(compute_overlay_origin(work, 420, 0, 0), (2670, 0));
+        assert_eq!(compute_overlay_origin(work, 420, 14, -5000), (1920, 14));
+        assert_eq!(compute_overlay_origin(work, 420, 8, 5000), (3420, 8));
     }
 
     #[test]
     fn style_palette_hit_targets_match_the_four_by_two_grid() {
-        assert_eq!(settings_palette_index(18, 136), Some(0));
-        assert_eq!(settings_palette_index(358, 194), Some(7));
-        assert_eq!(settings_palette_index(101, 149), None);
-        assert_eq!(settings_palette_index(200, 165), None);
+        assert_eq!(settings_palette_index(18, 132), Some(0));
+        assert_eq!(settings_palette_index(401, 189), Some(7));
+        assert_eq!(settings_palette_index(110, 145), None);
+        assert_eq!(settings_palette_index(200, 160), None);
         assert_eq!(settings_palette_index(0, 130), None);
     }
 
@@ -3301,18 +5268,41 @@ mod tests {
     #[test]
     fn tab_hit_targets_fit_without_overlapping() {
         assert_eq!(tab_at(12, 42), Some(TAB_MEDIA));
-        assert_eq!(tab_at(220, 70), Some(TAB_SYSTEM));
-        assert_eq!(tab_at(272, 50), Some(TAB_SHELF));
-        assert_eq!(tab_at(324, 50), Some(TAB_SETTINGS));
-        assert_eq!(tab_at(58, 50), None);
+        assert_eq!(tab_at(212, 70), Some(TAB_SYSTEM));
+        assert_eq!(tab_at(262, 50), Some(TAB_PLAN));
+        assert_eq!(tab_at(312, 50), Some(TAB_SHELF));
+        assert_eq!(tab_at(362, 50), Some(TAB_SETTINGS));
+        assert_eq!(tab_at(59, 50), None);
         assert_eq!(tab_at(200, 71), None);
     }
 
     #[test]
-    fn keyboard_tab_cycling_wraps_across_all_seven_tabs() {
+    fn keyboard_tab_cycling_wraps_across_all_eight_tabs() {
         ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
         assert_eq!(cycle_tab(-1), TAB_SETTINGS);
         assert_eq!(cycle_tab(1), TAB_MEDIA);
+    }
+
+    #[test]
+    fn accent_resolver_picks_media_art_with_theme_contrast_fallback() {
+        let mut settings = Settings {
+            accent_mode: AccentMode::AutoMedia,
+            ..Default::default()
+        };
+        let mut media = MediaSnapshot::no_session();
+        media.art = Some(Arc::new(MediaArt {
+            width: 1,
+            height: 1,
+            bgra: vec![240, 180, 40, 255],
+            accent_rgb: 0x101014,
+        }));
+        let resolved = resolve_accent_color(&settings, &media);
+        assert_ne!(resolved, 0x101014);
+
+        settings.accent_mode = AccentMode::Theme;
+        settings.theme = Theme::named("light").unwrap();
+        let light_theme_accent = resolve_accent_color(&settings, &media);
+        assert_ne!(light_theme_accent, 0xFFFFFF);
     }
 
     #[test]
@@ -3337,14 +5327,17 @@ mod tests {
         let out = std::env::temp_dir().join("superior_island_expanded_144.bmp");
         let _ = std::fs::remove_file(&out);
         let settings = Settings::default();
+        ACTIVE_TAB.store(TAB_PLAN, Ordering::SeqCst);
         let backend = render_to_bmp(&out, EXPANDED_WIDTH, EXPANDED_HEIGHT, 144, |surface| {
             paint_overlay_surface(surface, EXPANDED_WIDTH, EXPANDED_HEIGHT, true, &settings);
         })
         .unwrap();
+        ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
         assert!(!backend.is_empty());
         let bytes = std::fs::read(&out).unwrap();
         assert_eq!(&bytes[0..2], b"BM");
-        assert_eq!(bytes.len(), 54 + 570 * 336 * 4);
+        // 420 * 1.5 = 630 px, 256 * 1.5 = 384 px => 54 + 630 * 384 * 4 = 967734
+        assert_eq!(bytes.len(), 54 + 630 * 384 * 4);
         let _ = std::fs::remove_file(&out);
     }
 }

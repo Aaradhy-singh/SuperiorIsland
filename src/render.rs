@@ -4,14 +4,15 @@ use std::mem::size_of;
 use std::path::Path;
 use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
-    D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+    D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget,
+    D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget, ID2D1Factory,
+    ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -22,9 +23,10 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateRoundRectRgn, CreateSolidBrush,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DeleteDC, DeleteObject, FF_SWISS, FW_NORMAL,
-    FW_SEMIBOLD, FillRect, FillRgn, GetTextExtentPoint32W, HDC, HFONT, OUT_DEFAULT_PRECIS, SRCCOPY,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateRoundRectRgn,
+    CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+    Ellipse, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, FillRect, FillRgn, FrameRgn, GetStockObject,
+    GetTextExtentPoint32W, HDC, HFONT, NULL_BRUSH, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY,
     SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, TRANSPARENT,
 };
 use windows::core::{HRESULT, Interface, w};
@@ -304,6 +306,16 @@ pub struct ThumbnailSpec<'a> {
     pub img_w: u32,
     pub img_h: u32,
     pub bgra_top_down: &'a [u8],
+}
+
+pub struct RectStrokeSpec {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub radius: f32,
+    pub stroke_width: f32,
+    pub rgb: u32,
 }
 
 impl DrawSurface<'_> {
@@ -591,6 +603,135 @@ impl DrawSurface<'_> {
                     DIB_RGB_COLORS,
                     SRCCOPY,
                 );
+            },
+        }
+    }
+
+    pub fn draw_rounded_rect(&mut self, spec: RectStrokeSpec) {
+        if spec.width <= 0 || spec.height <= 0 {
+            return;
+        }
+        match self {
+            Self::D2d { target, .. } => unsafe {
+                let target = *target;
+                let color = color_f(spec.rgb);
+                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
+                    let inset = spec.stroke_width * 0.5;
+                    let rounded = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: spec.x as f32 + inset,
+                            top: spec.y as f32 + inset,
+                            right: (spec.x + spec.width) as f32 - inset,
+                            bottom: (spec.y + spec.height) as f32 - inset,
+                        },
+                        radiusX: spec.radius,
+                        radiusY: spec.radius,
+                    };
+                    let brush_base: ID2D1Brush = brush.cast().unwrap();
+                    target.DrawRoundedRectangle(
+                        &rounded,
+                        &brush_base,
+                        spec.stroke_width,
+                        None::<&ID2D1StrokeStyle>,
+                    );
+                }
+            },
+            Self::Gdi { dc, dpi, .. } => unsafe {
+                let r_px = scale_for_dpi((spec.radius * 2.0).round() as i32, *dpi);
+                let stroke = scale_for_dpi(spec.stroke_width.round() as i32, *dpi).max(1);
+                let region = CreateRoundRectRgn(
+                    scale_for_dpi(spec.x, *dpi),
+                    scale_for_dpi(spec.y, *dpi),
+                    scale_for_dpi(spec.x + spec.width, *dpi),
+                    scale_for_dpi(spec.y + spec.height, *dpi),
+                    r_px,
+                    r_px,
+                );
+                let brush = CreateSolidBrush(colorref(spec.rgb));
+                let _ = FrameRgn(*dc, region, brush, stroke, stroke);
+                let _ = DeleteObject(brush);
+                let _ = DeleteObject(region);
+            },
+        }
+    }
+
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, rgb: u32) {
+        if radius <= 0.0 {
+            return;
+        }
+        match self {
+            Self::D2d { target, .. } => unsafe {
+                let target = *target;
+                let color = color_f(rgb);
+                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
+                    let ellipse = D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: radius,
+                        radiusY: radius,
+                    };
+                    let brush_base: ID2D1Brush = brush.cast().unwrap();
+                    target.FillEllipse(&ellipse, &brush_base);
+                }
+            },
+            Self::Gdi { dc, dpi, .. } => unsafe {
+                let brush = CreateSolidBrush(colorref(rgb));
+                let pen = CreatePen(PS_SOLID, 1, colorref(rgb));
+                let old_b = SelectObject(*dc, brush);
+                let old_p = SelectObject(*dc, pen);
+                let _ = Ellipse(
+                    *dc,
+                    scale_for_dpi((cx - radius).round() as i32, *dpi),
+                    scale_for_dpi((cy - radius).round() as i32, *dpi),
+                    scale_for_dpi((cx + radius).round() as i32, *dpi),
+                    scale_for_dpi((cy + radius).round() as i32, *dpi),
+                );
+                let _ = SelectObject(*dc, old_p);
+                let _ = SelectObject(*dc, old_b);
+                let _ = DeleteObject(pen);
+                let _ = DeleteObject(brush);
+            },
+        }
+    }
+
+    pub fn draw_circle(&mut self, cx: f32, cy: f32, radius: f32, stroke_width: f32, rgb: u32) {
+        if radius <= 0.0 {
+            return;
+        }
+        match self {
+            Self::D2d { target, .. } => unsafe {
+                let target = *target;
+                let color = color_f(rgb);
+                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
+                    let ellipse = D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: radius,
+                        radiusY: radius,
+                    };
+                    let brush_base: ID2D1Brush = brush.cast().unwrap();
+                    target.DrawEllipse(
+                        &ellipse,
+                        &brush_base,
+                        stroke_width,
+                        None::<&ID2D1StrokeStyle>,
+                    );
+                }
+            },
+            Self::Gdi { dc, dpi, .. } => unsafe {
+                let stroke = scale_for_dpi(stroke_width.round() as i32, *dpi).max(1);
+                let pen = CreatePen(PS_SOLID, stroke, colorref(rgb));
+                let null_brush = GetStockObject(NULL_BRUSH);
+                let old_b = SelectObject(*dc, null_brush);
+                let old_p = SelectObject(*dc, pen);
+                let _ = Ellipse(
+                    *dc,
+                    scale_for_dpi((cx - radius).round() as i32, *dpi),
+                    scale_for_dpi((cy - radius).round() as i32, *dpi),
+                    scale_for_dpi((cx + radius).round() as i32, *dpi),
+                    scale_for_dpi((cy + radius).round() as i32, *dpi),
+                );
+                let _ = SelectObject(*dc, old_p);
+                let _ = SelectObject(*dc, old_b);
+                let _ = DeleteObject(pen);
             },
         }
     }

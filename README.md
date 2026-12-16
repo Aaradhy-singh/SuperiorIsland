@@ -14,39 +14,33 @@ best architectural ideas found in open-source Dynamic Island projects:
 
 ## Current status
 
-The repository currently contains a native Rust/Win32 MVP:
+The repository currently contains a native Rust/Win32 release preview:
 
 - one-instance mutex
 - per-monitor DPI awareness
-- compact, topmost overlay (`180x48` collapsed; `380x224` expanded, logical pixels) with spring/settle transitions, reduced-motion option, and adaptive refresh pacing
-- layered window (`WS_EX_LAYERED`) with optional collapsed click-through mode (`WS_EX_TRANSPARENT`) toggled in Style or the tray menu
-- seven compact tabs for Media, Volume, Clipboard, Timer, System, Files, and Style (with Colors, Options, and Prefs subpages)
-- `Ctrl+Alt+D` show/hide hotkey plus opt-in keyboard navigation (`Focus Overlay` in tray menu) and first-run onboarding tip
+- compact, topmost overlay (`180x48` collapsed up to `280x48` with weather/DND, `340x54` Game HUD strip, `420x256` expanded panel) with spring/settle transitions, reduced-motion option, and adaptive refresh pacing
+- layered window (`WS_EX_LAYERED`) with optional collapsed/Game-HUD click-through mode (`WS_EX_TRANSPARENT`) plus optional GPU DWM Blur / Acrylic companion backdrop window
+- eight compact tabs: `MED`, `VOL`, `CLIP`, `TMR`, `SYS`, `PLAN`, `FILE`, and `STYLE` (with Colors, Options, and Prefs subpages)
+- hotkeys & navigation: `Ctrl+Alt+D` show/hide, `Ctrl+Alt+Space` Quick Lookup card, `Ctrl+Alt+G` compact Game HUD strip toggle, mouse-wheel tab cycling, keyboard navigation (`Focus Overlay`), and first-run onboarding tip
 - notification-area icon with double-click show/hide, context menu, and Explorer restart recovery
 - foreground-app or follow-cursor monitor placement, per-monitor horizontal offset memory, and per-monitor DPI scaling
 - fullscreen suppression driven by foreground/window-size events, excluding Explorer desktop and shell windows
-- lock/unlock and sleep/resume suppression/recovery via Windows session and power notifications
+- lock/unlock, sleep/resume, and Focus Assist / Do Not Disturb (`SHQueryUserNotificationState`) integration
 - JSON settings in `%LOCALAPPDATA%\SuperiorIsland` with 4-language UI strings (`en`, `es`, `fr`, `de`)
-- eight selectable color palettes, including a light theme, plus a native custom accent picker
-- Style subpages for colors, options, and prefs, including fullscreen suppression, per-user startup, timer sound, pill/rounded/square/notch/floating shapes, reduced motion, click-through, follow-cursor, language, and notification listener opt-in
+- eight selectable color palettes (including a light theme), dynamic WCAG-contrast media album-art / Windows accent tinting, and native custom accent picker
+- Style subpages for colors, options, and prefs, including fullscreen suppression, per-user startup, timer sound, pill/rounded/square/notch/floating shapes, DWM backdrop mode, audio spectrum style, lyrics/weather opt-ins, Game HUD toggle, calendar/clock preferences, reduced motion, click-through, follow-cursor, language, and notification listener opt-in
 - Direct2D + DirectWrite renderer with automatic GDI fallback on device loss and offscreen double-buffering
-- event-driven camera and microphone privacy indicators via Windows `CapabilityAccessManager`, plus Caps Lock / Num Lock state in the System tab
-- event-driven Core Audio callbacks (`IAudioEndpointVolumeCallback` & `IMMNotificationClient`) for immediate volume/mute/device alerts
-- bounded worker watchdogs with panic isolation (`catch_unwind`) and bounded automatic recovery
+- upgraded Media tab: WIC-decoded album artwork (`64x64`), vibrant accent color sampling, interactive click/drag timeline scrubber (`TryChangePlaybackPositionAsync`), multi-source session switcher dock, play/visibility-gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, zero idle CPU), and opt-in synced LRC / plain lyrics via `lrclib.net` with bounded local disk cache
+- Planner tab (`PLAN`): interactive monthly calendar (Sunday or Monday start) highlighting dates with scheduled UTC tasks from `tasks.txt`, upcoming task list + quick editor button, and opt-in live weather via Open-Meteo (`°C`/`°F`)
+- on-demand Quick Lookup (`Ctrl+Alt+Space`): queries `api.dictionaryapi.dev` and Wikipedia REST summary only when submitted, plus bounded 4-item in-memory history and `@city <name>` shortcut
+- Bluetooth connected device & PnP battery monitor (`bluetooth.rs`) with live connect/disconnect alerts
+- expanded System metrics: CPU, memory, PDH GPU 3D engine %, system drive Disk %, battery, network throughput, camera/microphone privacy indicators (`CapabilityAccessManager`), Caps/Num Lock state, DND badge, Bluetooth status, and bounded worker watchdogs
+- event-driven Core Audio callbacks (`IAudioEndpointVolumeCallback` & `IMMNotificationClient`) for volume/mute/device alerts plus monitor brightness controls where supported
+- timer tab with countdown presets, stopwatch, automatic Pomodoro focus/break cycles, and opt-in hourly water reminder
 - opt-in `UserNotificationListener` runtime gated by package identity (`GetCurrentPackageFullName`) plus sparse MSIX scaffolding under `packaging/`
-- opt-in timer/focus completion sound, disabled by default
-- timer tab with countdown presets, stopwatch, and automatic focus/break cycles
-- optional hourly water reminder with pause/resume/reset and a Windows tray alert
-- privacy-safe defaults for clipboard text/images and notifications
-- Windows media-session title/artist/status plus previous, play/pause, and next controls
-- Windows master output volume/mute state with 5% step and mute controls
-- Windows monitor brightness controls on displays that expose the standard monitor API
-- CPU, memory, battery, and aggregate network throughput in a dedicated System tab
 - explicit opt-in, memory-only clipboard history (text up to 4 items / 2 KiB + optional DIB image thumbnails up to 2 items), click-to-re-copy, per-item `[X]` delete, and clear
-- local-only file shelf with drag-and-drop, four-item bound, click-to-open, and clear
-- local Notes and Tasks editor with a guided quick-task/due-time toolbar; each file is capped at 4096 UTF-16 units and 8 KiB under `%LOCALAPPDATA%\SuperiorIsland\`
-- explicit UTC due-time task reminders delivered through the notification-area icon
-- modular feature registry
+- enhanced File Shelf (`FILE`): drag-and-drop files or paste file paths / text snippets from clipboard, per-item `[X]` remove, click-to-open/copy, and optional `shelf.json` persistence (off by default)
+- local Notes and Tasks editor with a guided quick-task/due-time toolbar and UTC tray reminders (`notes.txt` & `tasks.txt`, capped at 4096 UTF-16 units / 8 KiB each)
 - headless `--selftest`, live Windows `--probe`, and `--screenshot <dir>` BMP render modes
 
 The media provider uses Windows Global System Media Transport Controls on a
@@ -118,17 +112,15 @@ require administrator access. The countdown, stopwatch, Pomodoro cycle, and hour
 session-only; they continue while the island is hidden but are not restored
 after the app exits. Timers sleep until their next deadline when no live
 countdown display needs per-second updates; hidden windows are not repainted.
-The water reminder is started from the System tab and
-notifies through the Windows notification-area icon. Timer/focus sound is
-opt-in in Style settings; listening for notifications from other apps is not
-implemented. Microsoft's notification-listener API requires a manifest
+The water reminder notifies through the Windows notification-area icon. Timer/focus sound is
+opt-in in Style settings; listening for notifications from other apps is opt-in and gated
+at runtime by package identity. Microsoft's notification-listener API requires a manifest
 capability and user permission; the current standalone portable executable has
-no package identity. Supporting it will require an identity-bearing package
-option in addition to the portable executable. See the
+no package identity, while `packaging/` provides sparse MSIX scaffolding. See the
 [Windows notification listener requirements](https://learn.microsoft.com/windows/apps/develop/notifications/app-notifications/notification-listener).
 Pomodoro mode runs
 25-minute focus sessions, 5-minute short breaks, and a 15-minute break after
-every four completed focus sessions. The file shelf stores up to four paths in memory; it does not copy, persist, or
+every four completed focus sessions. The file shelf stores up to four file paths or pasted text snippets in memory by default (with optional local `shelf.json` persistence when enabled); it does not copy or
 inspect dropped file contents. Notes and tasks are stored locally in
 `%LOCALAPPDATA%\SuperiorIsland\notes.txt` and `tasks.txt`; both are capped at
 4096 UTF-16 units and 8 KiB, and are never synced or logged by the app. Tasks
@@ -144,7 +136,7 @@ again after restart.
 - [WinUltra](https://github.com/Gxmi2006/WinUltra): simple startup and privacy controls
 - [WindyLand](https://github.com/shabab239/WindyLand): MIT module architecture and pacing
 - [Tomte](https://github.com/xditya/tomte-windows): MIT shelf, search and privacy UX
-- [Windhawk Dynamic Island](https://github.com/ramensoftware/windhawk-mods): theme concepts
+- [Windhawk Dynamic Island](https://github.com/ramensoftware/windhawk-mods) (`dynamic-island-for-windows` v1.4.0 by Himanshu, MIT): dynamic pill sizing, DWM backdrop, album-art accenting, spectrum/lyrics, calendar/weather, Quick Lookup, Bluetooth, Game HUD concepts
 - [FluentFlyout](https://github.com/unchihugo/FluentFlyout): GPL media and volume UX
 
 These repositories are design references only; SuperiorIsland does not copy
