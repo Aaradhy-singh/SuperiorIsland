@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -7,6 +8,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
@@ -17,6 +19,10 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+};
 use windows::core::{Interface, Result};
 
 const PLAYING_STATUS: i32 = 4;
@@ -55,6 +61,39 @@ impl PlaybackState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RepeatMode {
+    None,
+    Track,
+    List,
+}
+
+impl RepeatMode {
+    fn from_winrt(mode: MediaPlaybackAutoRepeatMode) -> Self {
+        match mode {
+            MediaPlaybackAutoRepeatMode::Track => Self::Track,
+            MediaPlaybackAutoRepeatMode::List => Self::List,
+            _ => Self::None,
+        }
+    }
+
+    fn to_winrt(self) -> MediaPlaybackAutoRepeatMode {
+        match self {
+            Self::None => MediaPlaybackAutoRepeatMode::None,
+            Self::Track => MediaPlaybackAutoRepeatMode::Track,
+            Self::List => MediaPlaybackAutoRepeatMode::List,
+        }
+    }
+}
+
+pub fn next_repeat_mode(current: Option<RepeatMode>) -> RepeatMode {
+    match current.unwrap_or(RepeatMode::None) {
+        RepeatMode::None => RepeatMode::List,
+        RepeatMode::List => RepeatMode::Track,
+        RepeatMode::Track => RepeatMode::None,
+    }
+}
+
 /// Decoded album artwork thumbnail (top-down PBGRA bytes) and vibrant accent color.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MediaArt {
@@ -84,6 +123,8 @@ pub struct MediaSnapshot {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub last_updated_ticks: i64,
+    pub shuffle: Option<bool>,
+    pub repeat_mode: Option<RepeatMode>,
     pub art: Option<Arc<MediaArt>>,
     pub sources: Vec<MediaSourceEntry>,
 }
@@ -101,6 +142,8 @@ impl MediaSnapshot {
             position_ms: 0,
             duration_ms: 0,
             last_updated_ticks: 0,
+            shuffle: None,
+            repeat_mode: None,
             art: None,
             sources: Vec::new(),
         }
@@ -119,6 +162,8 @@ pub enum TransportAction {
     Previous,
     TogglePlayback,
     Next,
+    ToggleShuffle,
+    CycleRepeat,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -209,9 +254,7 @@ impl MediaClient {
                                     match send_transport(&manager, action, &state.preferred_source)
                                     {
                                         Ok(Some(false)) => {
-                                            eprintln!(
-                                                "The active media session rejected a transport action."
-                                            );
+                                            send_media_key_fallback(action);
                                             publish_and_notify(
                                                 &worker_snapshot,
                                                 read_snapshot(&manager, &mut state),
@@ -227,9 +270,10 @@ impl MediaClient {
                                         ),
                                         Err(error) => {
                                             eprintln!("Media transport command failed: {error}");
+                                            send_media_key_fallback(action);
                                             publish_and_notify(
                                                 &worker_snapshot,
-                                                MediaSnapshot::unavailable(),
+                                                read_snapshot(&manager, &mut state),
                                                 notify_hwnd,
                                                 notify_message,
                                             );
@@ -615,6 +659,7 @@ fn snapshot_for_session(
         .unwrap_or_default();
     let source_label = source_display_name(&source_id);
     let playback = playback_state(session);
+    let (shuffle, repeat_mode) = read_playback_modes(session);
     let (position_ms, duration_ms, last_updated_ticks) = read_timeline(session);
 
     let properties = match session
@@ -635,6 +680,8 @@ fn snapshot_for_session(
                 position_ms,
                 duration_ms,
                 last_updated_ticks,
+                shuffle,
+                repeat_mode,
                 art: None,
                 sources,
             };
@@ -690,6 +737,8 @@ fn snapshot_for_session(
         position_ms,
         duration_ms,
         last_updated_ticks,
+        shuffle,
+        repeat_mode,
         art,
         sources,
     }
@@ -803,12 +852,28 @@ fn playback_state(session: &GlobalSystemMediaTransportControlsSession) -> Playba
         .unwrap_or(PlaybackState::Unknown)
 }
 
+fn read_playback_modes(
+    session: &GlobalSystemMediaTransportControlsSession,
+) -> (Option<bool>, Option<RepeatMode>) {
+    let Ok(info) = session.GetPlaybackInfo() else {
+        return (None, None);
+    };
+    let shuffle = info.IsShuffleActive().ok().and_then(|r| r.Value().ok());
+    let repeat_mode = info
+        .AutoRepeatMode()
+        .ok()
+        .and_then(|r| r.Value().ok())
+        .map(RepeatMode::from_winrt);
+    (shuffle, repeat_mode)
+}
+
 fn send_transport(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
     action: TransportAction,
     preferred_source: &Option<String>,
 ) -> Result<Option<bool>> {
     let (Some(session), _) = pick_session(manager, preferred_source) else {
+        send_media_key_fallback(action);
         return Ok(None);
     };
     let operation = match action {
@@ -818,8 +883,54 @@ fn send_transport(
             ToggleCommand::Pause => session.TryPauseAsync()?,
             ToggleCommand::Play => session.TryPlayAsync()?,
         },
+        TransportAction::ToggleShuffle => {
+            let (cur, _) = read_playback_modes(&session);
+            session.TryChangeShuffleActiveAsync(!cur.unwrap_or(false))?
+        }
+        TransportAction::CycleRepeat => {
+            let (_, cur) = read_playback_modes(&session);
+            session.TryChangeAutoRepeatModeAsync(next_repeat_mode(cur).to_winrt())?
+        }
     };
     operation.get().map(Some)
+}
+
+fn send_media_key_fallback(action: TransportAction) {
+    let vk: VIRTUAL_KEY = match action {
+        TransportAction::Previous => VK_MEDIA_PREV_TRACK,
+        TransportAction::TogglePlayback => VK_MEDIA_PLAY_PAUSE,
+        TransportAction::Next => VK_MEDIA_NEXT_TRACK,
+        TransportAction::ToggleShuffle | TransportAction::CycleRepeat => return,
+    };
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    ];
+    unsafe {
+        let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
 }
 
 fn send_seek(
@@ -863,10 +974,21 @@ mod tests {
         let snapshot = MediaSnapshot::no_session();
         assert_eq!(snapshot.availability, Availability::NoSession);
         assert_eq!(snapshot.playback, PlaybackState::Unknown);
+        assert_eq!(snapshot.shuffle, None);
+        assert_eq!(snapshot.repeat_mode, None);
         assert!(snapshot.title.is_empty());
         assert!(snapshot.artist.is_empty());
         assert!(snapshot.sources.is_empty());
         assert!(snapshot.art.is_none());
+        assert_eq!(super::next_repeat_mode(None), super::RepeatMode::List);
+        assert_eq!(
+            super::next_repeat_mode(Some(super::RepeatMode::List)),
+            super::RepeatMode::Track
+        );
+        assert_eq!(
+            super::next_repeat_mode(Some(super::RepeatMode::Track)),
+            super::RepeatMode::None
+        );
     }
 
     #[test]

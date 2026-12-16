@@ -13,36 +13,24 @@
 - [x] notification-area tray menu and Explorer restart recovery
 - [x] single-instance mutex with existing-window activation on relaunch
 
-The shell now includes a 180x48 logical-pixel collapsed pill and a 380x224
-expanded panel with separate Media, Volume, Clipboard, Timer, System, Files,
-and Style tabs, persisted color presets, privacy-safe clipboard/notification defaults,
-and a headless self-test. The Media panel uses Windows GSMTC for current track
-metadata and playback controls, refreshing on a 750 ms timer only while its tab
-is active, expanded, and visible. It runs on a background COM worker; live
-media-player integration has not been verified.
+The shell now includes a `180x48` logical-pixel collapsed pill (expanding dynamically up to `280x48` for weather/DND, or shrinking to `140x32` in optional Slim-on-Maximized mode, plus a `340x54` Game HUD strip) and a `452x272` expanded panel with nine tabs (`MED`, `VOL`, `CLIP`, `TMR`, `SYS`, `PLAN`, `TLS`, `FILE`, and `STYLE`), persisted color presets, privacy-safe opt-in defaults, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, shuffle/repeat toggles, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
 Launching the executable again signals the existing instance and reveals its
 overlay instead of silently starting another copy.
-Master volume/mute state and 5% adjustment/mute controls use the default Core
-Audio render endpoint on a separate worker; default endpoint lookup repeats
-while the Volume tab is active. Physical audio-device behavior is unverified.
-The window follows the foreground app's monitor, scales layout dimensions on
+Master volume/mute, per-app WASAPI audio session mixing, microphone mute, and 5% adjustment/mute controls use Core Audio on a separate worker.
+The window follows the foreground app's or cursor's monitor, docks cleanly on Top/Bottom/Left/Right edges, scales layout dimensions on
 `WM_DPICHANGED`, and suppresses itself when the foreground client area covers the
 monitor. Explorer desktop and shell windows are excluded from fullscreen
 detection, and fullscreen comparison uses the foreground client area, so the
 overlay remains visible on the desktop. Those monitor/fullscreen behaviors
 have geometry unit tests but still need physical multi-monitor and
 fullscreen integration testing. Lock/unlock notifications also suppress and
-restore the overlay; a locked-desktop test
-remains outstanding. Clipboard is now an explicit opt-in, text-only, bounded
-in-memory history in its own tab with delete/clear controls; capture is disabled
-by default, clipboard contents are never persisted or logged, and live clipboard
-interaction remains unverified. CPU utilization, memory load, and battery
-status are available in a separate System tab. Sampling runs on a worker and
-is requested once per second only while that tab is visible; CPU is unavailable
-until two valid samples exist.
+restore the overlay; a locked-desktop test remains outstanding. Clipboard is an explicit opt-in bounded
+in-memory history in its own tab with delete/clear/search/pin controls, password-manager exclusion filters, and separate opt-in DIB image thumbnails; capture is disabled
+by default, clipboard contents are never persisted or logged, and live interactive desktop verification remains open. CPU, GPU, disk, network throughput, and battery
+status are available in the System tab with live sparklines. Sampling runs on a worker and
+is requested once per second only while that tab is visible; CPU and network counters require two samples.
 Battery status has not been verified on physical battery hardware.
-The file shelf accepts up to four dropped paths, opens an item only after a
-user click, and keeps paths in memory without copying or persisting files.
+The file shelf accepts up to four dropped paths, pasted text snippets, or pinned app shortcuts, opens or drags items via native OLE drag-out (`DoDragDrop`), and defaults to memory-only (with optional `shelf.json` persistence).
 
 ## Phase 2: core utility
 
@@ -109,8 +97,13 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [x] clipboard images/snippets with explicit opt-in, limits, and clear controls
 - [x] onboarding, comprehensive settings center, and keyboard navigation
 - [x] reduced-motion option and per-monitor placement
-- [ ] optional AI integrations only after the core modules and permission model
-  are established
+- [x] per-app WASAPI audio session mixer, mic mute hotkey (`Ctrl+Alt+M`), Wi-Fi/Bluetooth radio toggles, reversible `SetDeviceGammaRamp` Night Tint, and Focus Mode alert queue
+- [x] password-manager clipboard filter, search, and pinned clips (`CLIP`)
+- [x] offline power tools (`TLS`): scientific/financial calculator, unit/timezone converter, `11x11` loupe color picker, lossless PNG region capture, `Windows.Media.Ocr`, and ISO 18004 QR generator
+- [x] unified `Ctrl+Alt+Space` command/launcher palette (`=`, `>`, `@city`, Dictionary/Wiki)
+- [x] File Shelf OLE drag-out, app shortcuts, and session-scoped local LAN Drop + QR
+- [x] hover-open dwell/leave, Slim-on-Maximized mode, multi-edge docking, post-collapse RAM trim, telemetry sparklines, stopwatch laps, inline task checkboxes, and opt-in metadata-only local AI agent watcher
+- [ ] full interactive physical desktop verification (live media players, multi-monitor unplugging, fullscreen games, physical Wi-Fi/BT hardware toggles, LAN Drop phone transfer, OCR language packs)
 
 The Windows notification listener is intentionally not exposed in the current
 portable executable: Microsoft's API requires a manifest capability and user

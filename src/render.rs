@@ -26,8 +26,8 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateRoundRectRgn,
     CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DeleteDC, DeleteObject,
     Ellipse, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, FillRect, FillRgn, FrameRgn, GetStockObject,
-    GetTextExtentPoint32W, HDC, HFONT, NULL_BRUSH, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY,
-    SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, TRANSPARENT,
+    GetTextExtentPoint32W, HDC, HFONT, LineTo, MoveToEx, NULL_BRUSH, OUT_DEFAULT_PRECIS, PS_SOLID,
+    SRCCOPY, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchDIBits, TRANSPARENT,
 };
 use windows::core::{HRESULT, Interface, w};
 
@@ -314,6 +314,15 @@ pub struct RectStrokeSpec {
     pub width: i32,
     pub height: i32,
     pub radius: f32,
+    pub stroke_width: f32,
+    pub rgb: u32,
+}
+
+pub struct LineSpec {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
     pub stroke_width: f32,
     pub rgb: u32,
 }
@@ -689,6 +698,49 @@ impl DrawSurface<'_> {
                 let _ = SelectObject(*dc, old_b);
                 let _ = DeleteObject(pen);
                 let _ = DeleteObject(brush);
+            },
+        }
+    }
+
+    pub fn draw_line(&mut self, spec: LineSpec) {
+        match self {
+            Self::D2d { target, .. } => unsafe {
+                let target = *target;
+                let color = color_f(spec.rgb);
+                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
+                    let brush_base: ID2D1Brush = brush.cast().unwrap();
+                    target.DrawLine(
+                        D2D_POINT_2F {
+                            x: spec.x1,
+                            y: spec.y1,
+                        },
+                        D2D_POINT_2F {
+                            x: spec.x2,
+                            y: spec.y2,
+                        },
+                        &brush_base,
+                        spec.stroke_width.max(1.0),
+                        None::<&ID2D1StrokeStyle>,
+                    );
+                }
+            },
+            Self::Gdi { dc, dpi, .. } => unsafe {
+                let stroke = scale_for_dpi(spec.stroke_width.round() as i32, *dpi).max(1);
+                let pen = CreatePen(PS_SOLID, stroke, colorref(spec.rgb));
+                let old_p = SelectObject(*dc, pen);
+                let _ = MoveToEx(
+                    *dc,
+                    scale_for_dpi(spec.x1.round() as i32, *dpi),
+                    scale_for_dpi(spec.y1.round() as i32, *dpi),
+                    None,
+                );
+                let _ = LineTo(
+                    *dc,
+                    scale_for_dpi(spec.x2.round() as i32, *dpi),
+                    scale_for_dpi(spec.y2.round() as i32, *dpi),
+                );
+                let _ = SelectObject(*dc, old_p);
+                let _ = DeleteObject(pen);
             },
         }
     }

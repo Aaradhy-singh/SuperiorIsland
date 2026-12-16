@@ -162,6 +162,42 @@ impl SpectrumStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgePosition {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl EdgePosition {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Left,
+            Self::Left => Self::Right,
+            Self::Right => Self::Top,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "TOP EDGE",
+            Self::Bottom => "BOTTOM EDGE",
+            Self::Left => "LEFT EDGE",
+            Self::Right => "RIGHT EDGE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedShortcut {
+    pub label: String,
+    pub target: String,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -222,6 +258,12 @@ pub struct Settings {
     pub shelf_persist: bool,
     pub first_day_monday: bool,
     pub clock_24h: bool,
+    pub edge: EdgePosition,
+    pub hover_open: bool,
+    pub slim_on_maximized: bool,
+    pub agents_enabled: bool,
+    pub focus_mode: bool,
+    pub pinned_shortcuts: Vec<PinnedShortcut>,
     pub per_monitor_offsets: BTreeMap<String, i32>,
 }
 
@@ -258,6 +300,12 @@ impl Default for Settings {
             shelf_persist: false,
             first_day_monday: false,
             clock_24h: false,
+            edge: EdgePosition::default(),
+            hover_open: false,
+            slim_on_maximized: false,
+            agents_enabled: false,
+            focus_mode: false,
+            pinned_shortcuts: Vec::new(),
             per_monitor_offsets: BTreeMap::new(),
         }
     }
@@ -339,6 +387,11 @@ mod tests {
         assert!(!settings.weather_enabled);
         assert!(!settings.shelf_persist);
         assert!(!settings.game_overlay_enabled);
+        assert!(!settings.agents_enabled);
+        assert!(!settings.hover_open);
+        assert!(!settings.slim_on_maximized);
+        assert!(!settings.focus_mode);
+        assert_eq!(settings.edge, super::EdgePosition::Top);
         assert!(settings.bluetooth_enabled);
         assert!(settings.respect_dnd);
         assert!(settings.quick_lookup_enabled);
@@ -378,6 +431,14 @@ mod tests {
         assert_eq!(SpectrumStyle::Orb.next(), SpectrumStyle::Led);
         assert_eq!(SpectrumStyle::Led.next(), SpectrumStyle::Off);
         assert_eq!(SpectrumStyle::Off.next(), SpectrumStyle::Bars);
+
+        assert_eq!(super::EdgePosition::Top.next(), super::EdgePosition::Bottom);
+        assert_eq!(
+            super::EdgePosition::Bottom.next(),
+            super::EdgePosition::Left
+        );
+        assert_eq!(super::EdgePosition::Left.next(), super::EdgePosition::Right);
+        assert_eq!(super::EdgePosition::Right.next(), super::EdgePosition::Top);
     }
 
     #[test]

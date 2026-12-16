@@ -2,21 +2,28 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use windows::Win32::Foundation::BOOL;
+use windows::Win32::Foundation::{BOOL, CloseHandle};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eConsole, eRender,
+    AUDIO_VOLUME_NOTIFICATION_DATA, AudioSessionStateActive, DEVICE_STATE, EDataFlow, ERole,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator,
+    eCapture, eConsole, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
-use windows::core::{GUID, PCWSTR, Result, implement};
+use windows::core::{GUID, Interface, PCWSTR, PWSTR, Result, implement};
 
 const VOLUME_STEP: f32 = 0.05;
+const APP_VOLUME_STEP: f32 = 0.10;
+const MAX_APP_SESSIONS: usize = 4;
 const APP_VOLUME_CONTEXT: GUID = GUID::from_u128(0x7c8d_2e19_48a4_4a27_8b02_51f6_a0c1_9031);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,11 +32,23 @@ pub enum AudioAvailability {
     Unavailable,
 }
 
+/// Per-application active WASAPI audio playback session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppAudioSession {
+    pub pid: u32,
+    pub label: String,
+    pub volume_percent: u8,
+    pub muted: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioSnapshot {
     pub availability: AudioAvailability,
     pub volume_percent: Option<u8>,
     pub muted: Option<bool>,
+    pub mic_volume_percent: Option<u8>,
+    pub mic_muted: Option<bool>,
+    pub sessions: Vec<AppAudioSession>,
     pub event_label: Option<String>,
     pub event_seq: u64,
 }
@@ -40,6 +59,9 @@ impl AudioSnapshot {
             availability: AudioAvailability::Unavailable,
             volume_percent: None,
             muted: None,
+            mic_volume_percent: None,
+            mic_muted: None,
+            sessions: Vec::new(),
             event_label: None,
             event_seq: 0,
         }
@@ -55,6 +77,9 @@ impl AudioSnapshot {
             availability: AudioAvailability::Ready,
             volume_percent: volume_percent(volume),
             muted: Some(muted),
+            mic_volume_percent: None,
+            mic_muted: None,
+            sessions: Vec::new(),
             event_label,
             event_seq,
         }
@@ -66,6 +91,9 @@ pub enum AudioAction {
     Down,
     ToggleMute,
     Up,
+    ToggleMicMute,
+    AppDelta { pid: u32, increase: bool },
+    AppToggleMute { pid: u32 },
 }
 
 enum WorkerCommand {
@@ -213,7 +241,7 @@ impl AudioClient {
 
                 publish_and_notify(
                     &worker_snapshot,
-                    read_snapshot_from_endpoint(active_endpoint.as_ref(), None, 0),
+                    read_full_snapshot(&enumerator, active_endpoint.as_ref(), None, 0),
                     notify_hwnd,
                     notify_message,
                 );
@@ -228,7 +256,12 @@ impl AudioClient {
                             let seq = worker_seq.load(Ordering::SeqCst);
                             publish_and_notify(
                                 &worker_snapshot,
-                                read_snapshot_from_endpoint(active_endpoint.as_ref(), None, seq),
+                                read_full_snapshot(
+                                    &enumerator,
+                                    active_endpoint.as_ref(),
+                                    None,
+                                    seq,
+                                ),
                                 notify_hwnd,
                                 notify_message,
                             );
@@ -239,21 +272,32 @@ impl AudioClient {
                                 detach_endpoint_callback(&mut active_endpoint, &volume_cb);
                                 active_endpoint = attach_endpoint_callback(&enumerator, &volume_cb);
                             }
-                            let seq = worker_seq.load(Ordering::SeqCst);
-                            publish_and_notify(
-                                &worker_snapshot,
-                                read_snapshot_from_endpoint(active_endpoint.as_ref(), None, seq),
-                                notify_hwnd,
-                                notify_message,
+                            let mut next = read_full_snapshot(
+                                &enumerator,
+                                active_endpoint.as_ref(),
+                                None,
+                                worker_seq.load(Ordering::SeqCst),
                             );
+                            if matches!(action, AudioAction::ToggleMicMute) {
+                                let seq = worker_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                next.event_seq = seq;
+                                next.event_label = Some(if next.mic_muted == Some(true) {
+                                    "MIC MUTED".to_owned()
+                                } else {
+                                    "MIC LIVE".to_owned()
+                                });
+                            }
+                            publish_and_notify(&worker_snapshot, next, notify_hwnd, notify_message);
                         }
                         WorkerCommand::ExternalVolumeEvent => {
                             let seq = worker_seq.fetch_add(1, Ordering::SeqCst) + 1;
-                            let next =
-                                read_snapshot_from_endpoint(active_endpoint.as_ref(), None, seq);
-                            let label = format_volume_alert(&next);
-                            let mut labeled = next;
-                            labeled.event_label = Some(label);
+                            let mut labeled = read_full_snapshot(
+                                &enumerator,
+                                active_endpoint.as_ref(),
+                                None,
+                                seq,
+                            );
+                            labeled.event_label = Some(format_volume_alert(&labeled));
                             publish_and_notify(
                                 &worker_snapshot,
                                 labeled,
@@ -267,7 +311,8 @@ impl AudioClient {
                             let seq = worker_seq.fetch_add(1, Ordering::SeqCst) + 1;
                             publish_and_notify(
                                 &worker_snapshot,
-                                read_snapshot_from_endpoint(
+                                read_full_snapshot(
+                                    &enumerator,
                                     active_endpoint.as_ref(),
                                     Some(label),
                                     seq,
@@ -391,19 +436,42 @@ fn adjusted_volume(value: f32, increase: bool) -> Option<f32> {
     })
 }
 
+pub fn step_app_volume(value: f32, increase: bool) -> Option<f32> {
+    value.is_finite().then(|| {
+        if increase {
+            (value + APP_VOLUME_STEP).clamp(0.0, 1.0)
+        } else {
+            (value - APP_VOLUME_STEP).clamp(0.0, 1.0)
+        }
+    })
+}
+
+fn read_full_snapshot(
+    enumerator: &IMMDeviceEnumerator,
+    endpoint: Option<&IAudioEndpointVolume>,
+    event_label: Option<String>,
+    event_seq: u64,
+) -> AudioSnapshot {
+    let mut snapshot = read_snapshot_from_endpoint(endpoint, event_label, event_seq);
+    if let Ok(mic) = mic_endpoint_volume(enumerator) {
+        snapshot.mic_volume_percent =
+            unsafe { mic.GetMasterVolumeLevelScalar().ok() }.and_then(volume_percent);
+        snapshot.mic_muted = unsafe { mic.GetMute().ok() }.map(|b| b.as_bool());
+    }
+    snapshot.sessions = read_active_app_sessions(enumerator);
+    snapshot
+}
+
 fn read_snapshot_from_endpoint(
     endpoint: Option<&IAudioEndpointVolume>,
     event_label: Option<String>,
     event_seq: u64,
 ) -> AudioSnapshot {
     let Some(endpoint) = endpoint else {
-        return AudioSnapshot {
-            availability: AudioAvailability::Unavailable,
-            volume_percent: None,
-            muted: None,
-            event_label,
-            event_seq,
-        };
+        let mut s = AudioSnapshot::unavailable();
+        s.event_label = event_label;
+        s.event_seq = event_seq;
+        return s;
     };
     match (|| unsafe {
         let volume = endpoint.GetMasterVolumeLevelScalar()?;
@@ -416,36 +484,225 @@ fn read_snapshot_from_endpoint(
         ))
     })() {
         Ok(snapshot) => snapshot,
-        Err(_) => AudioSnapshot {
-            availability: AudioAvailability::Unavailable,
-            volume_percent: None,
-            muted: None,
-            event_label,
-            event_seq,
-        },
+        Err(_) => {
+            let mut s = AudioSnapshot::unavailable();
+            s.event_label = event_label;
+            s.event_seq = event_seq;
+            s
+        }
     }
+}
+
+fn default_render_device(enumerator: &IMMDeviceEnumerator) -> Result<IMMDevice> {
+    unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
 }
 
 fn endpoint_volume(enumerator: &IMMDeviceEnumerator) -> Result<IAudioEndpointVolume> {
     unsafe {
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let device = default_render_device(enumerator)?;
         device.Activate(CLSCTX_ALL, None)
     }
 }
 
+fn mic_endpoint_volume(enumerator: &IMMDeviceEnumerator) -> Result<IAudioEndpointVolume> {
+    unsafe {
+        let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?;
+        device.Activate(CLSCTX_ALL, None)
+    }
+}
+
+fn read_active_app_sessions(enumerator: &IMMDeviceEnumerator) -> Vec<AppAudioSession> {
+    let mut out: Vec<AppAudioSession> = Vec::new();
+    unsafe {
+        let Ok(device) = default_render_device(enumerator) else {
+            return out;
+        };
+        let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+            return out;
+        };
+        let Ok(session_enum) = manager.GetSessionEnumerator() else {
+            return out;
+        };
+        let Ok(count) = session_enum.GetCount() else {
+            return out;
+        };
+        for idx in 0..count {
+            let Ok(ctrl) = session_enum.GetSession(idx) else {
+                continue;
+            };
+            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let Ok(state) = ctrl2.GetState() else {
+                continue;
+            };
+            if state != AudioSessionStateActive {
+                continue;
+            }
+            let Ok(pid) = ctrl2.GetProcessId() else {
+                continue;
+            };
+            if pid == 0 || out.iter().any(|s| s.pid == pid) {
+                continue;
+            }
+            let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() else {
+                continue;
+            };
+            let Ok(scalar) = vol.GetMasterVolume() else {
+                continue;
+            };
+            let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            let display_name = ctrl2
+                .GetDisplayName()
+                .ok()
+                .and_then(|pwstr| {
+                    let s = pwstr.to_string().unwrap_or_default();
+                    if s.is_empty() || s.starts_with('@') {
+                        None
+                    } else {
+                        Some(s)
+                    }
+                })
+                .unwrap_or_default();
+            let label = process_display_name(pid).unwrap_or_else(|| {
+                if display_name.is_empty() {
+                    format!("App {pid}")
+                } else {
+                    format_process_label(&display_name)
+                }
+            });
+            out.push(AppAudioSession {
+                pid,
+                label,
+                volume_percent: volume_percent(scalar).unwrap_or(100),
+                muted,
+            });
+            if out.len() >= MAX_APP_SESSIONS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn process_display_name(pid: u32) -> Option<String> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        Some(format_process_label(&path))
+    }
+}
+
+pub fn format_process_label(path_or_name: &str) -> String {
+    let file = path_or_name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path_or_name)
+        .trim();
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file);
+    let lower = stem.to_ascii_lowercase();
+    match lower.as_str() {
+        "chrome" => return "Chrome".to_owned(),
+        "msedge" => return "Edge".to_owned(),
+        "firefox" => return "Firefox".to_owned(),
+        "brave" => return "Brave".to_owned(),
+        "spotify" => return "Spotify".to_owned(),
+        "discord" => return "Discord".to_owned(),
+        "vlc" => return "VLC".to_owned(),
+        "code" => return "VS Code".to_owned(),
+        _ => {}
+    }
+    let mut chars = stem.chars();
+    let Some(first) = chars.next() else {
+        return "App".to_owned();
+    };
+    let mut out: String = first.to_uppercase().collect();
+    out.push_str(chars.as_str());
+    out.chars().take(12).collect()
+}
+
 fn apply_action(enumerator: &IMMDeviceEnumerator, action: AudioAction) -> Result<()> {
     unsafe {
-        let endpoint = endpoint_volume(enumerator)?;
         match action {
             AudioAction::Down | AudioAction::Up => {
+                let endpoint = endpoint_volume(enumerator)?;
                 let current = endpoint.GetMasterVolumeLevelScalar()?;
                 if let Some(next) = adjusted_volume(current, matches!(action, AudioAction::Up)) {
                     endpoint.SetMasterVolumeLevelScalar(next, &APP_VOLUME_CONTEXT)?;
                 }
             }
             AudioAction::ToggleMute => {
+                let endpoint = endpoint_volume(enumerator)?;
                 let muted = endpoint.GetMute()?.as_bool();
                 endpoint.SetMute(BOOL((!muted) as i32), &APP_VOLUME_CONTEXT)?;
+            }
+            AudioAction::ToggleMicMute => {
+                let endpoint = mic_endpoint_volume(enumerator)?;
+                let muted = endpoint.GetMute()?.as_bool();
+                endpoint.SetMute(BOOL((!muted) as i32), &APP_VOLUME_CONTEXT)?;
+            }
+            AudioAction::AppDelta { pid, increase } => {
+                apply_app_session_action(enumerator, pid, |vol| {
+                    let cur = vol.GetMasterVolume()?;
+                    if let Some(next) = step_app_volume(cur, increase) {
+                        vol.SetMasterVolume(next, &APP_VOLUME_CONTEXT)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            AudioAction::AppToggleMute { pid } => {
+                apply_app_session_action(enumerator, pid, |vol| {
+                    let muted = vol.GetMute()?.as_bool();
+                    vol.SetMute(BOOL((!muted) as i32), &APP_VOLUME_CONTEXT)?;
+                    Ok(())
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_app_session_action<F>(
+    enumerator: &IMMDeviceEnumerator,
+    target_pid: u32,
+    mut op: F,
+) -> Result<()>
+where
+    F: FnMut(&ISimpleAudioVolume) -> Result<()>,
+{
+    unsafe {
+        let device = default_render_device(enumerator)?;
+        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+        let session_enum = manager.GetSessionEnumerator()?;
+        let count = session_enum.GetCount()?;
+        for idx in 0..count {
+            let Ok(ctrl) = session_enum.GetSession(idx) else {
+                continue;
+            };
+            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            if ctrl2.GetProcessId().ok() != Some(target_pid) {
+                continue;
+            }
+            if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                op(&vol)?;
             }
         }
     }
@@ -455,7 +712,8 @@ fn apply_action(enumerator: &IMMDeviceEnumerator, action: AudioAction) -> Result
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioAvailability, AudioSnapshot, adjusted_volume, format_volume_alert, volume_percent,
+        AudioAvailability, AudioSnapshot, adjusted_volume, format_process_label,
+        format_volume_alert, step_app_volume, volume_percent,
     };
 
     #[test]
@@ -472,6 +730,9 @@ mod tests {
         assert_eq!(adjusted_volume(0.02, false), Some(0.0));
         assert_eq!(adjusted_volume(0.98, true), Some(1.0));
         assert_eq!(adjusted_volume(f32::INFINITY, true), None);
+        assert_eq!(step_app_volume(0.5, true), Some(0.6));
+        assert_eq!(step_app_volume(0.04, false), Some(0.0));
+        assert_eq!(step_app_volume(0.95, true), Some(1.0));
     }
 
     #[test]
@@ -480,6 +741,8 @@ mod tests {
         assert_eq!(snapshot.availability, AudioAvailability::Unavailable);
         assert_eq!(snapshot.volume_percent, None);
         assert_eq!(snapshot.muted, None);
+        assert_eq!(snapshot.mic_muted, None);
+        assert!(snapshot.sessions.is_empty());
     }
 
     #[test]
@@ -489,5 +752,10 @@ mod tests {
         assert_eq!(snapshot.volume_percent, Some(50));
         assert_eq!(snapshot.muted, Some(true));
         assert_eq!(format_volume_alert(&snapshot), "AUDIO MUTED");
+        assert_eq!(
+            format_process_label(r"C:\Program Files\Spotify\spotify.exe"),
+            "Spotify"
+        );
+        assert_eq!(format_process_label("customapp.exe"), "Customapp");
     }
 }

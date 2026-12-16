@@ -239,30 +239,6 @@ pub fn open_and_done_task_counts(tasks_text: &str) -> (usize, usize) {
     (open, done)
 }
 
-pub fn upcoming_task_summaries(tasks_text: &str, limit: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in tasks_text.lines() {
-        if out.len() >= limit {
-            break;
-        }
-        let Some(rest) = line.trim_start().strip_prefix("- [ ] ") else {
-            continue;
-        };
-        let summary = if let Some(after_at) = rest.strip_prefix('@')
-            && let Some((ts, title)) = after_at.split_once(" | ")
-        {
-            let short_ts = ts.get(5..16).unwrap_or(ts).replace('T', " ");
-            format!("{short_ts} {}", title.trim())
-        } else {
-            rest.trim().to_string()
-        };
-        if !summary.is_empty() {
-            out.push(summary);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::{

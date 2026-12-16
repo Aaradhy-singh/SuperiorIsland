@@ -36,10 +36,7 @@ pub struct Strings {
     pub now_playing: &'static str,
     pub no_media: &'static str,
     pub media_unavailable: &'static str,
-    pub master_output: &'static str,
     pub output_unavailable: &'static str,
-    pub system_status: &'static str,
-    pub file_shelf: &'static str,
     pub notes: &'static str,
     pub clear: &'static str,
     pub colors: &'static str,
@@ -50,14 +47,17 @@ pub struct Strings {
     pub clipboard_off_msg: &'static str,
     pub clipboard_empty: &'static str,
     pub shelf_drop_hint: &'static str,
-    pub shelf_click_hint: &'static str,
     pub onboarding_msg: &'static str,
     pub got_it: &'static str,
     pub lyrics_btn: &'static str,
     pub paste: &'static str,
     pub weather_label: &'static str,
-    pub lookup_hint: &'static str,
-    pub dnd_active: &'static str,
+    pub calc_label: &'static str,
+    pub convert_label: &'static str,
+    pub color_label: &'static str,
+    pub qr_label: &'static str,
+    pub lan_drop_label: &'static str,
+    pub focus_mode_label: &'static str,
 }
 
 const EN: Strings = Strings {
@@ -66,10 +66,7 @@ const EN: Strings = Strings {
     now_playing: "NOW PLAYING",
     no_media: "No active media session",
     media_unavailable: "Media controls unavailable",
-    master_output: "MASTER OUTPUT",
     output_unavailable: "Output unavailable",
-    system_status: "SYSTEM STATUS",
-    file_shelf: "FILE SHELF",
     notes: "NOTES",
     clear: "CLEAR",
     colors: "COLORS",
@@ -80,14 +77,17 @@ const EN: Strings = Strings {
     clipboard_off_msg: "Capture is off; clipboard is not read.",
     clipboard_empty: "No copied items yet.",
     shelf_drop_hint: "Drop files or paste snippets here.",
-    shelf_click_hint: "Click an item to open or copy it.",
     onboarding_msg: "Ctrl+Alt+D toggle · Space lookup · G HUD",
     got_it: "GOT IT",
     lyrics_btn: "LYR",
     paste: "PASTE",
     weather_label: "WEATHER",
-    lookup_hint: "Type query & press Enter (Esc closes)",
-    dnd_active: "DND ACTIVE",
+    calc_label: "CALC",
+    convert_label: "CONV",
+    color_label: "COLOR",
+    qr_label: "QR",
+    lan_drop_label: "LAN DROP",
+    focus_mode_label: "FOCUS",
 };
 
 const ES: Strings = Strings {
@@ -96,10 +96,7 @@ const ES: Strings = Strings {
     now_playing: "REPRODUCIENDO",
     no_media: "Sin sesion multimedia",
     media_unavailable: "Controles no disponibles",
-    master_output: "SALIDA PRINCIPAL",
     output_unavailable: "Salida no disponible",
-    system_status: "ESTADO DEL SISTEMA",
-    file_shelf: "ARCHIVOS",
     notes: "NOTAS",
     clear: "LIMPIAR",
     colors: "COLORES",
@@ -110,14 +107,17 @@ const ES: Strings = Strings {
     clipboard_off_msg: "Captura desactivada; sin lectura.",
     clipboard_empty: "Sin elementos copiados.",
     shelf_drop_hint: "Suelta archivos o pega texto aqui.",
-    shelf_click_hint: "Haz clic abajo para abrir o copiar.",
     onboarding_msg: "Ctrl+Alt+D oculta · Espacio busca · G HUD",
     got_it: "LISTO",
     lyrics_btn: "LET",
     paste: "PEGAR",
     weather_label: "CLIMA",
-    lookup_hint: "Escribe y pulsa Enter (Esc cierra)",
-    dnd_active: "NO MOLESTAR",
+    calc_label: "CALC",
+    convert_label: "CONV",
+    color_label: "COLOR",
+    qr_label: "QR",
+    lan_drop_label: "RED LAN",
+    focus_mode_label: "ENFOQUE",
 };
 
 const FR: Strings = Strings {
@@ -126,10 +126,7 @@ const FR: Strings = Strings {
     now_playing: "LECTURE EN COURS",
     no_media: "Aucune session media",
     media_unavailable: "Controles indisponibles",
-    master_output: "SORTIE PRINCIPALE",
     output_unavailable: "Sortie indisponible",
-    system_status: "ETAT DU SYSTEME",
-    file_shelf: "FICHIERS",
     notes: "NOTES",
     clear: "VIDER",
     colors: "COULEURS",
@@ -140,14 +137,17 @@ const FR: Strings = Strings {
     clipboard_off_msg: "Capture inactive; presse-papiers ignore.",
     clipboard_empty: "Aucun element copie.",
     shelf_drop_hint: "Deposez des fichiers ou collez du texte.",
-    shelf_click_hint: "Cliquez pour ouvrir ou copier.",
     onboarding_msg: "Ctrl+Alt+D bascule · Espace cherche · G HUD",
     got_it: "COMPRIS",
     lyrics_btn: "PAR",
     paste: "COLLER",
     weather_label: "METEO",
-    lookup_hint: "Tapez et Entree (Echap ferme)",
-    dnd_active: "NE PAS DERANGER",
+    calc_label: "CALC",
+    convert_label: "CONV",
+    color_label: "COUL",
+    qr_label: "QR",
+    lan_drop_label: "PARTAGE",
+    focus_mode_label: "FOCUS",
 };
 
 const DE: Strings = Strings {
@@ -156,10 +156,7 @@ const DE: Strings = Strings {
     now_playing: "AKTUELLE WIEDERGABE",
     no_media: "Keine Mediensitzung",
     media_unavailable: "Steuerung nicht verfuegbar",
-    master_output: "HAUPTAUSGANG",
     output_unavailable: "Ausgang nicht verfuegbar",
-    system_status: "SYSTEMSTATUS",
-    file_shelf: "DATEIABLAGE",
     notes: "NOTIZEN",
     clear: "LEEREN",
     colors: "FARBEN",
@@ -170,14 +167,17 @@ const DE: Strings = Strings {
     clipboard_off_msg: "Erfassung aus; Zwischenablage geschuetzt.",
     clipboard_empty: "Noch keine Eintraege.",
     shelf_drop_hint: "Dateien ablegen oder Text einfuegen.",
-    shelf_click_hint: "Zum Oeffnen oder Kopieren klicken.",
     onboarding_msg: "Ctrl+Alt+D umschalten · Space Suche · G HUD",
     got_it: "OK",
     lyrics_btn: "TXT",
     paste: "EINF.",
     weather_label: "WETTER",
-    lookup_hint: "Eingabe + Enter (Esc schliesst)",
-    dnd_active: "BITTE NICHT STOEREN",
+    calc_label: "RECHN",
+    convert_label: "UMR",
+    color_label: "FARBE",
+    qr_label: "QR",
+    lan_drop_label: "LAN-BOX",
+    focus_mode_label: "FOKUS",
 };
 
 pub fn strings(language: Language) -> &'static Strings {
@@ -199,7 +199,7 @@ mod tests {
         for _ in 0..4 {
             let s = strings(lang);
             assert!(!s.hide.is_empty());
-            assert!(!s.system_status.is_empty());
+            assert!(!s.calc_label.is_empty());
             assert!(!s.weather_label.is_empty());
             assert!(!lang.label().is_empty());
             lang = lang.next();

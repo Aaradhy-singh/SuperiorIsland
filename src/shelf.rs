@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::{BOOL, POINTL};
+use windows::Win32::System::Com::IDataObject;
+use windows::Win32::System::Ole::{
+    DROPEFFECT, DROPEFFECT_COPY, DoDragDrop, IDropSource, IDropSource_Impl,
+};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::UI::Shell::{
+    Common::ITEMIDLIST, ILCreateFromPathW, ILFree, SHCreateDataObject,
+};
+use windows::core::{HRESULT, PCWSTR, implement};
 
 pub const MAX_SHELF_ITEMS: usize = 4;
 const MAX_SNIPPET_BYTES: usize = 2_048;
@@ -8,6 +20,7 @@ const MAX_SNIPPET_BYTES: usize = 2_048;
 pub enum ShelfItem {
     File(PathBuf),
     Snippet(String),
+    Shortcut { label: String, target: String },
 }
 
 impl ShelfItem {
@@ -26,6 +39,7 @@ impl ShelfItem {
                 }
                 format!("\"{preview}\"")
             }
+            Self::Shortcut { label, .. } => format!(">{label}"),
         }
     }
 }
@@ -75,6 +89,27 @@ impl FileShelf {
             bounded.push(ch);
         }
         let entry = ShelfItem::Snippet(bounded);
+        if self.items.contains(&entry) {
+            return false;
+        }
+        self.items.push(entry);
+        true
+    }
+
+    /// Pins a local app or `ms-settings:` URL shortcut onto the shelf.
+    pub fn add_shortcut(&mut self, label: &str, target: &str) -> bool {
+        if self.items.len() >= MAX_SHELF_ITEMS {
+            return false;
+        }
+        let clean_label: String = label.trim().chars().take(24).collect();
+        let clean_target = target.trim().to_owned();
+        if clean_label.is_empty() || clean_target.is_empty() {
+            return false;
+        }
+        let entry = ShelfItem::Shortcut {
+            label: clean_label,
+            target: clean_target,
+        };
         if self.items.contains(&entry) {
             return false;
         }
@@ -133,6 +168,58 @@ impl FileShelf {
     }
 }
 
+#[implement(IDropSource)]
+struct ShelfDropSource;
+
+impl IDropSource_Impl for ShelfDropSource_Impl {
+    fn QueryContinueDrag(&self, escape_pressed: BOOL, key_state: MODIFIERKEYS_FLAGS) -> HRESULT {
+        const MK_LBUTTON_FLAG: u32 = 0x0001;
+        const S_OK_RAW: HRESULT = HRESULT(0);
+        const DRAGDROP_S_DROP_RAW: HRESULT = HRESULT(0x0004_0100u32 as i32);
+        const DRAGDROP_S_CANCEL_RAW: HRESULT = HRESULT(0x0004_0101u32 as i32);
+        if escape_pressed.as_bool() {
+            return DRAGDROP_S_CANCEL_RAW;
+        }
+        if (key_state.0 & MK_LBUTTON_FLAG) == 0 {
+            return DRAGDROP_S_DROP_RAW;
+        }
+        S_OK_RAW
+    }
+
+    fn GiveFeedback(&self, _dw_effect: DROPEFFECT) -> HRESULT {
+        const DRAGDROP_S_USEDEFAULTCURSORS_RAW: HRESULT = HRESULT(0x0004_0102u32 as i32);
+        DRAGDROP_S_USEDEFAULTCURSORS_RAW
+    }
+}
+
+/// Starts a native Windows OLE file drag-out operation (caller thread must hold `OleInitialize`).
+pub fn start_file_drag(path: &Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let wide: Vec<u16> = OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let pidl: *mut ITEMIDLIST = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+        if pidl.is_null() {
+            return false;
+        }
+        let pidl_ref = [pidl as *const ITEMIDLIST];
+        let data_res: windows::core::Result<IDataObject> =
+            SHCreateDataObject(None, Some(&pidl_ref), None);
+        ILFree(Some(pidl));
+        let Ok(data_obj) = data_res else {
+            return false;
+        };
+        let drop_src: IDropSource = ShelfDropSource.into();
+        let mut effect = DROPEFFECT::default();
+        let _ = POINTL::default();
+        DoDragDrop(&data_obj, &drop_src, DROPEFFECT_COPY, &mut effect).is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FileShelf, MAX_SHELF_ITEMS, ShelfItem};
@@ -165,6 +252,9 @@ mod tests {
 
         shelf.clear();
         assert!(shelf.items().is_empty());
+
+        assert!(shelf.add_shortcut("Settings", "ms-settings:display"));
+        assert_eq!(shelf.items()[0].label(), ">Settings");
     }
 
     #[test]

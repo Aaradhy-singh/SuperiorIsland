@@ -92,10 +92,13 @@ impl CountdownTimer {
     }
 }
 
+const MAX_STOPWATCH_LAPS: usize = 4;
+
 #[derive(Clone, Debug, Default)]
 pub struct Stopwatch {
     elapsed: Duration,
     started_at: Option<Instant>,
+    laps: Vec<u64>,
 }
 
 impl Stopwatch {
@@ -112,6 +115,19 @@ impl Stopwatch {
         elapsed.as_secs()
     }
 
+    pub fn laps(&self) -> &[u64] {
+        &self.laps
+    }
+
+    pub fn record_lap(&mut self, now: Instant) -> u64 {
+        let secs = self.elapsed_seconds(now);
+        if self.laps.len() >= MAX_STOPWATCH_LAPS {
+            self.laps.remove(0);
+        }
+        self.laps.push(secs);
+        secs
+    }
+
     pub fn toggle(&mut self, now: Instant) {
         if let Some(started_at) = self.started_at.take() {
             self.elapsed += now.saturating_duration_since(started_at);
@@ -123,6 +139,7 @@ impl Stopwatch {
     pub fn reset(&mut self) {
         self.elapsed = Duration::ZERO;
         self.started_at = None;
+        self.laps.clear();
     }
 }
 
@@ -344,8 +361,11 @@ mod tests {
 
         stopwatch.toggle(now + Duration::from_secs(30));
         assert_eq!(stopwatch.elapsed_seconds(now + Duration::from_secs(35)), 17);
+        assert_eq!(stopwatch.record_lap(now + Duration::from_secs(35)), 17);
+        assert_eq!(stopwatch.laps(), &[17]);
         stopwatch.reset();
         assert!(!stopwatch.is_running());
+        assert!(stopwatch.laps().is_empty());
         assert_eq!(stopwatch.elapsed_seconds(now + Duration::from_secs(40)), 0);
     }
 

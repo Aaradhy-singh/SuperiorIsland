@@ -33,8 +33,11 @@ but source code and assets must not be copied.
 ## Current status
 
 All Rust source files are original implementations written for SuperiorIsland using
-Windows Win32, COM, WinRT, PDH, WIC, WASAPI, WinHTTP, and Direct2D/DirectWrite APIs.
+Windows Win32, COM, WinRT, PDH, WIC, WASAPI, OLE Drag-and-Drop, Windows.Media.Ocr,
+Windows.Devices.Radios, SetDeviceGammaRamp, WinHTTP, and Direct2D/DirectWrite APIs.
 Architecture and UX concepts (such as dynamic idle sizing, DWM companion backdrop,
 contrast-safe media accent extraction, gated WASAPI spectrum analysis, synced LRC
-lyrics, calendar task highlighting, Game HUD, and on-demand Quick Lookup) draw
+lyrics, calendar task highlighting, Game HUD, per-app mixer, microphone mute toggle,
+radio/night-tint/focus controls, offline calculator/converter/color-picker/OCR/QR tools,
+session LAN Drop, OLE drag-out, and on-demand Command & Lookup palette) draw
 inspiration from the MIT-licensed projects above without copying GPL sources or assets.

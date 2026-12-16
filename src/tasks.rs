@@ -183,6 +183,73 @@ pub fn format_checklist_entry(title: &str, due_epoch_seconds: Option<u64>) -> Op
     })
 }
 
+pub struct TaskRow {
+    pub line_index: usize,
+    pub done: bool,
+    pub label: String,
+}
+
+pub fn parse_checklist_rows(text: &str, max_rows: usize) -> Vec<TaskRow> {
+    let mut rows = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim_end();
+        if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+            let label = rest
+                .split_once(" | ")
+                .map(|(_, t)| t)
+                .unwrap_or(rest)
+                .trim()
+                .to_owned();
+            if !label.is_empty() {
+                rows.push(TaskRow {
+                    line_index: idx,
+                    done: false,
+                    label,
+                });
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- [x] ")
+            .or_else(|| trimmed.strip_prefix("- [X] "))
+        {
+            let label = rest
+                .split_once(" | ")
+                .map(|(_, t)| t)
+                .unwrap_or(rest)
+                .trim()
+                .to_owned();
+            if !label.is_empty() {
+                rows.push(TaskRow {
+                    line_index: idx,
+                    done: true,
+                    label,
+                });
+            }
+        }
+        if rows.len() >= max_rows {
+            break;
+        }
+    }
+    rows
+}
+
+pub fn toggle_checklist_line(text: &str, line_index: usize) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let target = lines.get_mut(line_index)?;
+    if let Some(rest) = target.strip_prefix("- [ ] ") {
+        *target = format!("- [x] {rest}");
+    } else {
+        let rest = target
+            .strip_prefix("- [x] ")
+            .or_else(|| target.strip_prefix("- [X] "))?;
+        *target = format!("- [ ] {rest}");
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
+}
+
 fn is_leap_year(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
@@ -258,5 +325,13 @@ mod tests {
             format_checklist_entry("Plain task", None).as_deref(),
             Some("- [ ] Plain task")
         );
+
+        let initial = "- [ ] First\n- [x] Second\n";
+        let rows = super::parse_checklist_rows(initial, 4);
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].done);
+        assert!(rows[1].done);
+        let toggled = super::toggle_checklist_line(initial, 0).unwrap();
+        assert!(toggled.starts_with("- [x] First\n"));
     }
 }

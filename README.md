@@ -18,28 +18,27 @@ The repository currently contains a native Rust/Win32 release preview:
 
 - one-instance mutex
 - per-monitor DPI awareness
-- compact, topmost overlay (`180x48` collapsed up to `280x48` with weather/DND, `340x54` Game HUD strip, `420x256` expanded panel) with spring/settle transitions, reduced-motion option, and adaptive refresh pacing
-- layered window (`WS_EX_LAYERED`) with optional collapsed/Game-HUD click-through mode (`WS_EX_TRANSPARENT`) plus optional GPU DWM Blur / Acrylic companion backdrop window
-- eight compact tabs: `MED`, `VOL`, `CLIP`, `TMR`, `SYS`, `PLAN`, `FILE`, and `STYLE` (with Colors, Options, and Prefs subpages)
-- hotkeys & navigation: `Ctrl+Alt+D` show/hide, `Ctrl+Alt+Space` Quick Lookup card, `Ctrl+Alt+G` compact Game HUD strip toggle, mouse-wheel tab cycling, keyboard navigation (`Focus Overlay`), and first-run onboarding tip
+- compact, topmost overlay (`180x48` collapsed up to `280x48` with weather/DND, `140x32` optional Slim Maximized mode, `340x54` Game HUD strip, `452x272` expanded panel) with spring/settle transitions, reduced-motion option, `hover_open` dwell/leave toggle, multi-edge docking (`Top`/`Bottom`/`Left`/`Right`), post-collapse RAM trim (`EmptyWorkingSet`), and adaptive refresh pacing
+- layered window (`WS_EX_LAYERED`) with optional collapsed/Game-HUD/Slim-Maximized click-through mode (`WS_EX_TRANSPARENT`) plus optional GPU DWM Blur / Acrylic companion backdrop window
+- nine compact tabs: `MED`, `VOL`, `CLIP`, `TMR`, `SYS`, `PLAN`, `TLS`, `FILE`, and `STYLE` (with Colors, Options, Prefs, and Shell subpages)
+- hotkeys & navigation: `Ctrl+Alt+D` show/hide, `Ctrl+Alt+Space` unified Command/Lookup/Calc/Launcher palette, `Ctrl+Alt+G` compact Game HUD strip toggle, `Ctrl+Alt+M` microphone mute toggle, mouse-wheel tab cycling, keyboard navigation (`1..9`, arrows, `Space`, `Esc`), and first-run onboarding tip
 - notification-area icon with double-click show/hide, context menu, and Explorer restart recovery
 - foreground-app or follow-cursor monitor placement, per-monitor horizontal offset memory, and per-monitor DPI scaling
 - fullscreen suppression driven by foreground/window-size events, excluding Explorer desktop and shell windows
 - lock/unlock, sleep/resume, and Focus Assist / Do Not Disturb (`SHQueryUserNotificationState`) integration
 - JSON settings in `%LOCALAPPDATA%\SuperiorIsland` with 4-language UI strings (`en`, `es`, `fr`, `de`)
 - eight selectable color palettes (including a light theme), dynamic WCAG-contrast media album-art / Windows accent tinting, and native custom accent picker
-- Style subpages for colors, options, and prefs, including fullscreen suppression, per-user startup, timer sound, pill/rounded/square/notch/floating shapes, DWM backdrop mode, audio spectrum style, lyrics/weather opt-ins, Game HUD toggle, calendar/clock preferences, reduced motion, click-through, follow-cursor, language, and notification listener opt-in
+- Style subpages for Colors, Options, Prefs, and Shell: fullscreen suppression, per-user startup, timer sound, pill/rounded/square/notch/floating shapes, DWM backdrop mode, audio spectrum style, lyrics/weather opt-ins, Game HUD toggle, calendar/clock preferences, reduced motion, click-through, follow-cursor, language, notification listener opt-in, docking edge, hover-open, slim-on-maximized, AI Agent watcher opt-in, and Focus Mode
 - Direct2D + DirectWrite renderer with automatic GDI fallback on device loss and offscreen double-buffering
-- upgraded Media tab: WIC-decoded album artwork (`64x64`), vibrant accent color sampling, interactive click/drag timeline scrubber (`TryChangePlaybackPositionAsync`), multi-source session switcher dock, play/visibility-gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, zero idle CPU), and opt-in synced LRC / plain lyrics via `lrclib.net` with bounded local disk cache
-- Planner tab (`PLAN`): interactive monthly calendar (Sunday or Monday start) highlighting dates with scheduled UTC tasks from `tasks.txt`, upcoming task list + quick editor button, and opt-in live weather via Open-Meteo (`°C`/`°F`)
-- on-demand Quick Lookup (`Ctrl+Alt+Space`): queries `api.dictionaryapi.dev` and Wikipedia REST summary only when submitted, plus bounded 4-item in-memory history and `@city <name>` shortcut
-- Bluetooth connected device & PnP battery monitor (`bluetooth.rs`) with live connect/disconnect alerts
-- expanded System metrics: CPU, memory, PDH GPU 3D engine %, system drive Disk %, battery, network throughput, camera/microphone privacy indicators (`CapabilityAccessManager`), Caps/Num Lock state, DND badge, Bluetooth status, and bounded worker watchdogs
-- event-driven Core Audio callbacks (`IAudioEndpointVolumeCallback` & `IMMNotificationClient`) for volume/mute/device alerts plus monitor brightness controls where supported
-- timer tab with countdown presets, stopwatch, automatic Pomodoro focus/break cycles, and opt-in hourly water reminder
-- opt-in `UserNotificationListener` runtime gated by package identity (`GetCurrentPackageFullName`) plus sparse MSIX scaffolding under `packaging/`
-- explicit opt-in, memory-only clipboard history (text up to 4 items / 2 KiB + optional DIB image thumbnails up to 2 items), click-to-re-copy, per-item `[X]` delete, and clear
-- enhanced File Shelf (`FILE`): drag-and-drop files or paste file paths / text snippets from clipboard, per-item `[X]` remove, click-to-open/copy, and optional `shelf.json` persistence (off by default)
+- upgraded Media tab (`MED`): WIC-decoded album artwork (`64x64`), vibrant accent color sampling, interactive click/drag timeline scrubber (`TryChangePlaybackPositionAsync`), multi-source session switcher dock, shuffle and repeat mode toggles with `SendInput` (`VK_MEDIA_*`) fallback, play/visibility-gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, zero idle CPU), and opt-in synced LRC / plain lyrics via `lrclib.net` with bounded local disk cache
+- Volume & Quick Controls tab (`VOL`): Core Audio master volume/mute (`IAudioEndpointVolumeCallback` & `IMMNotificationClient`), per-monitor brightness, Per-App WASAPI Session Volume Mixer (up to 4 active playback streams), Wi-Fi & Bluetooth WinRT Radio toggles (`Windows.Devices.Radios`), Microphone master mute (`Ctrl+Alt+M`), reversible display Night Tint via `SetDeviceGammaRamp`, and in-app Focus Mode alert queue
+- System tab (`SYS`): live 24-sample CPU, GPU, and Network sparkline charts, RAM/Disk/Battery/Caps+Num Lock/Camera+Mic privacy/DND/Bluetooth status, opt-in metadata-only AI Coding Agents Watcher (`~/.claude`, `~/.codex` timestamps only, `agents_enabled: false`), bounded worker watchdogs, and hourly Water reminder
+- Planner tab (`PLAN`): interactive monthly calendar highlighting dates with scheduled UTC tasks from `tasks.txt`, interactive clickable task checkboxes (`- [ ]` / `- [x]`), inline `+ QUICK TASK` entry, Notes/Tasks editor, and opt-in Open-Meteo weather (`°C`/`°F`)
+- Offline Power Tools tab (`TLS`): scientific & financial calculator (`200+10%`, `1250*15%`, `2^10`, `5!`, `0xFF`), unit & world timezone converter, virtual-screen `11x11` magnifier-loupe Color Picker (`#RRGGBB`/`rgb()`/`hsl()` & WCAG contrast), pure-Rust lossless PNG region screenshot + `CF_DIB` clipboard copy, offline Windows OCR (`Windows.Media.Ocr`), and pure-Rust ISO 18004 QR code generator
+- unified `Ctrl+Alt+Space` Command & Lookup Palette: supports `=<expr>` live calculation/conversion, `><query>` offline Start Menu & `ms-settings:` app launcher (open or pin to Shelf), `@city <name>` weather switch, or on-demand `api.dictionaryapi.dev` + Wikipedia REST lookup
+- timer tab (`TMR`) with countdown presets, stopwatch with split laps, and automatic Pomodoro focus/break cycles
+- privacy-first clipboard history (`CLIP`, opt-in, off by default): skips password managers & Windows Cloud Clipboard excluded items (`ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInHistory == 0`), inline search filter, up to 2 pinned clips (preserved across Clear while capture stays on), and optional DIB image thumbnails (all memory-only, wiped when disabled)
+- enhanced File Shelf (`FILE`): drag-and-drop files, paste snippets/paths, pin Start Menu apps/`ms-settings:` shortcuts, native Windows OLE file drag-out (`DoDragDrop`) onto Explorer/Chrome/Discord, opt-in `shelf.json` persistence, and opt-in session-scoped local Wi-Fi **LAN Drop** server (`TcpListener` + 16-hex token + QR sharing/upload into `Downloads\SuperiorIsland Drop`)
 - local Notes and Tasks editor with a guided quick-task/due-time toolbar and UTC tray reminders (`notes.txt` & `tasks.txt`, capped at 4096 UTF-16 units / 8 KiB each)
 - headless `--selftest`, live Windows `--probe`, and `--screenshot <dir>` BMP render modes
 
@@ -120,7 +119,7 @@ no package identity, while `packaging/` provides sparse MSIX scaffolding. See th
 [Windows notification listener requirements](https://learn.microsoft.com/windows/apps/develop/notifications/app-notifications/notification-listener).
 Pomodoro mode runs
 25-minute focus sessions, 5-minute short breaks, and a 15-minute break after
-every four completed focus sessions. The file shelf stores up to four file paths or pasted text snippets in memory by default (with optional local `shelf.json` persistence when enabled); it does not copy or
+every four completed focus sessions. The file shelf stores up to four file paths, pasted text snippets, or pinned app shortcuts in memory by default (with optional local `shelf.json` persistence when enabled); it does not copy or
 inspect dropped file contents. Notes and tasks are stored locally in
 `%LOCALAPPDATA%\SuperiorIsland\notes.txt` and `tasks.txt`; both are capped at
 4096 UTF-16 units and 8 KiB, and are never synced or logged by the app. Tasks

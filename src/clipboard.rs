@@ -2,21 +2,23 @@ use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    SetClipboardData,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
+use windows::core::w;
 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const MAX_HISTORY_ITEMS: usize = 4;
+const MAX_PINNED_ITEMS: usize = 2;
 const MAX_IMAGE_ITEMS: usize = 2;
 const MAX_ITEM_BYTES: usize = 2_048;
 const MAX_CLIPBOARD_UNITS: usize = MAX_ITEM_BYTES / 2;
@@ -38,6 +40,7 @@ pub struct ClipboardSnapshot {
     pub enabled: bool,
     pub images_enabled: bool,
     pub items: Vec<String>,
+    pub pinned: Vec<String>,
     pub images: Vec<ClipboardImage>,
 }
 
@@ -54,6 +57,7 @@ pub struct ClipboardClient {
     capture_queued: Arc<AtomicBool>,
     capture_gate: Arc<Mutex<()>>,
     history: Arc<Mutex<VecDeque<String>>>,
+    pinned: Arc<Mutex<Vec<String>>>,
     images: Arc<Mutex<VecDeque<ClipboardImage>>>,
 }
 
@@ -75,6 +79,7 @@ impl ClipboardClient {
         let capture_queued = Arc::new(AtomicBool::new(false));
         let capture_gate = Arc::new(Mutex::new(()));
         let history = Arc::new(Mutex::new(VecDeque::new()));
+        let pinned = Arc::new(Mutex::new(Vec::new()));
         let images = Arc::new(Mutex::new(VecDeque::new()));
 
         let worker_enabled = Arc::clone(&enabled);
@@ -128,6 +133,7 @@ impl ClipboardClient {
                 capture_queued,
                 capture_gate,
                 history,
+                pinned,
                 images,
             },
             worker,
@@ -145,6 +151,11 @@ impl ClipboardClient {
                 .iter()
                 .cloned()
                 .collect(),
+            pinned: self
+                .pinned
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone(),
             images: self
                 .images
                 .lock()
@@ -163,6 +174,7 @@ impl ClipboardClient {
         self.enabled.store(enabled, Ordering::SeqCst);
         if !enabled {
             self.clear_history();
+            self.clear_pinned();
             self.clear_images();
         }
     }
@@ -198,6 +210,58 @@ impl ClipboardClient {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(index)
+            .cloned();
+        if let Some(text) = item {
+            let _ = self.sender.send(WorkerCommand::CopyText(text));
+        }
+    }
+
+    /// Pins a clipboard history item so it survives Clear while capture remains enabled.
+    pub fn pin_item(&self, index: usize) {
+        let _capture_guard = self
+            .capture_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let item = self
+            .history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(index)
+            .cloned();
+        if let Some(text) = item {
+            let mut pinned = self
+                .pinned
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !pinned.contains(&text) {
+                if pinned.len() >= MAX_PINNED_ITEMS {
+                    pinned.pop();
+                }
+                pinned.insert(0, text);
+            }
+        }
+    }
+
+    pub fn unpin_item(&self, pinned_index: usize) {
+        let _capture_guard = self
+            .capture_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pinned = self
+            .pinned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if pinned_index < pinned.len() {
+            pinned.remove(pinned_index);
+        }
+    }
+
+    pub fn copy_pinned(&self, pinned_index: usize) {
+        let item = self
+            .pinned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(pinned_index)
             .cloned();
         if let Some(text) = item {
             let _ = self.sender.send(WorkerCommand::CopyText(text));
@@ -243,6 +307,13 @@ impl ClipboardClient {
 
     fn clear_history(&self) {
         self.history
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
+    fn clear_pinned(&self) {
+        self.pinned
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
@@ -401,12 +472,79 @@ pub fn parse_dib_to_thumbnail(dib_bytes: &[u8]) -> Option<ClipboardImage> {
     })
 }
 
+/// Filters clipboard clips case-insensitively while preserving original slot indices.
+pub fn filter_clips(items: &[String], query: &str) -> Vec<(usize, String)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return items
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, s.clone()))
+            .collect();
+    }
+    let needle = trimmed.to_ascii_lowercase();
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.to_ascii_lowercase().contains(&needle))
+        .map(|(i, s)| (i, s.clone()))
+        .collect()
+}
+
+pub fn should_skip_clipboard_capture(
+    has_exclude_format: bool,
+    can_include_history_dword: Option<u32>,
+) -> bool {
+    has_exclude_format || can_include_history_dword == Some(0)
+}
+
+fn privacy_formats() -> (u32, u32) {
+    static EXCLUDE_FMT: OnceLock<u32> = OnceLock::new();
+    static HISTORY_FMT: OnceLock<u32> = OnceLock::new();
+    let exclude = *EXCLUDE_FMT.get_or_init(|| unsafe {
+        RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))
+    });
+    let history =
+        *HISTORY_FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("CanIncludeInHistory")) });
+    (exclude, history)
+}
+
+unsafe fn is_clipboard_sensitive() -> bool {
+    let (exclude_fmt, history_fmt) = privacy_formats();
+    let has_exclude =
+        exclude_fmt != 0 && unsafe { IsClipboardFormatAvailable(exclude_fmt).is_ok() };
+    let can_history =
+        if history_fmt != 0 && unsafe { IsClipboardFormatAvailable(history_fmt).is_ok() } {
+            unsafe {
+                GetClipboardData(history_fmt).ok().and_then(|handle| {
+                    let mem = HGLOBAL(handle.0);
+                    let size = GlobalSize(mem);
+                    if size < size_of::<u32>() {
+                        return None;
+                    }
+                    let ptr = GlobalLock(mem).cast::<u32>();
+                    if ptr.is_null() {
+                        return None;
+                    }
+                    let _guard = GlobalMemoryGuard(mem);
+                    Some(std::ptr::read_unaligned(ptr))
+                })
+            }
+        } else {
+            None
+        };
+    should_skip_clipboard_capture(has_exclude, can_history)
+}
+
 unsafe fn read_clipboard_text() -> Option<String> {
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() || OpenClipboard(None).is_err() {
             return None;
         }
         let _clipboard = ClipboardGuard;
+        if is_clipboard_sensitive() {
+            return None;
+        }
         let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
         if handle == HANDLE::default() {
             return None;
@@ -438,6 +576,9 @@ unsafe fn read_clipboard_image() -> Option<ClipboardImage> {
             return None;
         }
         let _clipboard = ClipboardGuard;
+        if is_clipboard_sensitive() {
+            return None;
+        }
         let handle = GetClipboardData(CF_DIB).ok()?;
         if handle == HANDLE::default() {
             return None;
@@ -640,7 +781,37 @@ mod tests {
             .push_back("sensitive".to_owned());
         client.set_enabled(false);
         assert!(client.snapshot().items.is_empty());
+        assert!(client.snapshot().pinned.is_empty());
 
+        client.shutdown();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn password_manager_formats_and_pins_behave_safely() {
+        assert!(super::should_skip_clipboard_capture(true, None));
+        assert!(super::should_skip_clipboard_capture(false, Some(0)));
+        assert!(!super::should_skip_clipboard_capture(false, Some(1)));
+        assert!(!super::should_skip_clipboard_capture(false, None));
+
+        let filtered = super::filter_clips(
+            &["Cargo build".to_owned(), "Meeting notes".to_owned()],
+            "CARGO",
+        );
+        assert_eq!(filtered, vec![(0, "Cargo build".to_owned())]);
+
+        let (client, worker) = super::ClipboardClient::start(true);
+        client
+            .history
+            .lock()
+            .unwrap()
+            .extend(["keep me".to_owned(), "drop me".to_owned()]);
+        client.pin_item(0);
+        client.clear();
+        assert!(client.snapshot().items.is_empty());
+        assert_eq!(client.snapshot().pinned, ["keep me"]);
+        client.set_enabled(false);
+        assert!(client.snapshot().pinned.is_empty());
         client.shutdown();
         worker.join().unwrap();
     }

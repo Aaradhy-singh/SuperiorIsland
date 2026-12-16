@@ -202,6 +202,12 @@ module!(ShelfModule, "shelf", "Shelf");
 module!(NotesModule, "notes", "Notes & Tasks");
 module!(TaskReminderModule, "task-reminders", "Task Reminders");
 module!(NotificationModule, "notifications", "Notifications & DND");
+module!(ControlsModule, "controls", "Controls & Night Tint");
+module!(ToolsModule, "tools", "Calculator, Converter & QR");
+module!(OcrModule, "capture-ocr", "Color Picker, Shot & OCR");
+module!(LauncherModule, "launcher", "App & Settings Launcher");
+module!(LanDropModule, "lan-drop", "LAN Drop Server");
+module!(AgentsModule, "agents", "Local Agent Watcher");
 
 pub fn defaults() -> Vec<Box<dyn Module>> {
     vec![
@@ -221,6 +227,12 @@ pub fn defaults() -> Vec<Box<dyn Module>> {
         Box::new(NotesModule),
         Box::new(TaskReminderModule),
         Box::new(NotificationModule),
+        Box::new(ControlsModule),
+        Box::new(ToolsModule),
+        Box::new(OcrModule),
+        Box::new(LauncherModule),
+        Box::new(LanDropModule),
+        Box::new(AgentsModule),
     ]
 }
 
