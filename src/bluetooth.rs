@@ -34,20 +34,6 @@ pub enum BluetoothCategory {
     Generic,
 }
 
-impl BluetoothCategory {
-    pub fn badge(self) -> &'static str {
-        match self {
-            Self::Headphones => "HP",
-            Self::Speaker => "SPK",
-            Self::Mouse => "MSE",
-            Self::Keyboard => "KBD",
-            Self::Controller => "PAD",
-            Self::Phone => "PHN",
-            Self::Generic => "BT",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BluetoothDeviceInfo {
     pub id: String,

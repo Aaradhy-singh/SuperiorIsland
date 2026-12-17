@@ -91,6 +91,7 @@ pub enum AudioAction {
     Down,
     ToggleMute,
     Up,
+    SetPercent(u8),
     ToggleMicMute,
     AppDelta { pid: u32, increase: bool },
     AppToggleMute { pid: u32 },
@@ -645,6 +646,14 @@ fn apply_action(enumerator: &IMMDeviceEnumerator, action: AudioAction) -> Result
                 let current = endpoint.GetMasterVolumeLevelScalar()?;
                 if let Some(next) = adjusted_volume(current, matches!(action, AudioAction::Up)) {
                     endpoint.SetMasterVolumeLevelScalar(next, &APP_VOLUME_CONTEXT)?;
+                }
+            }
+            AudioAction::SetPercent(pct) => {
+                let endpoint = endpoint_volume(enumerator)?;
+                let level = (pct.min(100) as f32) / 100.0;
+                endpoint.SetMasterVolumeLevelScalar(level, &APP_VOLUME_CONTEXT)?;
+                if pct > 0 && endpoint.GetMute()?.as_bool() {
+                    endpoint.SetMute(BOOL(0), &APP_VOLUME_CONTEXT)?;
                 }
             }
             AudioAction::ToggleMute => {

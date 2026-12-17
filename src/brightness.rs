@@ -9,11 +9,23 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
+    RPC_C_IMP_LEVEL_IMPERSONATE,
+};
+use windows::Win32::System::Variant::{VAR_CHANGE_FLAGS, VT_I4, VariantChangeType};
+use windows::Win32::System::Wmi::{
+    IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WbemLocator,
+};
+use windows::core::{BSTR, PCWSTR, VARIANT, w};
 
 #[derive(Clone, Copy)]
 pub enum BrightnessAction {
     Down,
     Up,
+    SetPercent(u8),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,32 +59,44 @@ impl BrightnessClient {
             notify_hwnd,
             notify_message,
             move || {
+                let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+                let mut wmi = if com_ok { wmi_connect() } else { None };
+                publish_and_notify(
+                    &worker_snapshot,
+                    read_snapshot(0, &mut wmi, com_ok),
+                    notify_hwnd,
+                    notify_message,
+                );
                 while let Ok(command) = receiver.recv() {
                     match command {
                         WorkerCommand::Refresh(monitor) => {
                             worker_refresh_queued.store(false, Ordering::SeqCst);
                             publish_and_notify(
                                 &worker_snapshot,
-                                read_snapshot(monitor),
+                                read_snapshot(monitor, &mut wmi, com_ok),
                                 notify_hwnd,
                                 notify_message,
                             );
                         }
                         WorkerCommand::Action(monitor, action) => {
-                            if !adjust_brightness(monitor, action) {
+                            if !adjust_brightness(monitor, action, &mut wmi, com_ok) {
                                 eprintln!(
                                     "The current monitor rejected the brightness adjustment."
                                 );
                             }
                             publish_and_notify(
                                 &worker_snapshot,
-                                read_snapshot(monitor),
+                                read_snapshot(monitor, &mut wmi, com_ok),
                                 notify_hwnd,
                                 notify_message,
                             );
                         }
                         WorkerCommand::Shutdown => break,
                     }
+                }
+                drop(wmi);
+                if com_ok {
+                    unsafe { CoUninitialize() };
                 }
             },
         );
@@ -140,43 +164,235 @@ fn publish_and_notify(
     crate::modules::publish_if_changed(snapshot, next, notify_hwnd, notify_message);
 }
 
-fn read_snapshot(monitor: isize) -> BrightnessSnapshot {
-    let Some(physical_monitors) = physical_monitors(monitor) else {
-        return BrightnessSnapshot::default();
-    };
-
-    let snapshot = physical_monitors.iter().find_map(|physical| {
-        monitor_levels(physical.hPhysicalMonitor).map(|levels| BrightnessSnapshot {
-            percent: brightness_percent(levels.current, levels.minimum, levels.maximum),
-        })
-    });
-    unsafe {
-        let _ = DestroyPhysicalMonitors(&physical_monitors);
-    }
-    snapshot.unwrap_or_default()
-}
-
-fn adjust_brightness(monitor: isize, action: BrightnessAction) -> bool {
-    let Some(physical_monitors) = physical_monitors(monitor) else {
-        return false;
-    };
-
-    let mut changed = false;
-    for physical in &physical_monitors {
-        if let Some(levels) = monitor_levels(physical.hPhysicalMonitor) {
-            let Some(target) =
-                adjusted_level(levels.current, levels.minimum, levels.maximum, action)
-            else {
-                continue;
-            };
-            changed = unsafe { SetMonitorBrightness(physical.hPhysicalMonitor, target) != 0 };
-            break;
+fn read_snapshot(
+    monitor: isize,
+    wmi: &mut Option<IWbemServices>,
+    com_ok: bool,
+) -> BrightnessSnapshot {
+    if let Some(physical_monitors) = physical_monitors(monitor) {
+        let snapshot = physical_monitors.iter().find_map(|physical| {
+            monitor_levels(physical.hPhysicalMonitor).map(|levels| BrightnessSnapshot {
+                percent: brightness_percent(levels.current, levels.minimum, levels.maximum),
+            })
+        });
+        unsafe {
+            let _ = DestroyPhysicalMonitors(&physical_monitors);
+        }
+        if let Some(snap) = snapshot
+            && snap.percent.is_some()
+        {
+            return snap;
         }
     }
-    unsafe {
-        let _ = DestroyPhysicalMonitors(&physical_monitors);
+
+    if let Some(pct) = wmi_read_percent(wmi, com_ok) {
+        return BrightnessSnapshot { percent: Some(pct) };
     }
-    changed
+    BrightnessSnapshot::default()
+}
+
+fn adjust_brightness(
+    monitor: isize,
+    action: BrightnessAction,
+    wmi: &mut Option<IWbemServices>,
+    com_ok: bool,
+) -> bool {
+    if let Some(physical_monitors) = physical_monitors(monitor) {
+        let mut changed = false;
+        for physical in &physical_monitors {
+            if let Some(levels) = monitor_levels(physical.hPhysicalMonitor) {
+                let Some(target) =
+                    adjusted_level(levels.current, levels.minimum, levels.maximum, action)
+                else {
+                    continue;
+                };
+                changed = unsafe { SetMonitorBrightness(physical.hPhysicalMonitor, target) != 0 };
+                break;
+            }
+        }
+        unsafe {
+            let _ = DestroyPhysicalMonitors(&physical_monitors);
+        }
+        if changed {
+            return true;
+        }
+    }
+
+    if let Some(current) = wmi_read_percent(wmi, com_ok)
+        && let Some(target) = adjusted_level(current as u32, 0, 100, action)
+    {
+        return wmi_set_percent(wmi, com_ok, target.min(100) as u8);
+    }
+    false
+}
+
+fn wmi_connect() -> Option<IWbemServices> {
+    unsafe {
+        let locator: IWbemLocator =
+            CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+        let svc = locator
+            .ConnectServer(
+                &BSTR::from("ROOT\\WMI"),
+                &BSTR::new(),
+                &BSTR::new(),
+                &BSTR::new(),
+                0,
+                &BSTR::new(),
+                None,
+            )
+            .ok()?;
+        const RPC_C_AUTHN_WINNT: u32 = 10;
+        const RPC_C_AUTHZ_NONE: u32 = 0;
+        let _ = CoSetProxyBlanket(
+            &svc,
+            RPC_C_AUTHN_WINNT,
+            RPC_C_AUTHZ_NONE,
+            None,
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        );
+        Some(svc)
+    }
+}
+
+fn ensure_wmi(wmi: &mut Option<IWbemServices>, com_ok: bool) -> Option<&IWbemServices> {
+    if !com_ok {
+        return None;
+    }
+    if wmi.is_none() {
+        *wmi = wmi_connect();
+    }
+    wmi.as_ref()
+}
+
+fn wmi_get_i32(obj: &IWbemClassObject, name: PCWSTR) -> Option<i32> {
+    unsafe {
+        let mut raw = VARIANT::default();
+        obj.Get(name, 0, &mut raw, None, None).ok()?;
+        let mut coerced = VARIANT::default();
+        VariantChangeType(&mut coerced, &raw, VAR_CHANGE_FLAGS(0), VT_I4).ok()?;
+        i32::try_from(&coerced).ok()
+    }
+}
+
+fn wmi_get_bstr(obj: &IWbemClassObject, name: PCWSTR) -> Option<BSTR> {
+    unsafe {
+        let mut raw = VARIANT::default();
+        obj.Get(name, 0, &mut raw, None, None).ok()?;
+        BSTR::try_from(&raw).ok()
+    }
+}
+
+fn wmi_read_percent(wmi: &mut Option<IWbemServices>, com_ok: bool) -> Option<u8> {
+    let svc = ensure_wmi(wmi, com_ok)?;
+    let read_once = |service: &IWbemServices| -> windows::core::Result<Option<u8>> {
+        let flags =
+            WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_FORWARD_ONLY.0 | WBEM_FLAG_RETURN_IMMEDIATELY.0);
+        let enumerator = unsafe {
+            service.ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT CurrentBrightness FROM WmiMonitorBrightness"),
+                flags,
+                None,
+            )?
+        };
+        let mut objs = [None];
+        let mut returned = 0;
+        let hr = unsafe { enumerator.Next(3_000, &mut objs, &mut returned) };
+        if hr.is_err() || returned == 0 {
+            return Ok(None);
+        }
+        Ok(objs[0]
+            .as_ref()
+            .and_then(|obj| wmi_get_i32(obj, w!("CurrentBrightness")))
+            .map(|v| v.clamp(0, 100) as u8))
+    };
+
+    match read_once(svc) {
+        Ok(pct) => pct,
+        Err(_) => {
+            *wmi = wmi_connect();
+            wmi.as_ref().and_then(|s| read_once(s).ok().flatten())
+        }
+    }
+}
+
+fn wmi_set_percent(wmi: &mut Option<IWbemServices>, com_ok: bool, percent: u8) -> bool {
+    let svc = match ensure_wmi(wmi, com_ok) {
+        Some(s) => s,
+        None => return false,
+    };
+    let set_once = |service: &IWbemServices| -> windows::core::Result<bool> {
+        let flags =
+            WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_FORWARD_ONLY.0 | WBEM_FLAG_RETURN_IMMEDIATELY.0);
+        let enumerator = unsafe {
+            service.ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT __RELPATH FROM WmiMonitorBrightnessMethods"),
+                flags,
+                None,
+            )?
+        };
+        let mut objs = [None];
+        let mut returned = 0;
+        let hr = unsafe { enumerator.Next(3_000, &mut objs, &mut returned) };
+        if hr.is_err() || returned == 0 {
+            return Ok(false);
+        }
+        let Some(instance) = objs[0].as_ref() else {
+            return Ok(false);
+        };
+        let Some(relpath) = wmi_get_bstr(instance, w!("__RELPATH")) else {
+            return Ok(false);
+        };
+        let mut class_obj = None;
+        unsafe {
+            service.GetObject(
+                &BSTR::from("WmiMonitorBrightnessMethods"),
+                WBEM_GENERIC_FLAG_TYPE(0),
+                None,
+                Some(&mut class_obj),
+                None,
+            )?
+        };
+        let Some(cls) = class_obj else {
+            return Ok(false);
+        };
+        let mut in_sig = None;
+        unsafe {
+            cls.GetMethod(w!("WmiSetBrightness"), 0, &mut in_sig, std::ptr::null_mut())?;
+        }
+        let Some(sig) = in_sig else {
+            return Ok(false);
+        };
+        let in_params = unsafe { sig.SpawnInstance(0)? };
+        let v_bri = VARIANT::from(percent);
+        let v_timeout = VARIANT::from(0u32);
+        unsafe {
+            in_params.Put(w!("Brightness"), 0, &v_bri, 0)?;
+            in_params.Put(w!("Timeout"), 0, &v_timeout, 0)?;
+            service.ExecMethod(
+                &relpath,
+                &BSTR::from("WmiSetBrightness"),
+                WBEM_GENERIC_FLAG_TYPE(0),
+                None,
+                &in_params,
+                None,
+                None,
+            )?;
+        }
+        Ok(true)
+    };
+
+    match set_once(svc) {
+        Ok(true) => true,
+        _ => {
+            *wmi = wmi_connect();
+            wmi.as_ref().and_then(|s| set_once(s).ok()).unwrap_or(false)
+        }
+    }
 }
 
 fn physical_monitors(monitor: isize) -> Option<Vec<PHYSICAL_MONITOR>> {
@@ -240,6 +456,10 @@ fn adjusted_level(
             .clamp(minimum, maximum)
             .saturating_add(step)
             .min(maximum),
+        BrightnessAction::SetPercent(pct) => {
+            let pct = pct.min(100) as u32;
+            minimum + ((maximum - minimum) * pct + 50) / 100
+        }
     })
 }
 

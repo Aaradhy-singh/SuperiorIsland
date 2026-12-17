@@ -445,18 +445,25 @@ pub fn source_display_name(aumid: &str) -> String {
         ("chrome", "Chrome"),
         ("brave", "Brave"),
         ("firefox", "Firefox"),
+        ("vivaldi", "Vivaldi"),
+        ("opera", "Opera"),
+        ("arc", "Arc"),
+        ("zen", "Zen"),
         ("vlc", "VLC"),
-        ("foobar2000", "foobar2000"),
+        ("foobar", "foobar2000"),
         ("zunemusic", "Media Player"),
         ("microsoft.music", "Media Player"),
         ("applemusic", "Apple Music"),
         ("itunes", "iTunes"),
         ("tidal", "TIDAL"),
         ("musicbee", "MusicBee"),
+        ("cider", "Cider"),
         ("aimp", "AIMP"),
         ("potplayer", "PotPlayer"),
         ("mpv", "mpv"),
         ("discord", "Discord"),
+        ("youtube", "YouTube"),
+        ("plex", "Plex"),
     ];
     for (needle, label) in known {
         if lower.contains(needle) {
@@ -471,9 +478,29 @@ pub fn source_display_name(aumid: &str) -> String {
     let raw = tail.unwrap_or(head).trim();
     if raw.is_empty() {
         "Media".to_string()
+    } else if looks_like_opaque_app_id(raw) {
+        "Web App".to_string()
     } else {
         raw.chars().take(16).collect()
     }
+}
+
+fn looks_like_opaque_app_id(raw: &str) -> bool {
+    let len = raw.len();
+    if len < 10 {
+        return false;
+    }
+    let all_upper_or_digit = raw
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    if all_upper_or_digit && raw.bytes().any(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    // Windows Store / Chromium generated 12+ char alphanumeric IDs with mixed hex/base32 tokens
+    let alnum = raw.bytes().all(|b| b.is_ascii_alphanumeric());
+    let digits = raw.bytes().filter(|b| b.is_ascii_digit()).count();
+    let uppers = raw.bytes().filter(|b| b.is_ascii_uppercase()).count();
+    (all_upper_or_digit && len >= 12) || (alnum && len >= 14 && (digits >= 4 || uppers >= 8))
 }
 
 /// Samples a vibrant dominant `0xRRGGBB` accent color from top-down PBGRA pixel bytes.
@@ -1043,6 +1070,8 @@ mod tests {
         );
         assert_eq!(source_display_name("msedge.exe"), "Edge");
         assert_eq!(source_display_name("CustomPlayer.exe"), "CustomPlayer");
+        assert_eq!(source_display_name("CWPAFOGOPCPKV6U6"), "Web App");
+        assert_eq!(source_display_name("CWPAFOGOPCPKV6U6!App"), "Web App");
     }
 
     #[test]

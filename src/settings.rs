@@ -223,10 +223,11 @@ impl AnimationStyle {
 
     pub fn spring_params(self) -> (f32, f32) {
         match self {
-            Self::Fluid => (320.0, 30.0),
+            // Critically damped / sleek ease with zero bouncy overshoot.
+            Self::Fluid => (360.0, 39.5),
             Self::Bouncy => (360.0, 22.0),
-            Self::Snappy => (520.0, 42.0),
-            Self::Minimal => (900.0, 62.0),
+            Self::Snappy => (540.0, 46.5),
+            Self::Minimal => (680.0, 56.0),
         }
     }
 }
@@ -274,7 +275,7 @@ impl CollapsedPillMode {
 
 pub const SCALE_PRESETS: [u32; 4] = [85, 100, 115, 130];
 pub const TOP_GAP_PRESETS: [i32; 4] = [10, 14, 18, 24];
-pub const CURRENT_UI_VERSION: u32 = 3;
+pub const CURRENT_UI_VERSION: u32 = 4;
 
 pub fn next_scale_percent(current: u32) -> u32 {
     for &step in &SCALE_PRESETS {
@@ -492,19 +493,37 @@ impl Settings {
         if self.ui_version >= CURRENT_UI_VERSION {
             return false;
         }
-        self.hover_open = true;
-        self.click_through_collapsed = false;
         if self.ui_version < 3 {
+            self.hover_open = true;
+            self.click_through_collapsed = false;
             self.game_overlay_enabled = false;
             self.pill_mode = CollapsedPillMode::ClockMedia;
             self.top_gap_dip = default_top_gap_dip();
             if self.shape == OverlayShape::Notch {
                 self.shape = OverlayShape::Pill;
             }
-            if self.theme.preset_name().is_none()
-                && let Some(liquid) = Theme::named("liquid")
+        }
+        if self.ui_version < 4 {
+            self.animation_style = AnimationStyle::Fluid;
+            // Upgrade previous built-in palette hexes cleanly to the refreshed v4 palettes.
+            let mapped = match self.theme.background {
+                0x0C1322 => Some("liquid"),
+                0x090C14 => Some("obsidian"),
+                0x061316 => Some("aurora"),
+                0x0A0A16 => Some("cyber"),
+                0x0C091A => Some("nebula"),
+                0x1A202B => Some("nord"),
+                0x151521 => Some("catppuccin"),
+                0x111317 => Some("carbon"),
+                0x151109 => Some("amber"),
+                0xECEFF5 => Some("porcelain"),
+                _ if self.theme.preset_name().is_none() => Some("liquid"),
+                _ => None,
+            };
+            if let Some(name) = mapped
+                && let Some(fresh) = Theme::named(name)
             {
-                self.theme = liquid;
+                self.theme = fresh;
             }
         }
         self.ui_version = CURRENT_UI_VERSION;
@@ -651,10 +670,10 @@ mod tests {
         assert_eq!(migrated_settings.top_gap_dip, 14);
         assert_eq!(migrated_settings.ui_version, super::CURRENT_UI_VERSION);
 
-        let explicit_v3 = br#"{"hover_open":false,"click_through_collapsed":true,"ui_version":3}"#;
-        let (v3_settings, migrated_again) = Settings::from_bytes_with_migration(explicit_v3);
+        let explicit_v4 = br#"{"hover_open":false,"click_through_collapsed":true,"ui_version":4}"#;
+        let (v4_settings, migrated_again) = Settings::from_bytes_with_migration(explicit_v4);
         assert!(!migrated_again);
-        assert!(!v3_settings.hover_open);
-        assert!(v3_settings.click_through_collapsed);
+        assert!(!v4_settings.hover_open);
+        assert!(v4_settings.click_through_collapsed);
     }
 }

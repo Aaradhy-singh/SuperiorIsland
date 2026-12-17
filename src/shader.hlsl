@@ -105,13 +105,15 @@ float4 ps_main(VSOut input) : SV_Target
 
     if (mode == 0)
     {
-        // Mode 0: Liquid Glass — curved Fresnel rim dispersion + diagonal glossy caustic wave
-        float diag = smoothstep(0.0, 1.0, 1.0 - abs((uv.x * 0.65 + uv.y * 0.35) - (0.35 + 0.08 * sin(t * 0.45))) * 2.2);
-        float3 chromatic = lerp(accent, secondary, saturate(uv.x * 0.8 + 0.2 * sin(t * 0.4)));
-        col += chromatic * (0.14 * rim_factor + 0.09 * diag * (light ? 0.6 : 1.0));
-        col += float3(1.0, 1.0, 1.0) * (0.16 * rim_factor * (1.0 - uv.y * 0.7));
-        float wave = 0.5 + 0.5 * sin(uv.x * 6.0 + uv.y * 3.0 - t * 0.9);
-        col += accent * (0.04 * wave * (0.5 + hover + pulse));
+        // Mode 0: Liquid Glass — #0B0F19 frosted glass with #A78BFA/#F472B6 dispersion,
+        // subtle rgba(255,255,255,.08) surface veil, and crisp inner top edge sheen.
+        float diag = smoothstep(0.0, 1.0, 1.0 - abs((uv.x * 0.65 + uv.y * 0.35) - (0.35 + 0.06 * sin(t * 0.42))) * 2.2);
+        float3 chromatic = lerp(accent, secondary, saturate(uv.x * 0.78 + 0.18 * sin(t * 0.35)));
+        col += float3(1.0, 1.0, 1.0) * (light ? 0.06 : 0.075);
+        col += chromatic * (0.16 * rim_factor + 0.08 * diag * (light ? 0.5 : 0.95));
+        col += float3(1.0, 1.0, 1.0) * (0.18 * rim_factor * (1.0 - uv.y * 0.72));
+        float wave = 0.5 + 0.5 * sin(uv.x * 5.2 + uv.y * 2.8 - t * 0.75);
+        col += accent * (0.035 * wave * (0.45 + hover + pulse));
     }
     else if (mode == 1)
     {
@@ -193,14 +195,16 @@ float4 ps_main(VSOut input) : SV_Target
     float radial_bloom = exp(-length((uv - float2(0.18, 0.20)) * float2(1.1, 1.6)) * 2.2);
     col += accent * radial_bloom * (0.12 + 0.14 * hover + 0.14 * pulse);
 
-    // Top-edge curved glass specular catchlight
-    float catch_t = abs(uv.y - 0.025) * 28.0;
-    float top_catch = exp(-(catch_t * catch_t)) * smoothstep(0.0, 0.18, uv.x) * smoothstep(1.0, 0.82, uv.x);
-    col += float3(1.0, 1.0, 1.0) * top_catch * (light ? 0.55 : 0.24);
+    // Top-edge inset highlight: inset 0 1px 0 rgba(255,255,255,.25)
+    float inset_top = exp(-pow(abs(max(-d, 0.0) - 1.0), 2.0) * 1.4) * saturate(1.0 - uv.y * 3.2);
+    float catch_t = abs(uv.y - 0.022) * 28.0;
+    float top_catch = exp(-(catch_t * catch_t)) * smoothstep(0.0, 0.16, uv.x) * smoothstep(1.0, 0.84, uv.x);
+    col += float3(1.0, 1.0, 1.0) * (top_catch * (light ? 0.55 : 0.25) + inset_top * (mode == 0 ? 0.22 : 0.10));
 
-    // Crisp outer glass bezel stroke
-    float3 stroke_col = lerp(u_border_color.rgb, accent, 0.22 + 0.35 * hover + 0.25 * pulse);
-    col = lerp(col, stroke_col, border_stroke * (light ? 0.65 : 0.78));
+    // Crisp outer glass bezel stroke (1px rgba(255,255,255,.18) base + subtle accent on hover)
+    float3 base_border = (mode == 0 && !light) ? float3(1.0, 1.0, 1.0) * 0.30 : u_border_color.rgb;
+    float3 stroke_col = lerp(base_border, accent, 0.18 + 0.35 * hover + 0.25 * pulse);
+    col = lerp(col, stroke_col, border_stroke * (light ? 0.65 : (mode == 0 ? 0.72 : 0.78)));
 
     // Dither slightly to eliminate 8-bit gradient banding
     col += (hash12(px) - 0.5) * (1.0 / 255.0);

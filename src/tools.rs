@@ -1,14 +1,16 @@
 use std::f64::consts::{E, PI, TAU};
-use windows::Win32::System::SystemInformation::GetSystemTime;
 
+#[cfg(test)]
 const MAX_CALC_HISTORY: usize = 4;
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CalcHistoryEntry {
     pub expr: String,
     pub result: String,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub struct CalcState {
     pub input: String,
@@ -16,6 +18,7 @@ pub struct CalcState {
     pub history: Vec<CalcHistoryEntry>,
 }
 
+#[cfg(test)]
 impl CalcState {
     pub fn evaluate_and_record(&mut self, expr: &str) -> Result<String, String> {
         let trimmed = expr.trim();
@@ -433,44 +436,6 @@ fn eval_function(name: &str, arg: f64) -> Result<f64, String> {
     Ok(val)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConverterCategory {
-    Length,
-    Weight,
-    Temp,
-    Data,
-    Speed,
-    WorldTime,
-}
-
-impl ConverterCategory {
-    pub const ALL: [Self; 6] = [
-        Self::Length,
-        Self::Weight,
-        Self::Temp,
-        Self::Data,
-        Self::Speed,
-        Self::WorldTime,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Length => "LEN",
-            Self::Weight => "MASS",
-            Self::Temp => "TEMP",
-            Self::Data => "DATA",
-            Self::Speed => "SPD",
-            Self::WorldTime => "ZONE",
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConversionPair {
-    pub title: String,
-    pub subtitle: String,
-}
-
 /// Evaluates text conversions such as `100 km to mi`, `72 f to c`, or `2.5 gb to mb`.
 pub fn convert_text_query(query: &str) -> Option<String> {
     let lower = query.trim().to_ascii_lowercase();
@@ -574,174 +539,13 @@ pub fn convert_units(value: f64, from: &str, to: &str) -> Option<f64> {
     None
 }
 
-/// Returns curated interactive conversion rows for the `TOOLS -> Convert` view.
-pub fn converter_rows(category: ConverterCategory, base_value: f64) -> Vec<ConversionPair> {
-    let v = base_value.clamp(0.01, 1_000_000.0);
-    match category {
-        ConverterCategory::Length => vec![
-            ConversionPair {
-                title: format!(
-                    "{} km  =  {} mi",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "km", "mi").unwrap_or(0.0))
-                ),
-                subtitle: "Kilometers to Miles".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} m   =  {} ft",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "m", "ft").unwrap_or(0.0))
-                ),
-                subtitle: "Meters to Feet".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} cm  =  {} in",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "cm", "in").unwrap_or(0.0))
-                ),
-                subtitle: "Centimeters to Inches".to_owned(),
-            },
-        ],
-        ConverterCategory::Weight => vec![
-            ConversionPair {
-                title: format!(
-                    "{} kg  =  {} lb",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "kg", "lb").unwrap_or(0.0))
-                ),
-                subtitle: "Kilograms to Pounds".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} g   =  {} oz",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "g", "oz").unwrap_or(0.0))
-                ),
-                subtitle: "Grams to Ounces".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} lb  =  {} kg",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "lb", "kg").unwrap_or(0.0))
-                ),
-                subtitle: "Pounds to Kilograms".to_owned(),
-            },
-        ],
-        ConverterCategory::Temp => vec![
-            ConversionPair {
-                title: format!(
-                    "{} C   =  {} F",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "c", "f").unwrap_or(0.0))
-                ),
-                subtitle: "Celsius to Fahrenheit".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} F   =  {} C",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "f", "c").unwrap_or(0.0))
-                ),
-                subtitle: "Fahrenheit to Celsius".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} C   =  {} K",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "c", "k").unwrap_or(0.0))
-                ),
-                subtitle: "Celsius to Kelvin".to_owned(),
-            },
-        ],
-        ConverterCategory::Data => vec![
-            ConversionPair {
-                title: format!(
-                    "{} GB  =  {} MB",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "gb", "mb").unwrap_or(0.0))
-                ),
-                subtitle: "Binary Gigabytes -> MiB".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} TB  =  {} GB",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "tb", "gb").unwrap_or(0.0))
-                ),
-                subtitle: "Terabytes -> Gigabytes".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} MB  =  {} KB",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "mb", "kb").unwrap_or(0.0))
-                ),
-                subtitle: "Megabytes -> Kilobytes".to_owned(),
-            },
-        ],
-        ConverterCategory::Speed => vec![
-            ConversionPair {
-                title: format!(
-                    "{} kmh =  {} mph",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "kmh", "mph").unwrap_or(0.0))
-                ),
-                subtitle: "km/h to mph".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} mph =  {} kmh",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "mph", "kmh").unwrap_or(0.0))
-                ),
-                subtitle: "mph to km/h".to_owned(),
-            },
-            ConversionPair {
-                title: format!(
-                    "{} m/s =  {} kmh",
-                    format_calc_result(v),
-                    format_calc_result(convert_units(v, "mps", "kmh").unwrap_or(0.0))
-                ),
-                subtitle: "m/s to km/h".to_owned(),
-            },
-        ],
-        ConverterCategory::WorldTime => world_clock_rows(),
-    }
-}
-
+#[cfg(test)]
 pub fn format_utc_offset_hm(utc_hour: u16, utc_min: u16, offset_minutes: i32) -> (u8, u8, i32) {
     let utc_total = (utc_hour as i32) * 60 + (utc_min as i32);
     let shifted = utc_total + offset_minutes;
     let day_delta = shifted.div_euclid(1440);
     let mod_min = shifted.rem_euclid(1440);
     ((mod_min / 60) as u8, (mod_min % 60) as u8, day_delta)
-}
-
-fn world_clock_rows() -> Vec<ConversionPair> {
-    let st = unsafe { GetSystemTime() };
-    let hubs = [
-        ("New York (EST)", -300),
-        ("London (UTC)", 0),
-        ("India (IST)", 330),
-        ("Tokyo (JST)", 540),
-    ];
-    hubs.into_iter()
-        .map(|(city, off)| {
-            let (hh, mm, day) = format_utc_offset_hm(st.wHour, st.wMinute, off);
-            let day_tag = match day {
-                d if d > 0 => " (+1d)",
-                d if d < 0 => " (-1d)",
-                _ => "",
-            };
-            ConversionPair {
-                title: format!("{city:<16} {hh:02}:{mm:02}{day_tag}"),
-                subtitle: format!("UTC{:+.1}", off as f32 / 60.0),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

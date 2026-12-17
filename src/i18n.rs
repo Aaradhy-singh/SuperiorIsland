@@ -37,7 +37,6 @@ pub struct Strings {
     pub no_media: &'static str,
     pub media_unavailable: &'static str,
     pub output_unavailable: &'static str,
-    pub notes: &'static str,
     pub clear: &'static str,
     pub colors: &'static str,
     pub options: &'static str,
@@ -52,8 +51,6 @@ pub struct Strings {
     pub lyrics_btn: &'static str,
     pub paste: &'static str,
     pub weather_label: &'static str,
-    pub calc_label: &'static str,
-    pub convert_label: &'static str,
     pub color_label: &'static str,
     pub qr_label: &'static str,
     pub lan_drop_label: &'static str,
@@ -67,7 +64,6 @@ const EN: Strings = Strings {
     no_media: "No active media session",
     media_unavailable: "Media controls unavailable",
     output_unavailable: "Output unavailable",
-    notes: "NOTES",
     clear: "CLEAR",
     colors: "COLORS",
     options: "OPTIONS",
@@ -82,8 +78,6 @@ const EN: Strings = Strings {
     lyrics_btn: "LYR",
     paste: "PASTE",
     weather_label: "WEATHER",
-    calc_label: "CALC",
-    convert_label: "CONV",
     color_label: "COLOR",
     qr_label: "QR",
     lan_drop_label: "LAN DROP",
@@ -97,7 +91,6 @@ const ES: Strings = Strings {
     no_media: "Sin sesion multimedia",
     media_unavailable: "Controles no disponibles",
     output_unavailable: "Salida no disponible",
-    notes: "NOTAS",
     clear: "LIMPIAR",
     colors: "COLORES",
     options: "OPCIONES",
@@ -112,8 +105,6 @@ const ES: Strings = Strings {
     lyrics_btn: "LET",
     paste: "PEGAR",
     weather_label: "CLIMA",
-    calc_label: "CALC",
-    convert_label: "CONV",
     color_label: "COLOR",
     qr_label: "QR",
     lan_drop_label: "RED LAN",
@@ -127,7 +118,6 @@ const FR: Strings = Strings {
     no_media: "Aucune session media",
     media_unavailable: "Controles indisponibles",
     output_unavailable: "Sortie indisponible",
-    notes: "NOTES",
     clear: "VIDER",
     colors: "COULEURS",
     options: "OPTIONS",
@@ -142,8 +132,6 @@ const FR: Strings = Strings {
     lyrics_btn: "PAR",
     paste: "COLLER",
     weather_label: "METEO",
-    calc_label: "CALC",
-    convert_label: "CONV",
     color_label: "COUL",
     qr_label: "QR",
     lan_drop_label: "PARTAGE",
@@ -157,7 +145,6 @@ const DE: Strings = Strings {
     no_media: "Keine Mediensitzung",
     media_unavailable: "Steuerung nicht verfuegbar",
     output_unavailable: "Ausgang nicht verfuegbar",
-    notes: "NOTIZEN",
     clear: "LEEREN",
     colors: "FARBEN",
     options: "OPTIONEN",
@@ -172,8 +159,6 @@ const DE: Strings = Strings {
     lyrics_btn: "TXT",
     paste: "EINF.",
     weather_label: "WETTER",
-    calc_label: "RECHN",
-    convert_label: "UMR",
     color_label: "FARBE",
     qr_label: "QR",
     lan_drop_label: "LAN-BOX",
@@ -199,7 +184,7 @@ mod tests {
         for _ in 0..4 {
             let s = strings(lang);
             assert!(!s.hide.is_empty());
-            assert!(!s.calc_label.is_empty());
+            assert!(!s.lan_drop_label.is_empty());
             assert!(!s.weather_label.is_empty());
             assert!(!lang.label().is_empty());
             lang = lang.next();

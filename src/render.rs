@@ -392,7 +392,8 @@ pub enum VectorIcon {
     Wifi,
     Bluetooth,
     NightTint,
-    FocusMoon,
+    LockScreen,
+    OcrScan,
     Search,
     Trash,
     Copy,
@@ -403,7 +404,6 @@ pub enum VectorIcon {
     Plus,
     Minus,
     Refresh,
-    EditNote,
     Check,
     PowerExit,
     Startup,
@@ -411,8 +411,6 @@ pub enum VectorIcon {
     QrCode,
     CameraShot,
     ColorPicker,
-    CalcIcon,
-    SwapUnits,
     ChevronLeft,
     ChevronRight,
     OverflowDots,
@@ -463,15 +461,6 @@ pub struct RectStrokeSpec {
     pub width: i32,
     pub height: i32,
     pub radius: f32,
-    pub stroke_width: f32,
-    pub rgb: u32,
-}
-
-pub struct LineSpec {
-    pub x1: f32,
-    pub y1: f32,
-    pub x2: f32,
-    pub y2: f32,
     pub stroke_width: f32,
     pub rgb: u32,
 }
@@ -1480,18 +1469,6 @@ impl DrawSurface<'_> {
         }
     }
 
-    pub fn draw_line(&mut self, spec: LineSpec) {
-        self.draw_line_alpha(
-            spec.x1,
-            spec.y1,
-            spec.x2,
-            spec.y2,
-            spec.stroke_width,
-            spec.rgb,
-            1.0,
-        );
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn draw_line_alpha(
         &mut self,
@@ -1691,7 +1668,7 @@ impl DrawSurface<'_> {
         alpha: f32,
     ) {
         let r = size * 0.5;
-        let s = (size * 0.14).max(1.2);
+        let s = (size * 0.115).clamp(1.3, 2.2);
         match icon {
             VectorIcon::Play => {
                 self.fill_triangle(
@@ -2151,35 +2128,84 @@ impl DrawSurface<'_> {
                 );
             }
             VectorIcon::NightTint => {
-                self.draw_rounded_rect_f(
-                    cx - r * 0.66,
-                    cy - r * 0.48,
-                    r * 1.32,
-                    r * 0.9,
-                    2.2,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.fill_circle_alpha(cx, cy - r * 0.03, r * 0.24, rgb, alpha);
+                // Warm blue-light filter sun/horizon eye-comfort icon: half-sun + monitor stand
+                self.draw_circle_alpha(cx, cy - r * 0.10, r * 0.36, s, rgb, alpha);
+                for i in 0..6 {
+                    let angle = i as f32 * std::f32::consts::FRAC_PI_3;
+                    let dx = angle.cos();
+                    let dy = angle.sin();
+                    self.draw_line_alpha(
+                        cx + dx * r * 0.52,
+                        cy - r * 0.10 + dy * r * 0.52,
+                        cx + dx * r * 0.70,
+                        cy - r * 0.10 + dy * r * 0.70,
+                        s,
+                        rgb,
+                        alpha,
+                    );
+                }
                 self.draw_line_alpha(
-                    cx - r * 0.32,
+                    cx - r * 0.52,
                     cy + r * 0.62,
-                    cx + r * 0.32,
+                    cx + r * 0.52,
                     cy + r * 0.62,
                     s,
                     rgb,
                     alpha,
                 );
             }
-            VectorIcon::FocusMoon => {
-                self.fill_circle_alpha(cx - r * 0.08, cy, r * 0.56, rgb, alpha);
-                self.fill_circle_alpha(
-                    cx + r * 0.28,
-                    cy - r * 0.2,
-                    r * 0.42,
-                    0x090C14,
-                    alpha * 0.9,
+            VectorIcon::LockScreen => {
+                // Shackle arch + rounded lock body + center keyhole
+                self.draw_rounded_rect_f(
+                    cx - r * 0.34,
+                    cy - r * 0.68,
+                    r * 0.68,
+                    r * 0.64,
+                    r * 0.34,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_rounded_rect_f(
+                    cx - r * 0.54,
+                    cy - r * 0.12,
+                    r * 1.08,
+                    r * 0.78,
+                    2.6,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx, cy + r * 0.25, r * 0.14, 0x090C14, alpha * 0.92);
+            }
+            VectorIcon::OcrScan => {
+                // Four viewfinder corners + two horizontal text scan bars
+                let b = r * 0.64;
+                let arm = r * 0.30;
+                self.draw_line_alpha(cx - b, cy - b, cx - b + arm, cy - b, s, rgb, alpha);
+                self.draw_line_alpha(cx - b, cy - b, cx - b, cy - b + arm, s, rgb, alpha);
+                self.draw_line_alpha(cx + b - arm, cy - b, cx + b, cy - b, s, rgb, alpha);
+                self.draw_line_alpha(cx + b, cy - b, cx + b, cy - b + arm, s, rgb, alpha);
+                self.draw_line_alpha(cx - b, cy + b, cx - b + arm, cy + b, s, rgb, alpha);
+                self.draw_line_alpha(cx - b, cy + b - arm, cx - b, cy + b, s, rgb, alpha);
+                self.draw_line_alpha(cx + b - arm, cy + b, cx + b, cy + b, s, rgb, alpha);
+                self.draw_line_alpha(cx + b, cy + b - arm, cx + b, cy + b, s, rgb, alpha);
+                self.draw_line_alpha(
+                    cx - r * 0.36,
+                    cy - r * 0.14,
+                    cx + r * 0.36,
+                    cy - r * 0.14,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.36,
+                    cy + r * 0.20,
+                    cx + r * 0.18,
+                    cy + r * 0.20,
+                    s,
+                    rgb,
+                    alpha,
                 );
             }
             VectorIcon::Search => {
@@ -2196,23 +2222,50 @@ impl DrawSurface<'_> {
             }
             VectorIcon::Trash => {
                 self.draw_line_alpha(
-                    cx - r * 0.55,
-                    cy - r * 0.38,
-                    cx + r * 0.55,
-                    cy - r * 0.38,
+                    cx - r * 0.24,
+                    cy - r * 0.56,
+                    cx + r * 0.24,
+                    cy - r * 0.56,
                     s,
                     rgb,
                     alpha,
                 );
+                self.draw_line_alpha(
+                    cx - r * 0.58,
+                    cy - r * 0.36,
+                    cx + r * 0.58,
+                    cy - r * 0.36,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
                 self.draw_rounded_rect_f(
-                    cx - r * 0.4,
-                    cy - r * 0.35,
-                    r * 0.8,
-                    r * 0.9,
-                    1.5,
+                    cx - r * 0.42,
+                    cy - r * 0.34,
+                    r * 0.84,
+                    r * 0.94,
+                    2.0,
                     s,
                     rgb,
                     alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.16,
+                    cy - r * 0.12,
+                    cx - r * 0.16,
+                    cy + r * 0.38,
+                    s * 0.9,
+                    rgb,
+                    alpha * 0.85,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.16,
+                    cy - r * 0.12,
+                    cx + r * 0.16,
+                    cy + r * 0.38,
+                    s * 0.9,
+                    rgb,
+                    alpha * 0.85,
                 );
             }
             VectorIcon::Copy => {
@@ -2274,26 +2327,6 @@ impl DrawSurface<'_> {
                         (cx + r * 0.5, cy - r * 0.25),
                         (cx - r * 0.35, cy + r * 0.05),
                     ],
-                    rgb,
-                    alpha,
-                );
-            }
-            VectorIcon::EditNote => {
-                self.draw_line_alpha(
-                    cx - r * 0.45,
-                    cy + r * 0.45,
-                    cx + r * 0.45,
-                    cy - r * 0.45,
-                    s * 1.2,
-                    rgb,
-                    alpha,
-                );
-                self.draw_line_alpha(
-                    cx - r * 0.45,
-                    cy + r * 0.55,
-                    cx + r * 0.55,
-                    cy + r * 0.55,
-                    s,
                     rgb,
                     alpha,
                 );
@@ -2395,49 +2428,6 @@ impl DrawSurface<'_> {
                     alpha,
                 );
                 self.fill_circle_alpha(cx + r * 0.42, cy - r * 0.42, r * 0.22, rgb, alpha);
-            }
-            VectorIcon::CalcIcon => {
-                self.draw_rounded_rect_f(
-                    cx - r * 0.52,
-                    cy - r * 0.6,
-                    r * 1.04,
-                    r * 1.2,
-                    2.0,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.draw_line_alpha(
-                    cx - r * 0.3,
-                    cy - r * 0.25,
-                    cx + r * 0.3,
-                    cy - r * 0.25,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.fill_circle_alpha(cx - r * 0.22, cy + r * 0.2, r * 0.12, rgb, alpha);
-                self.fill_circle_alpha(cx + r * 0.22, cy + r * 0.2, r * 0.12, rgb, alpha);
-            }
-            VectorIcon::SwapUnits => {
-                self.draw_line_alpha(
-                    cx - r * 0.55,
-                    cy - r * 0.22,
-                    cx + r * 0.55,
-                    cy - r * 0.22,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.draw_line_alpha(
-                    cx - r * 0.55,
-                    cy + r * 0.22,
-                    cx + r * 0.55,
-                    cy + r * 0.22,
-                    s,
-                    rgb,
-                    alpha,
-                );
             }
             VectorIcon::ChevronLeft => {
                 self.draw_line_alpha(
@@ -2617,29 +2607,29 @@ impl DrawSurface<'_> {
             }
             VectorIcon::TabShelf => {
                 self.draw_rounded_rect_f(
-                    cx - r * 0.65,
-                    cy - r * 0.44,
-                    r * 1.3,
-                    r * 0.92,
+                    cx - r * 0.64,
+                    cy - r * 0.34,
+                    r * 1.28,
+                    r * 0.88,
                     2.2,
                     s,
                     rgb,
                     alpha,
                 );
                 self.fill_rounded_rect_f(
-                    cx - r * 0.55,
-                    cy - r * 0.6,
-                    r * 0.56,
-                    r * 0.22,
+                    cx - r * 0.58,
+                    cy - r * 0.58,
+                    r * 0.58,
+                    r * 0.24,
                     1.2,
                     rgb,
                     alpha,
                 );
                 self.draw_line_alpha(
-                    cx - r * 0.36,
-                    cy + r * 0.1,
-                    cx + r * 0.36,
-                    cy + r * 0.1,
+                    cx - r * 0.32,
+                    cy + r * 0.10,
+                    cx + r * 0.32,
+                    cy + r * 0.10,
                     s,
                     rgb,
                     alpha,

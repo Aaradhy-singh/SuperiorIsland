@@ -199,11 +199,11 @@ module!(CalendarModule, "calendar", "Calendar & Weather");
 module!(LookupModule, "lookup", "Quick Lookup");
 module!(GameOverlayModule, "game-overlay", "Game Overlay");
 module!(ShelfModule, "shelf", "Shelf");
-module!(NotesModule, "notes", "Notes & Tasks");
+module!(TasksModule, "tasks", "Calendar & Quick Tasks");
 module!(TaskReminderModule, "task-reminders", "Task Reminders");
 module!(NotificationModule, "notifications", "Notifications & DND");
 module!(ControlsModule, "controls", "Controls & Night Tint");
-module!(ToolsModule, "tools", "Calculator, Converter & QR");
+module!(ToolsModule, "tools", "Color, Shot, OCR & QR");
 module!(OcrModule, "capture-ocr", "Color Picker, Shot & OCR");
 module!(LauncherModule, "launcher", "App & Settings Launcher");
 module!(LanDropModule, "lan-drop", "LAN Drop Server");
@@ -224,7 +224,7 @@ pub fn defaults() -> Vec<Box<dyn Module>> {
         Box::new(LookupModule),
         Box::new(GameOverlayModule),
         Box::new(ShelfModule),
-        Box::new(NotesModule),
+        Box::new(TasksModule),
         Box::new(TaskReminderModule),
         Box::new(NotificationModule),
         Box::new(ControlsModule),

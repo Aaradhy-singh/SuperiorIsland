@@ -13,16 +13,6 @@ pub enum AgentStatus {
     Inactive,
 }
 
-impl AgentStatus {
-    pub fn badge(self) -> &'static str {
-        match self {
-            Self::Active => "ACTIVE",
-            Self::Idle => "IDLE",
-            Self::Inactive => "OFF",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentEntry {
     pub name: String,
