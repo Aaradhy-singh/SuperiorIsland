@@ -171,33 +171,3 @@ again after restart.
 These repositories are design references only; SuperiorIsland does not copy
 their code or assets. FluentFlyout is GPL-3.0-or-later, so its implementation
 must remain separate from this MIT-licensed project.
-
-## Contributors
-
-<table>
-  <tr>
-    <td align="center" width="175">
-      <a href="https://github.com/Aaradhy-singh">
-        <img src="https://avatars.githubusercontent.com/u/76249583?s=96&v=4" width="64" height="64" alt="Aaradhy Singh"/><br />
-        <b>Aaradhy Singh</b>
-      </a><br />
-      <sub>Creator &amp; Maintainer</sub>
-    </td>
-    <td align="center" width="175">
-      <a href="https://antigravity.google">
-        <img src="assets/antigravity.svg" width="64" height="64" alt="Google Antigravity"/><br />
-        <b>Google Antigravity</b>
-      </a><br />
-      <sub>GPU / HLSL &amp; UI Architecture</sub>
-    </td>
-    <td align="center" width="175">
-      <a href="https://github.com/features/copilot">
-        <img src="https://avatars.githubusercontent.com/u/223556219?s=96&v=4" width="64" height="64" alt="GitHub Copilot"/><br />
-        <b>GitHub Copilot</b>
-      </a><br />
-      <sub>Initial MVP &amp; Core Modules</sub>
-    </td>
-  </tr>
-</table>
-
-> **Note on GitHub's right-hand Contributors sidebar:** GitHub automatically populates that sidebar strictly from registered GitHub user accounts committed on `main` (and filters out app/bot accounts). Since Google Antigravity has no standalone personal GitHub account, both AI assistants are credited here on the repository homepage and in commit `Co-authored-by:` metadata.
