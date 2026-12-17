@@ -2,18 +2,18 @@
 
 ## Phase 1: stable native shell
 
-- [x] Direct2D/DirectWrite rendering (with automatic GDI fallback on device loss + optional DWM Blur/Acrylic companion backdrop)
-- [x] layered click-through window (collapsed click-through toggle & Game HUD overlay)
-- [x] foreground-monitor positioning, dynamic idle sizing, and per-monitor DPI scaling
+- [x] Direct3D 11 + DirectComposition + HLSL pixel shader glass compositor with Direct2D/DirectWrite UI overlay, DXGI frame-latency waitable swapchain VSync pacing, and automatic `UpdateLayeredWindow` + GDI fallback
+- [x] layered/composited click-through window (collapsed click-through toggle & switchable Collapsed Pill modes: Time & Media, Telemetry HUD, Net Speed, Weather, Battery)
+- [x] foreground-monitor positioning, dynamic idle sizing, `14` DIP default top-edge spacing (`10/14/18/24` presets), and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
-- [x] VSYNC/adaptive frame pacing (monitor refresh rate + `target_fps` with zero idle loop)
+- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only while animating/active, 0% CPU when idle)
 - [x] settings persistence
 - [x] per-user startup toggle
 - [x] notification-area tray menu and Explorer restart recovery
-- [x] single-instance mutex with existing-window activation on relaunch
+- [x] single-instance mutex (checked prior to GPU/window creation) with existing-window activation on relaunch
 
-The shell now includes a `192x44` logical-pixel collapsed pill (expanding dynamically up to `280x44` for weather/DND, or shrinking to `144x30` in optional Slim-on-Maximized mode, plus a `340x52` Game HUD strip) and a `452x276` expanded panel (live scalable `85%`–`130%`) with nine tabs (`MED`, `VOL`, `CLIP`, `TMR`, `SYS`, `PLAN`, `TLS`, `FILE`, and `STYLE`), 12 color presets, privacy-safe opt-in defaults, hover-to-expand by default, direct island right-click/header Hide & Quit controls, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, shuffle/repeat toggles, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
+The shell now includes a `204x42` logical-pixel collapsed pill (expanding dynamically up to `280x42` for weather/DND, switchable across `Time & Media`, `Telemetry HUD`, `Net Speed`, `Weather`, and `Battery` modes, or shrinking to `144x30` in optional Slim-on-Maximized mode) and a `496x304` icon-first expanded panel (live scalable `85%`–`130%`, morphing smoothly with cross-fade and hover tooltips) across nine tabs (`Media`, `Volume`, `Clipboard`, `Timer`, `System`, `Plan`, `Shelf`, overflow `Tools`, `Style`), 18 HLSL-shaded themes, privacy-safe opt-in defaults, hover-to-expand by default, direct island right-click/header Hide, Pin, & Power Quit controls, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, shuffle/repeat toggles, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
 Launching the executable again signals the existing instance and reveals its
 overlay instead of silently starting another copy.
 Master volume/mute, per-app WASAPI audio session mixing, microphone mute, and 5% adjustment/mute controls use Core Audio on a separate worker.
@@ -60,11 +60,11 @@ The file shelf accepts up to four dropped paths, pasted text snippets, or pinned
 
 ## Phase 3: polish
 
-- [x] in-app palette picker with 12 modern themes (including Porcelain light mode)
+- [x] in-app palette picker with 18 HLSL-shaded themes (`Liquid Glass` default, `Aurora`, `Neon Cyber`, `Nebula`, `Prism`, `Frosted Ice`, `Porcelain` light mode, etc.)
 - [x] custom accent color picker
-- [x] colors/options/prefs/shell subpages in Style settings + live scaling (`85%`/`100%`/`115%`/`130%`) and right-click/header Hide, Pin, & Quit controls
+- [x] colors/options/prefs/shell subpages in Style settings + live scaling (`85%`/`100%`/`115%`/`130%`), top-edge gap presets (`10/14/18/24` px), collapsed pill mode switching, and right-click/header Hide, Pin, & Power Quit controls
 - [x] selectable pill, rounded-rectangle, square, notch, and floating overlay shapes
-- [x] 2nd-order physics spring animations (`Fluid`, `Bouncy`, `Snappy`, `Minimal`) with directional tab slides & sliding tab indicator
+- [x] 2nd-order physics spring animations (`Fluid`, `Bouncy`, `Snappy`, `Minimal`) with morphing cross-fade, directional tab slides & sliding tab indicator
 - [x] reduced-motion setting
 - [x] multi-monitor follow cursor and per-monitor memory
 - [x] hover-to-expand (`85` ms dwell / `240` ms leave collapse) enabled by default with legacy settings migration

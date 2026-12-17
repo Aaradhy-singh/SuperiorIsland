@@ -1,5 +1,60 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShaderEffect {
+    #[default]
+    LiquidGlass,
+    Aurora,
+    CyberGrid,
+    Nebula,
+    Prism,
+    Caustics,
+    SolarGlow,
+    MicaFrost,
+}
+
+impl ShaderEffect {
+    pub const fn shader_index(self) -> f32 {
+        match self {
+            Self::LiquidGlass => 0.0,
+            Self::Aurora => 1.0,
+            Self::CyberGrid => 2.0,
+            Self::Nebula => 3.0,
+            Self::Prism => 4.0,
+            Self::Caustics => 5.0,
+            Self::SolarGlow => 6.0,
+            Self::MicaFrost => 7.0,
+        }
+    }
+
+    pub const fn is_animated(self) -> bool {
+        matches!(
+            self,
+            Self::LiquidGlass
+                | Self::Aurora
+                | Self::CyberGrid
+                | Self::Nebula
+                | Self::Prism
+                | Self::Caustics
+                | Self::SolarGlow
+        )
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LiquidGlass => "Liquid",
+            Self::Aurora => "Aurora",
+            Self::CyberGrid => "Cyber",
+            Self::Nebula => "Nebula",
+            Self::Prism => "Prism",
+            Self::Caustics => "Caustics",
+            Self::SolarGlow => "Solar",
+            Self::MicaFrost => "Frosted",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Theme {
@@ -8,210 +63,335 @@ pub struct Theme {
     pub text: u32,
     pub muted: u32,
     pub accent: u32,
+    pub secondary: u32,
     pub success: u32,
     pub warning: u32,
+    pub effect: ShaderEffect,
+    pub glass_alpha_pct: u8,
 }
 
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            background: 0x090B10,
-            surface: 0x131722,
-            text: 0xF5F7FF,
-            muted: 0x94A0B8,
-            accent: 0x6E8BFF,
-            success: 0x4ADE80,
+            background: 0x0C1322,
+            surface: 0x16243D,
+            text: 0xF3F9FF,
+            muted: 0xA6C0DC,
+            accent: 0x56CCF2,
+            secondary: 0xA78BFA,
+            success: 0x34D399,
             warning: 0xFBBF24,
+            effect: ShaderEffect::LiquidGlass,
+            glass_alpha_pct: 84,
         }
     }
 }
 
 impl Theme {
-    pub const PRESET_NAMES: [&'static str; 12] = [
-        "obsidian",
+    pub const PRESET_NAMES: [&'static str; 18] = [
         "liquid",
-        "graphite",
+        "obsidian",
+        "aurora",
+        "cyber",
+        "nebula",
+        "prism",
+        "frosted",
+        "ocean",
+        "emerald",
+        "sunset",
+        "crimson",
+        "violet",
+        "sakura",
+        "amber",
+        "carbon",
         "nord",
         "catppuccin",
-        "tokyo",
-        "rosepine",
-        "emerald",
-        "amber",
-        "violet",
-        "crimson",
         "porcelain",
     ];
 
     pub fn named(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
-            "obsidian" | "midnight" => Some(Self::default()),
-            "liquid" | "ocean" => Some(Self {
-                background: 0x091019,
-                surface: 0x142132,
-                text: 0xF0F8FF,
-                muted: 0x92B2CC,
-                accent: 0x38BDF8,
-                success: 0x34D399,
-                warning: 0xFBBF24,
-            }),
-            "graphite" => Some(Self {
-                background: 0x121316,
-                surface: 0x202227,
-                text: 0xF5F5F7,
-                muted: 0xA1A1AA,
-                accent: 0xE2E8F0,
+            "liquid" => Some(Self::default()),
+            "obsidian" | "midnight" => Some(Self {
+                background: 0x090C14,
+                surface: 0x141A29,
+                text: 0xF5F7FF,
+                muted: 0x98A5C0,
+                accent: 0x6E8BFF,
+                secondary: 0x38BDF8,
                 success: 0x4ADE80,
                 warning: 0xFBBF24,
+                effect: ShaderEffect::LiquidGlass,
+                glass_alpha_pct: 91,
+            }),
+            "aurora" => Some(Self {
+                background: 0x061316,
+                surface: 0x0D2228,
+                text: 0xECFEFF,
+                muted: 0x8BBCC0,
+                accent: 0x2DD4BF,
+                secondary: 0xA855F7,
+                success: 0x4ADE80,
+                warning: 0xFCD34D,
+                effect: ShaderEffect::Aurora,
+                glass_alpha_pct: 92,
+            }),
+            "cyber" | "tokyo" => Some(Self {
+                background: 0x0A0A16,
+                surface: 0x15152C,
+                text: 0xF0F6FF,
+                muted: 0x949EC8,
+                accent: 0x22D3EE,
+                secondary: 0xF43F5E,
+                success: 0x34D399,
+                warning: 0xFBBF24,
+                effect: ShaderEffect::CyberGrid,
+                glass_alpha_pct: 94,
+            }),
+            "nebula" => Some(Self {
+                background: 0x0C091A,
+                surface: 0x181332,
+                text: 0xF5F3FF,
+                muted: 0xADA1CF,
+                accent: 0xC084FC,
+                secondary: 0x38BDF8,
+                success: 0x4ADE80,
+                warning: 0xFBBF24,
+                effect: ShaderEffect::Nebula,
+                glass_alpha_pct: 93,
+            }),
+            "prism" => Some(Self {
+                background: 0x0D0F18,
+                surface: 0x1A1E30,
+                text: 0xF8FAFC,
+                muted: 0x9FAAC0,
+                accent: 0x60A5FA,
+                secondary: 0xF472B6,
+                success: 0x4ADE80,
+                warning: 0xFACC15,
+                effect: ShaderEffect::Prism,
+                glass_alpha_pct: 86,
+            }),
+            "frosted" => Some(Self {
+                background: 0xE2ECF6,
+                surface: 0xF5F9FF,
+                text: 0x0F172A,
+                muted: 0x475569,
+                accent: 0x0284C7,
+                secondary: 0x6366F1,
+                success: 0x059669,
+                warning: 0xD97706,
+                effect: ShaderEffect::MicaFrost,
+                glass_alpha_pct: 88,
+            }),
+            "ocean" => Some(Self {
+                background: 0x051320,
+                surface: 0x0C2236,
+                text: 0xE0F2FE,
+                muted: 0x7FAACC,
+                accent: 0x0EA5E9,
+                secondary: 0x2DD4BF,
+                success: 0x34D399,
+                warning: 0xFBBF24,
+                effect: ShaderEffect::Caustics,
+                glass_alpha_pct: 92,
+            }),
+            "emerald" => Some(Self {
+                background: 0x061611,
+                surface: 0x0E271E,
+                text: 0xECFDF5,
+                muted: 0x8BB5A2,
+                accent: 0x10B981,
+                secondary: 0x38BDF8,
+                success: 0x4ADE80,
+                warning: 0xFBBF24,
+                effect: ShaderEffect::Caustics,
+                glass_alpha_pct: 92,
+            }),
+            "sunset" => Some(Self {
+                background: 0x180C16,
+                surface: 0x291525,
+                text: 0xFFF7ED,
+                muted: 0xCEA6AF,
+                accent: 0xFB923C,
+                secondary: 0xF43F5E,
+                success: 0x4ADE80,
+                warning: 0xFDE047,
+                effect: ShaderEffect::SolarGlow,
+                glass_alpha_pct: 92,
+            }),
+            "crimson" => Some(Self {
+                background: 0x16090E,
+                surface: 0x271018,
+                text: 0xFFF1F2,
+                muted: 0xC699A3,
+                accent: 0xFB7185,
+                secondary: 0xF97316,
+                success: 0x4ADE80,
+                warning: 0xFACC15,
+                effect: ShaderEffect::SolarGlow,
+                glass_alpha_pct: 94,
+            }),
+            "violet" => Some(Self {
+                background: 0x120B20,
+                surface: 0x201538,
+                text: 0xF5F3FF,
+                muted: 0xAFA2CC,
+                accent: 0xA855F7,
+                secondary: 0xEC4899,
+                success: 0x4ADE80,
+                warning: 0xFBBF24,
+                effect: ShaderEffect::Nebula,
+                glass_alpha_pct: 92,
+            }),
+            "sakura" | "rosepine" => Some(Self {
+                background: 0x19121B,
+                surface: 0x281D2B,
+                text: 0xFDF2F8,
+                muted: 0xC7A6B9,
+                accent: 0xF472B6,
+                secondary: 0xC084FC,
+                success: 0x4ADE80,
+                warning: 0xFCD34D,
+                effect: ShaderEffect::Aurora,
+                glass_alpha_pct: 91,
+            }),
+            "amber" => Some(Self {
+                background: 0x151109,
+                surface: 0x241D11,
+                text: 0xFFFBEB,
+                muted: 0xC4B38D,
+                accent: 0xF59E0B,
+                secondary: 0xF97316,
+                success: 0x4ADE80,
+                warning: 0xFDE047,
+                effect: ShaderEffect::SolarGlow,
+                glass_alpha_pct: 93,
+            }),
+            "carbon" | "graphite" => Some(Self {
+                background: 0x111317,
+                surface: 0x1F2229,
+                text: 0xF8FAFC,
+                muted: 0x9CA3AF,
+                accent: 0xE2E8F0,
+                secondary: 0x60A5FA,
+                success: 0x4ADE80,
+                warning: 0xFBBF24,
+                effect: ShaderEffect::MicaFrost,
+                glass_alpha_pct: 94,
             }),
             "nord" => Some(Self {
-                background: 0x1C212B,
-                surface: 0x2A3140,
+                background: 0x1A202B,
+                surface: 0x283040,
                 text: 0xECEFF4,
-                muted: 0x9AA7BE,
+                muted: 0x9BA9C0,
                 accent: 0x88C0D0,
+                secondary: 0x81A1C1,
                 success: 0xA3BE8C,
                 warning: 0xEBCB8B,
+                effect: ShaderEffect::Aurora,
+                glass_alpha_pct: 92,
             }),
             "catppuccin" => Some(Self {
                 background: 0x151521,
-                surface: 0x222336,
+                surface: 0x232438,
                 text: 0xCDD6F4,
-                muted: 0x9CA3C4,
+                muted: 0xA6ADC8,
                 accent: 0xCBA6F7,
+                secondary: 0x89DCEB,
                 success: 0xA6E3A1,
                 warning: 0xF9E2AF,
-            }),
-            "tokyo" => Some(Self {
-                background: 0x13141E,
-                surface: 0x1D2030,
-                text: 0xE0E7FF,
-                muted: 0x8E97C2,
-                accent: 0x7AA2F7,
-                success: 0x73DACA,
-                warning: 0xE0AF68,
-            }),
-            "rosepine" => Some(Self {
-                background: 0x171522,
-                surface: 0x242036,
-                text: 0xFAF4ED,
-                muted: 0xA89BBF,
-                accent: 0xEBBCBA,
-                success: 0x9CCFD8,
-                warning: 0xF6C177,
-            }),
-            "emerald" | "forest" => Some(Self {
-                background: 0x09130F,
-                surface: 0x12231B,
-                text: 0xECFDF5,
-                muted: 0x8AB8A2,
-                accent: 0x34D399,
-                success: 0x6EE7B7,
-                warning: 0xFBBF24,
-            }),
-            "amber" | "sunset" => Some(Self {
-                background: 0x16100D,
-                surface: 0x261B15,
-                text: 0xFFF7ED,
-                muted: 0xC2A291,
-                accent: 0xFB923C,
-                success: 0x4ADE80,
-                warning: 0xFACC15,
-            }),
-            "violet" | "lavender" => Some(Self {
-                background: 0x120D1D,
-                surface: 0x201733,
-                text: 0xF5F3FF,
-                muted: 0xA799CC,
-                accent: 0xC084FC,
-                success: 0x4ADE80,
-                warning: 0xFBBF24,
-            }),
-            "crimson" | "rose" => Some(Self {
-                background: 0x160C10,
-                surface: 0x28151C,
-                text: 0xFFF1F2,
-                muted: 0xC79BA4,
-                accent: 0xFB7185,
-                success: 0x4ADE80,
-                warning: 0xFBBF24,
+                effect: ShaderEffect::Nebula,
+                glass_alpha_pct: 92,
             }),
             "porcelain" | "light" => Some(Self {
-                background: 0xE7ECF4,
-                surface: 0xF9FBFF,
-                text: 0x0F172A,
-                muted: 0x5B677A,
+                background: 0xECEFF5,
+                surface: 0xFFFFFF,
+                text: 0x14171F,
+                muted: 0x5C6475,
                 accent: 0x2563EB,
-                success: 0x15803D,
-                warning: 0xB45309,
+                secondary: 0x0EA5E9,
+                success: 0x16A34A,
+                warning: 0xD97706,
+                effect: ShaderEffect::MicaFrost,
+                glass_alpha_pct: 93,
             }),
             _ => None,
         }
     }
 
-    pub fn preset_name(&self) -> Option<&'static str> {
+    pub fn preset_name(self) -> Option<&'static str> {
         Self::PRESET_NAMES
-            .into_iter()
-            .find(|name| Self::named(name).as_ref() == Some(self))
+            .iter()
+            .copied()
+            .find(|name| Self::named(name) == Some(self))
     }
 
     pub fn display_label(name: &str) -> &'static str {
         match name {
+            "liquid" => "Liquid Glass",
             "obsidian" => "Obsidian",
-            "liquid" => "Liquid",
-            "graphite" => "Graphite",
+            "aurora" => "Aurora",
+            "cyber" => "Neon Cyber",
+            "nebula" => "Nebula",
+            "prism" => "Prism",
+            "frosted" => "Frosted Ice",
+            "ocean" => "Abyss",
+            "emerald" => "Emerald",
+            "sunset" => "Sunset",
+            "crimson" => "Crimson",
+            "violet" => "Violet",
+            "sakura" => "Sakura",
+            "amber" => "Gold",
+            "carbon" => "Carbon",
             "nord" => "Nord",
             "catppuccin" => "Mocha",
-            "tokyo" => "Tokyo",
-            "rosepine" => "Rose",
-            "emerald" => "Emerald",
-            "amber" => "Amber",
-            "violet" => "Violet",
-            "crimson" => "Crimson",
             "porcelain" => "Porcelain",
             _ => "Custom",
         }
     }
 
     pub fn is_light(self) -> bool {
-        let r = ((self.surface >> 16) & 0xFF) as f32;
-        let g = ((self.surface >> 8) & 0xFF) as f32;
-        let b = (self.surface & 0xFF) as f32;
-        (0.299 * r + 0.587 * g + 0.114 * b) >= 148.0
+        let r = (self.background >> 16) & 0xFF;
+        let g = (self.background >> 8) & 0xFF;
+        let b = self.background & 0xFF;
+        (r * 299 + g * 587 + b * 114) / 1000 > 140
+    }
+
+    pub fn glass_alpha(self) -> f32 {
+        (self.glass_alpha_pct.clamp(65, 98) as f32) / 100.0
     }
 
     pub fn top_grad_rgb(self) -> u32 {
         if self.is_light() {
-            Self::mix_rgb(self.surface, 0xFFFFFF, 0.35)
+            Self::mix_rgb(self.surface, 0xFFFFFF, 0.25)
         } else {
-            Self::mix_rgb(self.surface, self.text, 0.06)
+            Self::mix_rgb(self.surface, self.accent, 0.14)
         }
     }
 
     pub fn card_rgb(self) -> u32 {
         if self.is_light() {
-            Self::mix_rgb(self.background, 0xFFFFFF, 0.45)
+            Self::mix_rgb(self.background, 0xFFFFFF, 0.72)
         } else {
-            Self::mix_rgb(self.background, self.text, 0.05)
+            Self::mix_rgb(self.surface, 0xFFFFFF, 0.05)
         }
     }
 
     pub fn border_rgb(self) -> u32 {
         if self.is_light() {
-            Self::mix_rgb(self.surface, self.text, 0.16)
+            Self::mix_rgb(self.muted, 0xFFFFFF, 0.48)
         } else {
-            Self::mix_rgb(self.surface, 0xFFFFFF, 0.16)
+            Self::mix_rgb(self.surface, 0xFFFFFF, 0.18)
         }
     }
 
-    pub fn contrast_fg(bg: u32) -> u32 {
-        let r = ((bg >> 16) & 0xFF) as f32;
-        let g = ((bg >> 8) & 0xFF) as f32;
-        let b = (bg & 0xFF) as f32;
-        if (0.299 * r + 0.587 * g + 0.114 * b) >= 156.0 {
-            0x0B0E14
-        } else {
-            0xF8FAFC
-        }
+    pub fn contrast_fg(bg_rgb: u32) -> u32 {
+        let r = (bg_rgb >> 16) & 0xFF;
+        let g = (bg_rgb >> 8) & 0xFF;
+        let b = bg_rgb & 0xFF;
+        let luma = (r * 299 + g * 587 + b * 114) / 1000;
+        if luma > 152 { 0x0B0E14 } else { 0xFFFFFF }
     }
 
     pub fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
@@ -231,29 +411,33 @@ impl Theme {
 
 #[cfg(test)]
 mod tests {
-    use super::Theme;
+    use super::{ShaderEffect, Theme};
 
     #[test]
     fn named_themes_are_available_case_insensitively_and_unknown_names_are_rejected() {
-        assert_eq!(Theme::named("obsidian").unwrap().accent, 0x6E8BFF);
-        assert_eq!(Theme::named("midnight").unwrap().accent, 0x6E8BFF);
-        assert_eq!(Theme::named("ocean").unwrap().accent, 0x38BDF8);
-        assert_eq!(Theme::named("CATPPUCCIN").unwrap().accent, 0xCBA6F7);
-        assert_eq!(
-            Theme::named("light").unwrap().preset_name(),
-            Some("porcelain")
-        );
+        assert_eq!(Theme::PRESET_NAMES.len(), 18);
+        for name in Theme::PRESET_NAMES {
+            let theme = Theme::named(name).unwrap();
+            assert_eq!(theme.preset_name(), Some(name));
+            assert_eq!(Theme::named(&name.to_ascii_uppercase()), Some(theme));
+        }
+        assert_eq!(Theme::named("midnight"), Theme::named("obsidian"));
+        assert_eq!(Theme::named("graphite"), Theme::named("carbon"));
         assert!(Theme::named("porcelain").unwrap().is_light());
-        assert!(!Theme::named("obsidian").unwrap().is_light());
-        assert_eq!(Theme::PRESET_NAMES.len(), 12);
-        assert!(Theme::PRESET_NAMES.len() >= 10);
-        assert!(Theme::named("unknown").is_none());
+        assert_eq!(
+            Theme::named("liquid").unwrap().effect,
+            ShaderEffect::LiquidGlass
+        );
+        assert_eq!(Theme::named("aurora").unwrap().effect, ShaderEffect::Aurora);
+        assert_eq!(Theme::named("unknown-theme"), None);
     }
 
     #[test]
     fn older_theme_files_use_defaults_for_missing_colors() {
-        let theme: Theme = serde_json::from_str(r#"{"accent": 1193046}"#).unwrap();
-        assert_eq!(theme.accent, 0x123456);
-        assert_eq!(theme.surface, Theme::default().surface);
+        let theme: Theme = serde_json::from_str(r#"{"accent":123456}"#).unwrap();
+        assert_eq!(theme.accent, 123456);
+        assert_eq!(theme.background, Theme::default().background);
+        assert_eq!(theme.text, Theme::default().text);
+        assert_eq!(theme.effect, ShaderEffect::LiquidGlass);
     }
 }

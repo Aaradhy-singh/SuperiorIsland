@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::io::Write;
-use std::mem::size_of;
+use std::mem::{ManuallyDrop, size_of};
 use std::path::Path;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{COLORREF, POINT, RECT};
@@ -12,10 +12,12 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Brush,
-    ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry, ID2D1StrokeStyle,
+    D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget,
+    ID2D1Factory, ID2D1Geometry, ID2D1Layer, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -126,14 +128,46 @@ impl SpringValue {
     }
 }
 
+pub struct DWriteBundle {
+    _dwrite: IDWriteFactory,
+    pub body_format: IDWriteTextFormat,
+    pub title_format: IDWriteTextFormat,
+    pub caption_format: IDWriteTextFormat,
+    pub button_format: IDWriteTextFormat,
+    pub micro_format: IDWriteTextFormat,
+}
+
+impl DWriteBundle {
+    pub fn try_create() -> Option<Self> {
+        unsafe {
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+            let title_format =
+                create_text_format(&dwrite, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
+            let body_format = create_text_format(&dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+            let caption_format =
+                create_text_format(&dwrite, 9.5, DWRITE_FONT_WEIGHT_MEDIUM, false)?;
+            let button_format =
+                create_text_format(&dwrite, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
+            let micro_format =
+                create_text_format(&dwrite, 9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
+            Some(Self {
+                _dwrite: dwrite,
+                body_format,
+                title_format,
+                caption_format,
+                button_format,
+                micro_format,
+            })
+        }
+    }
+}
+
 struct D2dResources {
     factory: ID2D1Factory,
-    _dwrite: IDWriteFactory,
-    target: ID2D1DCRenderTarget,
-    body_format: IDWriteTextFormat,
-    title_format: IDWriteTextFormat,
-    caption_format: IDWriteTextFormat,
-    button_format: IDWriteTextFormat,
+    dc_target: ID2D1DCRenderTarget,
+    render_target: ID2D1RenderTarget,
+    solid_brush: ID2D1SolidColorBrush,
+    fonts: DWriteBundle,
 }
 
 impl D2dResources {
@@ -141,7 +175,7 @@ impl D2dResources {
         unsafe {
             let factory: ID2D1Factory =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+            let fonts = DWriteBundle::try_create()?;
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -153,23 +187,18 @@ impl D2dResources {
                 usage: D2D1_RENDER_TARGET_USAGE_NONE,
                 minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
             };
-            let target = factory.CreateDCRenderTarget(&props).ok()?;
-            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let title_format =
-                create_text_format(&dwrite, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-            let body_format = create_text_format(&dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL, false)?;
-            let caption_format =
-                create_text_format(&dwrite, 9.5, DWRITE_FONT_WEIGHT_MEDIUM, false)?;
-            let button_format =
-                create_text_format(&dwrite, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
+            let dc_target = factory.CreateDCRenderTarget(&props).ok()?;
+            dc_target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let render_target: ID2D1RenderTarget = dc_target.cast().ok()?;
+            let solid_brush = render_target
+                .CreateSolidColorBrush(&color_f(0xFFFFFF), None)
+                .ok()?;
             Some(Self {
                 factory,
-                _dwrite: dwrite,
-                target,
-                body_format,
-                title_format,
-                caption_format,
-                button_format,
+                dc_target,
+                render_target,
+                solid_brush,
+                fonts,
             })
         }
     }
@@ -228,11 +257,11 @@ impl Renderer {
                 bottom: px_h,
             };
             unsafe {
-                d2d.target.SetDpi(dpi as f32, dpi as f32);
-                if d2d.target.BindDC(dc, &bind_rect).is_ok() {
-                    d2d.target.BeginDraw();
-                    d2d.target.SetTransform(&Matrix3x2::identity());
-                    d2d.target.Clear(Some(&D2D1_COLOR_F {
+                d2d.dc_target.SetDpi(dpi as f32, dpi as f32);
+                if d2d.dc_target.BindDC(dc, &bind_rect).is_ok() {
+                    d2d.render_target.BeginDraw();
+                    d2d.render_target.SetTransform(&Matrix3x2::identity());
+                    d2d.render_target.Clear(Some(&D2D1_COLOR_F {
                         r: 0.0,
                         g: 0.0,
                         b: 0.0,
@@ -241,18 +270,17 @@ impl Renderer {
                     {
                         let mut surface = DrawSurface::D2d {
                             factory: &d2d.factory,
-                            target: &d2d.target,
-                            body_format: &d2d.body_format,
-                            title_format: &d2d.title_format,
-                            caption_format: &d2d.caption_format,
-                            button_format: &d2d.button_format,
+                            target: &d2d.render_target,
+                            solid_brush: &d2d.solid_brush,
+                            fonts: &d2d.fonts,
                             origin_x: 0.0,
                             origin_y: 0.0,
                             clip_depth: 0,
+                            layer_depth: 0,
                         };
                         draw(&mut surface);
                     }
-                    match d2d.target.EndDraw(None, None) {
+                    match d2d.render_target.EndDraw(None, None) {
                         Ok(()) => return "Direct2D+DirectWrite",
                         Err(err) if err.code() == D2DERR_RECREATE_TARGET_CODE => {
                             self.d2d = None;
@@ -341,16 +369,59 @@ pub enum VectorIcon {
     Play,
     Pause,
     Next,
+    Shuffle,
+    Repeat,
+    Lyrics,
     Pin,
     Hide,
     Close,
+    Palette,
+    Resize,
+    ModeClock,
+    ModeNet,
+    ModeCpu,
+    ModeWeather,
+    ModeBattery,
+    VolDown,
+    VolUp,
+    VolMute,
+    Mic,
+    MicOff,
+    BrightDown,
+    BrightUp,
+    Wifi,
+    Bluetooth,
+    NightTint,
+    FocusMoon,
+    Search,
+    Trash,
+    Copy,
+    PinSmall,
+    ImageIcon,
+    Reset,
+    LapFlag,
+    Plus,
+    Minus,
+    Refresh,
+    EditNote,
+    Check,
+    PowerExit,
+    Startup,
+    WifiDrop,
+    QrCode,
+    CameraShot,
+    ColorPicker,
+    CalcIcon,
+    SwapUnits,
+    ChevronLeft,
+    ChevronRight,
+    OverflowDots,
     TabMedia,
     TabVolume,
     TabClip,
     TabTimer,
     TabSystem,
     TabPlan,
-    TabTools,
     TabShelf,
     TabStyle,
 }
@@ -358,14 +429,13 @@ pub enum VectorIcon {
 pub enum DrawSurface<'a> {
     D2d {
         factory: &'a ID2D1Factory,
-        target: &'a ID2D1DCRenderTarget,
-        body_format: &'a IDWriteTextFormat,
-        title_format: &'a IDWriteTextFormat,
-        caption_format: &'a IDWriteTextFormat,
-        button_format: &'a IDWriteTextFormat,
+        target: &'a ID2D1RenderTarget,
+        solid_brush: &'a ID2D1SolidColorBrush,
+        fonts: &'a DWriteBundle,
         origin_x: f32,
         origin_y: f32,
         clip_depth: usize,
+        layer_depth: usize,
     },
     Gdi {
         dc: HDC,
@@ -471,7 +541,61 @@ impl DrawSurface<'_> {
         }
     }
 
-    pub fn push_clip_translate(&mut self, x: f32, y: f32, w: f32, h: f32, slide_dx: f32) {
+    pub fn push_alpha_layer(&mut self, opacity: f32, x: f32, y: f32, w: f32, h: f32) {
+        if let Self::D2d {
+            target,
+            layer_depth,
+            ..
+        } = self
+        {
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: D2D_RECT_F {
+                    left: x,
+                    top: y,
+                    right: x + w.max(1.0),
+                    bottom: y + h.max(1.0),
+                },
+                geometricMask: ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: opacity.clamp(0.0, 1.0),
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: Default::default(),
+            };
+            unsafe {
+                target.PushLayer(&params, None::<&ID2D1Layer>);
+            }
+            *layer_depth += 1;
+        }
+    }
+
+    pub fn pop_alpha_layer(&mut self) {
+        if let Self::D2d {
+            target,
+            layer_depth,
+            ..
+        } = self
+            && *layer_depth > 0
+        {
+            unsafe {
+                target.PopLayer();
+            }
+            *layer_depth -= 1;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_clip_scale_translate(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        cx: f32,
+        cy: f32,
+        scale: f32,
+        slide_dx: f32,
+    ) {
         match self {
             Self::D2d {
                 target,
@@ -485,18 +609,32 @@ impl DrawSurface<'_> {
                 let clip = D2D_RECT_F {
                     left: x,
                     top: y,
-                    right: x + w,
-                    bottom: y + h,
+                    right: x + w.max(1.0),
+                    bottom: y + h.max(1.0),
                 };
                 target.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 *clip_depth += 1;
-                let slide_mat = Matrix3x2::translation(*origin_x + slide_dx, *origin_y);
-                target.SetTransform(&slide_mat);
+                let s = scale.clamp(0.5, 1.5);
+                let tx = *origin_x + cx * (1.0 - s) + slide_dx;
+                let ty = *origin_y + cy * (1.0 - s);
+                let mat = Matrix3x2 {
+                    M11: s,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: s,
+                    M31: tx,
+                    M32: ty,
+                };
+                target.SetTransform(&mat);
             },
             Self::Gdi { dx, .. } => {
                 *dx += slide_dx.round() as i32;
             }
         }
+    }
+
+    pub fn push_clip_translate(&mut self, x: f32, y: f32, w: f32, h: f32, slide_dx: f32) {
+        self.push_clip_scale_translate(x, y, w, h, 0.0, 0.0, 1.0, slide_dx);
     }
 
     pub fn pop_clip_translate(&mut self, prev_slide_dx: f32) {
@@ -650,19 +788,21 @@ impl DrawSurface<'_> {
             return;
         }
         match self {
-            Self::D2d { target, .. } => unsafe {
-                let target = *target;
+            Self::D2d {
+                target,
+                solid_brush,
+                ..
+            } => unsafe {
                 let color = color_f_alpha(rgb, alpha);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let rect = D2D_RECT_F {
-                        left: x,
-                        top: y,
-                        right: x + width,
-                        bottom: y + height,
-                    };
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.FillRectangle(&rect, &brush_base);
-                }
+                solid_brush.SetColor(&color);
+                let rect = D2D_RECT_F {
+                    left: x,
+                    top: y,
+                    right: x + width,
+                    bottom: y + height,
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.FillRectangle(&rect, &brush_base);
             },
             Self::Gdi {
                 dc, dpi, dx, dy, ..
@@ -718,23 +858,25 @@ impl DrawSurface<'_> {
         }
         let r = radius.min(width * 0.5).min(height * 0.5).max(0.0);
         match self {
-            Self::D2d { target, .. } => unsafe {
-                let target = *target;
+            Self::D2d {
+                target,
+                solid_brush,
+                ..
+            } => unsafe {
                 let color = color_f_alpha(rgb, alpha);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let rounded = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: x,
-                            top: y,
-                            right: x + width,
-                            bottom: y + height,
-                        },
-                        radiusX: r,
-                        radiusY: r,
-                    };
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.FillRoundedRectangle(&rounded, &brush_base);
-                }
+                solid_brush.SetColor(&color);
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: x,
+                        top: y,
+                        right: x + width,
+                        bottom: y + height,
+                    },
+                    radiusX: r,
+                    radiusY: r,
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.FillRoundedRectangle(&rounded, &brush_base);
             },
             Self::Gdi {
                 dc, dpi, dx, dy, ..
@@ -936,34 +1078,32 @@ impl DrawSurface<'_> {
         match self {
             Self::D2d {
                 target,
-                body_format,
-                title_format,
+                solid_brush,
+                fonts,
                 ..
             } => unsafe {
-                let target = *target;
                 let color = color_f(rgb);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let rect = D2D_RECT_F {
-                        left: x as f32,
-                        top: y as f32,
-                        right: (x + max_width.max(40)) as f32,
-                        bottom: (y + 24) as f32,
-                    };
-                    let fmt = if title_style {
-                        *title_format
-                    } else {
-                        *body_format
-                    };
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.DrawText(
-                        &units,
-                        fmt,
-                        &rect,
-                        &brush_base,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
+                solid_brush.SetColor(&color);
+                let rect = D2D_RECT_F {
+                    left: x as f32,
+                    top: y as f32,
+                    right: (x + max_width.max(40)) as f32,
+                    bottom: (y + 24) as f32,
+                };
+                let fmt = if title_style {
+                    &fonts.title_format
+                } else {
+                    &fonts.body_format
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.DrawText(
+                    &units,
+                    fmt,
+                    &rect,
+                    &brush_base,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             },
             Self::Gdi {
                 dc,
@@ -998,28 +1138,27 @@ impl DrawSurface<'_> {
         match self {
             Self::D2d {
                 target,
-                caption_format,
+                solid_brush,
+                fonts,
                 ..
             } => unsafe {
-                let target = *target;
                 let color = color_f(rgb);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let rect = D2D_RECT_F {
-                        left: x as f32,
-                        top: y as f32,
-                        right: (x + width.max(20)) as f32,
-                        bottom: (y + 18) as f32,
-                    };
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.DrawText(
-                        &units,
-                        *caption_format,
-                        &rect,
-                        &brush_base,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
+                solid_brush.SetColor(&color);
+                let rect = D2D_RECT_F {
+                    left: x as f32,
+                    top: y as f32,
+                    right: (x + width.max(20)) as f32,
+                    bottom: (y + 18) as f32,
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.DrawText(
+                    &units,
+                    &fonts.caption_format,
+                    &rect,
+                    &brush_base,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             },
             Self::Gdi { .. } => self.draw_text(text, x, y, width, rgb, false),
         }
@@ -1034,7 +1173,34 @@ impl DrawSurface<'_> {
         height: i32,
         rgb: u32,
     ) {
-        self.draw_centered_text(text, x, y, width, height, rgb);
+        let units = text.encode_utf16().collect::<Vec<_>>();
+        match self {
+            Self::D2d {
+                target,
+                solid_brush,
+                fonts,
+                ..
+            } => unsafe {
+                let color = color_f(rgb);
+                solid_brush.SetColor(&color);
+                let rect = D2D_RECT_F {
+                    left: x as f32,
+                    top: y as f32,
+                    right: (x + width) as f32,
+                    bottom: (y + height) as f32,
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.DrawText(
+                    &units,
+                    &fonts.micro_format,
+                    &rect,
+                    &brush_base,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            },
+            Self::Gdi { .. } => self.draw_centered_text(text, x, y, width, height, rgb),
+        }
     }
 
     pub fn draw_centered_text(
@@ -1050,28 +1216,27 @@ impl DrawSurface<'_> {
         match self {
             Self::D2d {
                 target,
-                button_format,
+                solid_brush,
+                fonts,
                 ..
             } => unsafe {
-                let target = *target;
                 let color = color_f(rgb);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let rect = D2D_RECT_F {
-                        left: x as f32,
-                        top: y as f32,
-                        right: (x + width) as f32,
-                        bottom: (y + height) as f32,
-                    };
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.DrawText(
-                        &units,
-                        *button_format,
-                        &rect,
-                        &brush_base,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
+                solid_brush.SetColor(&color);
+                let rect = D2D_RECT_F {
+                    left: x as f32,
+                    top: y as f32,
+                    right: (x + width) as f32,
+                    bottom: (y + height) as f32,
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.DrawText(
+                    &units,
+                    &fonts.button_format,
+                    &rect,
+                    &brush_base,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             },
             Self::Gdi {
                 dc,
@@ -1218,29 +1383,31 @@ impl DrawSurface<'_> {
         }
         let r = radius.min(width * 0.5).min(height * 0.5).max(0.0);
         match self {
-            Self::D2d { target, .. } => unsafe {
-                let target = *target;
+            Self::D2d {
+                target,
+                solid_brush,
+                ..
+            } => unsafe {
                 let color = color_f_alpha(rgb, alpha);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let inset = stroke_width * 0.5;
-                    let rounded = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: x + inset,
-                            top: y + inset,
-                            right: x + width - inset,
-                            bottom: y + height - inset,
-                        },
-                        radiusX: r,
-                        radiusY: r,
-                    };
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.DrawRoundedRectangle(
-                        &rounded,
-                        &brush_base,
-                        stroke_width,
-                        None::<&ID2D1StrokeStyle>,
-                    );
-                }
+                solid_brush.SetColor(&color);
+                let inset = stroke_width * 0.5;
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: x + inset,
+                        top: y + inset,
+                        right: x + width - inset,
+                        bottom: y + height - inset,
+                    },
+                    radiusX: r,
+                    radiusY: r,
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.DrawRoundedRectangle(
+                    &rounded,
+                    &brush_base,
+                    stroke_width,
+                    None::<&ID2D1StrokeStyle>,
+                );
             },
             Self::Gdi {
                 dc, dpi, dx, dy, ..
@@ -1274,18 +1441,20 @@ impl DrawSurface<'_> {
             return;
         }
         match self {
-            Self::D2d { target, .. } => unsafe {
-                let target = *target;
+            Self::D2d {
+                target,
+                solid_brush,
+                ..
+            } => unsafe {
                 let color = color_f_alpha(rgb, alpha);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let ellipse = D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: cx, y: cy },
-                        radiusX: radius,
-                        radiusY: radius,
-                    };
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.FillEllipse(&ellipse, &brush_base);
-                }
+                solid_brush.SetColor(&color);
+                let ellipse = D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.FillEllipse(&ellipse, &brush_base);
             },
             Self::Gdi {
                 dc, dpi, dx, dy, ..
@@ -1338,19 +1507,21 @@ impl DrawSurface<'_> {
             return;
         }
         match self {
-            Self::D2d { target, .. } => unsafe {
-                let target = *target;
+            Self::D2d {
+                target,
+                solid_brush,
+                ..
+            } => unsafe {
                 let color = color_f_alpha(rgb, alpha);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.DrawLine(
-                        D2D_POINT_2F { x: x1, y: y1 },
-                        D2D_POINT_2F { x: x2, y: y2 },
-                        &brush_base,
-                        stroke_width.max(1.0),
-                        None::<&ID2D1StrokeStyle>,
-                    );
-                }
+                solid_brush.SetColor(&color);
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.DrawLine(
+                    D2D_POINT_2F { x: x1, y: y1 },
+                    D2D_POINT_2F { x: x2, y: y2 },
+                    &brush_base,
+                    stroke_width.max(1.0),
+                    None::<&ID2D1StrokeStyle>,
+                );
             },
             Self::Gdi {
                 dc, dpi, dx, dy, ..
@@ -1394,23 +1565,25 @@ impl DrawSurface<'_> {
             return;
         }
         match self {
-            Self::D2d { target, .. } => unsafe {
-                let target = *target;
+            Self::D2d {
+                target,
+                solid_brush,
+                ..
+            } => unsafe {
                 let color = color_f_alpha(rgb, alpha);
-                if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
-                    let ellipse = D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: cx, y: cy },
-                        radiusX: radius,
-                        radiusY: radius,
-                    };
-                    let brush_base: ID2D1Brush = brush.cast().unwrap();
-                    target.DrawEllipse(
-                        &ellipse,
-                        &brush_base,
-                        stroke_width,
-                        None::<&ID2D1StrokeStyle>,
-                    );
-                }
+                solid_brush.SetColor(&color);
+                let ellipse = D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                target.DrawEllipse(
+                    &ellipse,
+                    &brush_base,
+                    stroke_width,
+                    None::<&ID2D1StrokeStyle>,
+                );
             },
             Self::Gdi {
                 dc, dpi, dx, dy, ..
@@ -1442,10 +1615,11 @@ impl DrawSurface<'_> {
         }
         match self {
             Self::D2d {
-                factory, target, ..
+                factory,
+                target,
+                solid_brush,
+                ..
             } => unsafe {
-                let factory = *factory;
-                let target = *target;
                 if let Ok(geom) = factory.CreatePathGeometry()
                     && let Ok(sink) = geom.Open()
                 {
@@ -1467,12 +1641,10 @@ impl DrawSurface<'_> {
                         },
                     ]);
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    if sink.Close().is_ok()
-                        && let Ok(brush) =
-                            target.CreateSolidColorBrush(&color_f_alpha(rgb, alpha), None)
-                    {
+                    if sink.Close().is_ok() {
+                        solid_brush.SetColor(&color_f_alpha(rgb, alpha));
                         let g: ID2D1Geometry = geom.cast().unwrap();
-                        let b: ID2D1Brush = brush.cast().unwrap();
+                        let b: ID2D1Brush = solid_brush.cast().unwrap();
                         target.FillGeometry(&g, &b, None);
                     }
                 }
@@ -1625,11 +1797,692 @@ impl DrawSurface<'_> {
                     alpha,
                 );
             }
-            VectorIcon::TabStyle => {
+            VectorIcon::Shuffle => {
+                self.draw_line_alpha(
+                    cx - r * 0.65,
+                    cy - r * 0.35,
+                    cx + r * 0.65,
+                    cy + r * 0.35,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.65,
+                    cy + r * 0.35,
+                    cx + r * 0.65,
+                    cy - r * 0.35,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx + r * 0.55, cy - r * 0.35, r * 0.16, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.55, cy + r * 0.35, r * 0.16, rgb, alpha);
+            }
+            VectorIcon::Repeat => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.65,
+                    cy - r * 0.42,
+                    r * 1.3,
+                    r * 0.84,
+                    3.0,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx + r * 0.58, cy - r * 0.4, r * 0.14, rgb, alpha);
+            }
+            VectorIcon::Lyrics => {
+                self.draw_line_alpha(
+                    cx - r * 0.55,
+                    cy - r * 0.38,
+                    cx + r * 0.55,
+                    cy - r * 0.38,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(cx - r * 0.55, cy, cx + r * 0.3, cy, s, rgb, alpha);
+                self.draw_line_alpha(
+                    cx - r * 0.55,
+                    cy + r * 0.38,
+                    cx + r * 0.55,
+                    cy + r * 0.38,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::Palette | VectorIcon::TabStyle => {
                 self.draw_circle_alpha(cx, cy, r * 0.7, s, rgb, alpha);
                 self.fill_circle_alpha(cx - r * 0.22, cy - r * 0.15, r * 0.16, rgb, alpha);
                 self.fill_circle_alpha(cx + r * 0.22, cy - r * 0.1, r * 0.16, rgb, alpha);
                 self.fill_circle_alpha(cx, cy + r * 0.26, r * 0.16, rgb, alpha);
+            }
+            VectorIcon::Resize => {
+                self.draw_line_alpha(
+                    cx - r * 0.5,
+                    cy + r * 0.5,
+                    cx + r * 0.5,
+                    cy - r * 0.5,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.05,
+                    cy - r * 0.5,
+                    cx + r * 0.5,
+                    cy - r * 0.5,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.5,
+                    cy - r * 0.5,
+                    cx + r * 0.5,
+                    cy - r * 0.05,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::ModeClock => {
+                self.draw_circle_alpha(cx, cy, r * 0.65, s, rgb, alpha);
+                self.draw_line_alpha(cx, cy, cx, cy - r * 0.35, s, rgb, alpha);
+                self.draw_line_alpha(cx, cy, cx + r * 0.3, cy + r * 0.12, s, rgb, alpha);
+            }
+            VectorIcon::ModeNet => {
+                self.draw_line_alpha(
+                    cx - r * 0.28,
+                    cy + r * 0.4,
+                    cx - r * 0.28,
+                    cy - r * 0.45,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.28,
+                    cy - r * 0.4,
+                    cx + r * 0.28,
+                    cy + r * 0.45,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx - r * 0.28, cy - r * 0.45, r * 0.16, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.28, cy + r * 0.45, r * 0.16, rgb, alpha);
+            }
+            VectorIcon::ModeCpu => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.48,
+                    cy - r * 0.48,
+                    r * 0.96,
+                    r * 0.96,
+                    2.0,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_rounded_rect_f(
+                    cx - r * 0.22,
+                    cy - r * 0.22,
+                    r * 0.44,
+                    r * 0.44,
+                    1.0,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::ModeWeather => {
+                self.draw_circle_alpha(cx - r * 0.18, cy - r * 0.22, r * 0.32, s, rgb, alpha);
+                self.fill_rounded_rect_f(
+                    cx - r * 0.45,
+                    cy,
+                    r * 1.05,
+                    r * 0.44,
+                    r * 0.22,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::ModeBattery => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.65,
+                    cy - r * 0.38,
+                    r * 1.18,
+                    r * 0.76,
+                    2.0,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_rounded_rect_f(
+                    cx - r * 0.48,
+                    cy - r * 0.2,
+                    r * 0.72,
+                    r * 0.4,
+                    1.0,
+                    rgb,
+                    alpha,
+                );
+                self.fill_rounded_rect_f(
+                    cx + r * 0.56,
+                    cy - r * 0.16,
+                    r * 0.15,
+                    r * 0.32,
+                    1.0,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::VolDown | VectorIcon::Minus => {
+                self.draw_line_alpha(cx - r * 0.5, cy, cx + r * 0.5, cy, s * 1.2, rgb, alpha);
+            }
+            VectorIcon::VolUp | VectorIcon::Plus => {
+                self.draw_line_alpha(cx - r * 0.5, cy, cx + r * 0.5, cy, s * 1.2, rgb, alpha);
+                self.draw_line_alpha(cx, cy - r * 0.5, cx, cy + r * 0.5, s * 1.2, rgb, alpha);
+            }
+            VectorIcon::VolMute => {
+                self.fill_triangle(
+                    [
+                        (cx - r * 0.6, cy - r * 0.25),
+                        (cx - r * 0.02, cy - r * 0.55),
+                        (cx - r * 0.02, cy + r * 0.55),
+                    ],
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.22,
+                    cy - r * 0.28,
+                    cx + r * 0.62,
+                    cy + r * 0.28,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.62,
+                    cy - r * 0.28,
+                    cx + r * 0.22,
+                    cy + r * 0.28,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::Mic => {
+                self.fill_rounded_rect_f(
+                    cx - r * 0.22,
+                    cy - r * 0.58,
+                    r * 0.44,
+                    r * 0.72,
+                    r * 0.22,
+                    rgb,
+                    alpha,
+                );
+                self.draw_circle_alpha(cx, cy - r * 0.06, r * 0.46, s, rgb, alpha);
+                self.draw_line_alpha(cx, cy + r * 0.4, cx, cy + r * 0.72, s, rgb, alpha);
+            }
+            VectorIcon::MicOff => {
+                self.fill_rounded_rect_f(
+                    cx - r * 0.22,
+                    cy - r * 0.58,
+                    r * 0.44,
+                    r * 0.72,
+                    r * 0.22,
+                    rgb,
+                    alpha * 0.75,
+                );
+                self.draw_line_alpha(cx, cy + r * 0.36, cx, cy + r * 0.72, s, rgb, alpha * 0.75);
+                self.draw_line_alpha(
+                    cx - r * 0.58,
+                    cy - r * 0.52,
+                    cx + r * 0.58,
+                    cy + r * 0.52,
+                    s * 1.25,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::BrightDown => {
+                self.draw_circle_alpha(cx, cy, r * 0.34, s * 1.05, rgb, alpha);
+                self.fill_circle_alpha(cx, cy - r * 0.64, r * 0.08, rgb, alpha * 0.7);
+                self.fill_circle_alpha(cx, cy + r * 0.64, r * 0.08, rgb, alpha * 0.7);
+                self.fill_circle_alpha(cx - r * 0.64, cy, r * 0.08, rgb, alpha * 0.7);
+                self.fill_circle_alpha(cx + r * 0.64, cy, r * 0.08, rgb, alpha * 0.7);
+            }
+            VectorIcon::BrightUp => {
+                self.fill_circle_alpha(cx, cy, r * 0.32, rgb, alpha);
+                for i in 0..8 {
+                    let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                    let dx = angle.cos();
+                    let dy = angle.sin();
+                    self.draw_line_alpha(
+                        cx + dx * r * 0.48,
+                        cy + dy * r * 0.48,
+                        cx + dx * r * 0.78,
+                        cy + dy * r * 0.78,
+                        s * 1.1,
+                        rgb,
+                        alpha,
+                    );
+                }
+            }
+            VectorIcon::Wifi | VectorIcon::WifiDrop => {
+                self.fill_circle_alpha(cx, cy + r * 0.42, r * 0.16, rgb, alpha);
+                self.draw_line_alpha(
+                    cx - r * 0.36,
+                    cy + r * 0.08,
+                    cx,
+                    cy - r * 0.15,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx,
+                    cy - r * 0.15,
+                    cx + r * 0.36,
+                    cy + r * 0.08,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.62,
+                    cy - r * 0.22,
+                    cx,
+                    cy - r * 0.52,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx,
+                    cy - r * 0.52,
+                    cx + r * 0.62,
+                    cy - r * 0.22,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::Bluetooth => {
+                self.draw_line_alpha(cx, cy - r * 0.62, cx, cy + r * 0.62, s, rgb, alpha);
+                self.draw_line_alpha(
+                    cx,
+                    cy - r * 0.62,
+                    cx + r * 0.42,
+                    cy - r * 0.22,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.42,
+                    cy - r * 0.22,
+                    cx - r * 0.38,
+                    cy + r * 0.32,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx,
+                    cy + r * 0.62,
+                    cx + r * 0.42,
+                    cy + r * 0.22,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.42,
+                    cy + r * 0.22,
+                    cx - r * 0.38,
+                    cy - r * 0.32,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::NightTint => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.66,
+                    cy - r * 0.48,
+                    r * 1.32,
+                    r * 0.9,
+                    2.2,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx, cy - r * 0.03, r * 0.24, rgb, alpha);
+                self.draw_line_alpha(
+                    cx - r * 0.32,
+                    cy + r * 0.62,
+                    cx + r * 0.32,
+                    cy + r * 0.62,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::FocusMoon => {
+                self.fill_circle_alpha(cx - r * 0.08, cy, r * 0.56, rgb, alpha);
+                self.fill_circle_alpha(
+                    cx + r * 0.28,
+                    cy - r * 0.2,
+                    r * 0.42,
+                    0x090C14,
+                    alpha * 0.9,
+                );
+            }
+            VectorIcon::Search => {
+                self.draw_circle_alpha(cx - r * 0.12, cy - r * 0.12, r * 0.42, s, rgb, alpha);
+                self.draw_line_alpha(
+                    cx + r * 0.18,
+                    cy + r * 0.18,
+                    cx + r * 0.58,
+                    cy + r * 0.58,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::Trash => {
+                self.draw_line_alpha(
+                    cx - r * 0.55,
+                    cy - r * 0.38,
+                    cx + r * 0.55,
+                    cy - r * 0.38,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_rounded_rect_f(
+                    cx - r * 0.4,
+                    cy - r * 0.35,
+                    r * 0.8,
+                    r * 0.9,
+                    1.5,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::Copy => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.45,
+                    cy - r * 0.45,
+                    r * 0.65,
+                    r * 0.72,
+                    1.5,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_rounded_rect_f(
+                    cx - r * 0.15,
+                    cy - r * 0.18,
+                    r * 0.65,
+                    r * 0.72,
+                    1.5,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::PinSmall => {
+                self.draw_circle_alpha(cx, cy - r * 0.2, r * 0.32, s, rgb, alpha);
+                self.draw_line_alpha(cx, cy + r * 0.12, cx, cy + r * 0.65, s, rgb, alpha);
+            }
+            VectorIcon::ImageIcon | VectorIcon::CameraShot => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.6,
+                    cy - r * 0.45,
+                    r * 1.2,
+                    r * 0.9,
+                    2.0,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx - r * 0.2, cy - r * 0.12, r * 0.15, rgb, alpha);
+            }
+            VectorIcon::Reset | VectorIcon::Refresh => {
+                self.draw_circle_alpha(cx, cy, r * 0.56, s, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.5, cy - r * 0.2, r * 0.16, rgb, alpha);
+            }
+            VectorIcon::LapFlag => {
+                self.draw_line_alpha(
+                    cx - r * 0.35,
+                    cy - r * 0.55,
+                    cx - r * 0.35,
+                    cy + r * 0.58,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_triangle(
+                    [
+                        (cx - r * 0.35, cy - r * 0.55),
+                        (cx + r * 0.5, cy - r * 0.25),
+                        (cx - r * 0.35, cy + r * 0.05),
+                    ],
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::EditNote => {
+                self.draw_line_alpha(
+                    cx - r * 0.45,
+                    cy + r * 0.45,
+                    cx + r * 0.45,
+                    cy - r * 0.45,
+                    s * 1.2,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.45,
+                    cy + r * 0.55,
+                    cx + r * 0.55,
+                    cy + r * 0.55,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::Check => {
+                self.draw_line_alpha(
+                    cx - r * 0.5,
+                    cy,
+                    cx - r * 0.1,
+                    cy + r * 0.4,
+                    s * 1.2,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.1,
+                    cy + r * 0.4,
+                    cx + r * 0.55,
+                    cy - r * 0.4,
+                    s * 1.2,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::PowerExit => {
+                self.draw_circle_alpha(cx, cy + r * 0.08, r * 0.54, s, rgb, alpha);
+                self.draw_line_alpha(cx, cy - r * 0.62, cx, cy + r * 0.05, s * 1.1, rgb, alpha);
+            }
+            VectorIcon::Startup => {
+                self.draw_line_alpha(cx, cy + r * 0.52, cx, cy - r * 0.52, s * 1.1, rgb, alpha);
+                self.draw_line_alpha(
+                    cx - r * 0.38,
+                    cy - r * 0.15,
+                    cx,
+                    cy - r * 0.55,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.38,
+                    cy - r * 0.15,
+                    cx,
+                    cy - r * 0.55,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::QrCode => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.55,
+                    cy - r * 0.55,
+                    r * 0.45,
+                    r * 0.45,
+                    1.0,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_rounded_rect_f(
+                    cx + r * 0.1,
+                    cy - r * 0.55,
+                    r * 0.45,
+                    r * 0.45,
+                    1.0,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_rounded_rect_f(
+                    cx - r * 0.55,
+                    cy + r * 0.1,
+                    r * 0.45,
+                    r * 0.45,
+                    1.0,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_rounded_rect_f(
+                    cx + r * 0.15,
+                    cy + r * 0.15,
+                    r * 0.4,
+                    r * 0.4,
+                    1.0,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::ColorPicker => {
+                self.draw_line_alpha(
+                    cx - r * 0.48,
+                    cy + r * 0.48,
+                    cx + r * 0.48,
+                    cy - r * 0.48,
+                    s * 1.2,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx + r * 0.42, cy - r * 0.42, r * 0.22, rgb, alpha);
+            }
+            VectorIcon::CalcIcon => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.52,
+                    cy - r * 0.6,
+                    r * 1.04,
+                    r * 1.2,
+                    2.0,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.3,
+                    cy - r * 0.25,
+                    cx + r * 0.3,
+                    cy - r * 0.25,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx - r * 0.22, cy + r * 0.2, r * 0.12, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.22, cy + r * 0.2, r * 0.12, rgb, alpha);
+            }
+            VectorIcon::SwapUnits => {
+                self.draw_line_alpha(
+                    cx - r * 0.55,
+                    cy - r * 0.22,
+                    cx + r * 0.55,
+                    cy - r * 0.22,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.55,
+                    cy + r * 0.22,
+                    cx + r * 0.55,
+                    cy + r * 0.22,
+                    s,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::ChevronLeft => {
+                self.draw_line_alpha(
+                    cx + r * 0.25,
+                    cy - r * 0.45,
+                    cx - r * 0.28,
+                    cy,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.28,
+                    cy,
+                    cx + r * 0.25,
+                    cy + r * 0.45,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::ChevronRight => {
+                self.draw_line_alpha(
+                    cx - r * 0.25,
+                    cy - r * 0.45,
+                    cx + r * 0.28,
+                    cy,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.28,
+                    cy,
+                    cx - r * 0.25,
+                    cy + r * 0.45,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+            }
+            VectorIcon::OverflowDots => {
+                self.fill_circle_alpha(cx - r * 0.48, cy, r * 0.16, rgb, alpha);
+                self.fill_circle_alpha(cx, cy, r * 0.16, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.48, cy, r * 0.16, rgb, alpha);
             }
             VectorIcon::TabMedia => {
                 self.fill_circle_alpha(cx - r * 0.25, cy + r * 0.35, r * 0.28, rgb, alpha);
@@ -1741,53 +2594,52 @@ impl DrawSurface<'_> {
             }
             VectorIcon::TabPlan => {
                 self.draw_rounded_rect_f(
-                    cx - r * 0.62,
-                    cy - r * 0.55,
-                    r * 1.24,
-                    r * 1.15,
-                    2.0,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.draw_line_alpha(
                     cx - r * 0.6,
-                    cy - r * 0.15,
-                    cx + r * 0.6,
-                    cy - r * 0.15,
+                    cy - r * 0.5,
+                    r * 1.2,
+                    r * 1.08,
+                    2.2,
                     s,
                     rgb,
                     alpha,
                 );
-            }
-            VectorIcon::TabTools => {
                 self.draw_line_alpha(
-                    cx - r * 0.55,
-                    cy + r * 0.55,
-                    cx + r * 0.55,
-                    cy - r * 0.55,
-                    s * 1.1,
+                    cx - r * 0.56,
+                    cy - r * 0.16,
+                    cx + r * 0.56,
+                    cy - r * 0.16,
+                    s,
                     rgb,
                     alpha,
                 );
-                self.fill_circle_alpha(cx + r * 0.45, cy - r * 0.45, r * 0.24, rgb, alpha);
+                self.fill_circle_alpha(cx - r * 0.28, cy + r * 0.2, r * 0.12, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.28, cy + r * 0.2, r * 0.12, rgb, alpha);
             }
             VectorIcon::TabShelf => {
                 self.draw_rounded_rect_f(
                     cx - r * 0.65,
-                    cy - r * 0.42,
+                    cy - r * 0.44,
                     r * 1.3,
                     r * 0.92,
-                    2.0,
+                    2.2,
                     s,
                     rgb,
                     alpha,
                 );
+                self.fill_rounded_rect_f(
+                    cx - r * 0.55,
+                    cy - r * 0.6,
+                    r * 0.56,
+                    r * 0.22,
+                    1.2,
+                    rgb,
+                    alpha,
+                );
                 self.draw_line_alpha(
-                    cx - r * 0.62,
-                    cy - r * 0.15,
-                    cx - r * 0.1,
-                    cy - r * 0.15,
+                    cx - r * 0.36,
+                    cy + r * 0.1,
+                    cx + r * 0.36,
+                    cy + r * 0.1,
                     s,
                     rgb,
                     alpha,
@@ -1875,7 +2727,7 @@ pub fn render_to_bmp(
     Ok(backend)
 }
 
-fn write_bmp_file(
+pub fn write_bmp_file(
     path: &Path,
     width: u32,
     height: u32,

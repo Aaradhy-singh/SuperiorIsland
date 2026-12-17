@@ -145,7 +145,8 @@ impl SystemClient {
             move || {
                 let mut previous_cpu = None;
                 let mut previous_network = None;
-                let mut gpu_counter = GpuCounter::open();
+                let mut gpu_counter = None;
+                let mut gpu_init_tried = false;
                 while let Ok(command) = receiver.recv() {
                     match command {
                         WorkerCommand::Refresh => {
@@ -154,8 +155,13 @@ impl SystemClient {
                                 &mut previous_cpu,
                                 &mut previous_network,
                                 &mut gpu_counter,
+                                gpu_init_tried,
                                 Instant::now(),
                             );
+                            if !gpu_init_tried {
+                                gpu_counter = GpuCounter::open();
+                                gpu_init_tried = true;
+                            }
                             crate::modules::publish_if_changed(
                                 &worker_snapshot,
                                 next,
@@ -296,6 +302,7 @@ fn read_snapshot(
     previous_cpu: &mut Option<CpuTimes>,
     previous_network: &mut Option<(NetworkCounters, Instant)>,
     gpu_counter: &mut Option<GpuCounter>,
+    allow_gpu_init: bool,
     now: Instant,
 ) -> SystemSnapshot {
     let mut snapshot = SystemSnapshot::default();
@@ -321,7 +328,7 @@ fn read_snapshot(
     }
 
     snapshot.disk_used_percent = system_drive_disk_used_percent();
-    if gpu_counter.is_none() {
+    if gpu_counter.is_none() && allow_gpu_init {
         *gpu_counter = GpuCounter::open();
     }
     if let Some(gpu) = gpu_counter.as_mut() {

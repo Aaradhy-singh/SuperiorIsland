@@ -39,8 +39,8 @@ impl OverlayShape {
     pub fn top_offset_dip(self) -> i32 {
         match self {
             Self::Notch => 0,
-            Self::Floating => 14,
-            Self::Pill | Self::Rounded | Self::Square => 8,
+            Self::Floating => 18,
+            Self::Pill | Self::Rounded | Self::Square => 14,
         }
     }
 
@@ -231,8 +231,50 @@ impl AnimationStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollapsedPillMode {
+    #[default]
+    ClockMedia,
+    Telemetry,
+    NetSpeed,
+    Weather,
+    Battery,
+}
+
+impl CollapsedPillMode {
+    pub const ALL: [Self; 5] = [
+        Self::ClockMedia,
+        Self::Telemetry,
+        Self::NetSpeed,
+        Self::Weather,
+        Self::Battery,
+    ];
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::ClockMedia => Self::NetSpeed,
+            Self::NetSpeed => Self::Telemetry,
+            Self::Telemetry => Self::Weather,
+            Self::Weather => Self::Battery,
+            Self::Battery => Self::ClockMedia,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ClockMedia => "Time & Media",
+            Self::NetSpeed => "Net Speed",
+            Self::Telemetry => "CPU / GPU / RAM",
+            Self::Weather => "Weather",
+            Self::Battery => "Battery",
+        }
+    }
+}
+
 pub const SCALE_PRESETS: [u32; 4] = [85, 100, 115, 130];
-pub const CURRENT_UI_VERSION: u32 = 2;
+pub const TOP_GAP_PRESETS: [i32; 4] = [10, 14, 18, 24];
+pub const CURRENT_UI_VERSION: u32 = 3;
 
 pub fn next_scale_percent(current: u32) -> u32 {
     for &step in &SCALE_PRESETS {
@@ -243,8 +285,21 @@ pub fn next_scale_percent(current: u32) -> u32 {
     SCALE_PRESETS[0]
 }
 
+pub fn next_top_gap_dip(current: i32) -> i32 {
+    for &step in &TOP_GAP_PRESETS {
+        if step > current {
+            return step;
+        }
+    }
+    TOP_GAP_PRESETS[0]
+}
+
 fn default_scale_percent() -> u32 {
     100
+}
+
+fn default_top_gap_dip() -> i32 {
+    14
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +359,9 @@ pub struct Settings {
     pub weather_city: String,
     pub weather_fahrenheit: bool,
     pub game_overlay_enabled: bool,
+    pub pill_mode: CollapsedPillMode,
+    #[serde(default = "default_top_gap_dip")]
+    pub top_gap_dip: i32,
     #[serde(default = "default_true")]
     pub quick_lookup_enabled: bool,
     #[serde(default = "default_true")]
@@ -355,6 +413,8 @@ impl Default for Settings {
             weather_city: String::new(),
             weather_fahrenheit: false,
             game_overlay_enabled: false,
+            pill_mode: CollapsedPillMode::default(),
+            top_gap_dip: default_top_gap_dip(),
             quick_lookup_enabled: true,
             bluetooth_enabled: true,
             respect_dnd: true,
@@ -415,12 +475,38 @@ impl Settings {
         }
     }
 
+    pub fn effective_top_gap_dip(&self) -> i32 {
+        match self.shape {
+            OverlayShape::Notch => self.shape.top_offset_dip(),
+            OverlayShape::Floating => self
+                .top_gap_dip
+                .max(self.shape.top_offset_dip())
+                .clamp(6, 36),
+            OverlayShape::Pill | OverlayShape::Rounded | OverlayShape::Square => {
+                self.top_gap_dip.clamp(6, 36)
+            }
+        }
+    }
+
     pub fn migrate_legacy_defaults(&mut self) -> bool {
         if self.ui_version >= CURRENT_UI_VERSION {
             return false;
         }
         self.hover_open = true;
         self.click_through_collapsed = false;
+        if self.ui_version < 3 {
+            self.game_overlay_enabled = false;
+            self.pill_mode = CollapsedPillMode::ClockMedia;
+            self.top_gap_dip = default_top_gap_dip();
+            if self.shape == OverlayShape::Notch {
+                self.shape = OverlayShape::Pill;
+            }
+            if self.theme.preset_name().is_none()
+                && let Some(liquid) = Theme::named("liquid")
+            {
+                self.theme = liquid;
+            }
+        }
         self.ui_version = CURRENT_UI_VERSION;
         true
     }
@@ -476,6 +562,8 @@ mod tests {
         assert!(settings.hover_open);
         assert!(!settings.slim_on_maximized);
         assert_eq!(settings.scale_percent, 100);
+        assert_eq!(settings.top_gap_dip, 14);
+        assert_eq!(settings.pill_mode, super::CollapsedPillMode::ClockMedia);
         assert_eq!(settings.animation_style, super::AnimationStyle::Fluid);
         assert!(!settings.focus_mode);
         assert_eq!(settings.edge, super::EdgePosition::Top);
@@ -549,17 +637,24 @@ mod tests {
 
     #[test]
     fn legacy_settings_migrate_to_hover_open_once_without_overwriting_v2_choice() {
-        let legacy = br#"{"hover_open":false,"click_through_collapsed":true}"#;
+        let legacy =
+            br#"{"hover_open":false,"click_through_collapsed":true,"game_overlay_enabled":true}"#;
         let (migrated_settings, migrated) = Settings::from_bytes_with_migration(legacy);
         assert!(migrated);
         assert!(migrated_settings.hover_open);
         assert!(!migrated_settings.click_through_collapsed);
+        assert!(!migrated_settings.game_overlay_enabled);
+        assert_eq!(
+            migrated_settings.pill_mode,
+            super::CollapsedPillMode::ClockMedia
+        );
+        assert_eq!(migrated_settings.top_gap_dip, 14);
         assert_eq!(migrated_settings.ui_version, super::CURRENT_UI_VERSION);
 
-        let explicit_v2 = br#"{"hover_open":false,"click_through_collapsed":true,"ui_version":2}"#;
-        let (v2_settings, migrated_again) = Settings::from_bytes_with_migration(explicit_v2);
+        let explicit_v3 = br#"{"hover_open":false,"click_through_collapsed":true,"ui_version":3}"#;
+        let (v3_settings, migrated_again) = Settings::from_bytes_with_migration(explicit_v3);
         assert!(!migrated_again);
-        assert!(!v2_settings.hover_open);
-        assert!(v2_settings.click_through_collapsed);
+        assert!(!v3_settings.hover_open);
+        assert!(v3_settings.click_through_collapsed);
     }
 }
