@@ -13,7 +13,7 @@
 - [x] notification-area tray menu and Explorer restart recovery
 - [x] single-instance mutex with existing-window activation on relaunch
 
-The shell now includes a `180x48` logical-pixel collapsed pill (expanding dynamically up to `280x48` for weather/DND, or shrinking to `140x32` in optional Slim-on-Maximized mode, plus a `340x54` Game HUD strip) and a `452x272` expanded panel with nine tabs (`MED`, `VOL`, `CLIP`, `TMR`, `SYS`, `PLAN`, `TLS`, `FILE`, and `STYLE`), persisted color presets, privacy-safe opt-in defaults, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, shuffle/repeat toggles, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
+The shell now includes a `192x44` logical-pixel collapsed pill (expanding dynamically up to `280x44` for weather/DND, or shrinking to `144x30` in optional Slim-on-Maximized mode, plus a `340x52` Game HUD strip) and a `452x276` expanded panel (live scalable `85%`–`130%`) with nine tabs (`MED`, `VOL`, `CLIP`, `TMR`, `SYS`, `PLAN`, `TLS`, `FILE`, and `STYLE`), 12 color presets, privacy-safe opt-in defaults, hover-to-expand by default, direct island right-click/header Hide & Quit controls, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, shuffle/repeat toggles, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
 Launching the executable again signals the existing instance and reveals its
 overlay instead of silently starting another copy.
 Master volume/mute, per-app WASAPI audio session mixing, microphone mute, and 5% adjustment/mute controls use Core Audio on a separate worker.
@@ -60,13 +60,14 @@ The file shelf accepts up to four dropped paths, pasted text snippets, or pinned
 
 ## Phase 3: polish
 
-- [x] in-app palette picker with eight color themes
+- [x] in-app palette picker with 12 modern themes (including Porcelain light mode)
 - [x] custom accent color picker
-- [x] colors/options subpages in Style settings
+- [x] colors/options/prefs/shell subpages in Style settings + live scaling (`85%`/`100%`/`115%`/`130%`) and right-click/header Hide, Pin, & Quit controls
 - [x] selectable pill, rounded-rectangle, square, notch, and floating overlay shapes
-- [x] spring/settle animation curve
+- [x] 2nd-order physics spring animations (`Fluid`, `Bouncy`, `Snappy`, `Minimal`) with directional tab slides & sliding tab indicator
 - [x] reduced-motion setting
 - [x] multi-monitor follow cursor and per-monitor memory
+- [x] hover-to-expand (`85` ms dwell / `240` ms leave collapse) enabled by default with legacy settings migration
 - [x] keyboard navigation (tray Focus command, mouse-wheel tab cycling, hotkeys, and arrow/digit/Space/Escape keys)
 - [x] localization (`en`, `es`, `fr`, `de`)
 - [x] screenshot/diagnostic self-test (`--screenshot`, `--selftest`, `--probe`)

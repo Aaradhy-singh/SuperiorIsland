@@ -57,12 +57,13 @@ use modules::{ProviderHealthState, with_watchdog};
 use notifications::{NotificationAccess, NotificationClient};
 use privacy::{PrivacyClient, read_lock_keys};
 use render::{
-    DrawSurface, LineSpec, RectStrokeSpec, Renderer, ThumbnailSpec, adaptive_frame_interval_ms,
-    colorref, lerp_i32, render_to_bmp, rgb_from_colorref, scale_for_dpi, spring_settle,
+    ChromeSpec, DrawSurface, GradientRoundedSpec, LineSpec, RadialGlowSpec, RectStrokeSpec,
+    Renderer, RoundedBounds, SpringValue, ThumbnailSpec, VectorIcon, adaptive_frame_interval_ms,
+    colorref, render_to_bmp, rgb_from_colorref, scale_for_dpi,
 };
 use settings::{
-    AccentMode, BackdropMaterial, EdgePosition, MonitorFollowMode, OverlayShape, Settings,
-    SpectrumStyle,
+    AccentMode, AnimationStyle, BackdropMaterial, EdgePosition, MonitorFollowMode, OverlayShape,
+    SCALE_PRESETS, Settings, SpectrumStyle, next_scale_percent,
 };
 use shelf::{FileShelf, MAX_SHELF_ITEMS, ShelfItem, start_file_drag};
 use spectrum::{SPECTRUM_BANDS, SpectrumClient};
@@ -112,14 +113,15 @@ const HOTKEY_ID: i32 = 1;
 const HOTKEY_LOOKUP_ID: i32 = 2;
 const HOTKEY_GAME_HUD_ID: i32 = 3;
 const HOTKEY_MIC_MUTE_ID: i32 = 4;
-const COLLAPSED_WIDTH: i32 = 180;
+const SHADOW_PAD: i32 = 10;
+const COLLAPSED_WIDTH: i32 = 192;
 const EXPANDED_WIDTH: i32 = 452;
-const COLLAPSED_HEIGHT: i32 = 48;
-const EXPANDED_HEIGHT: i32 = 272;
-const SLIM_COLLAPSED_WIDTH: i32 = 140;
-const SLIM_COLLAPSED_HEIGHT: i32 = 32;
+const COLLAPSED_HEIGHT: i32 = 44;
+const EXPANDED_HEIGHT: i32 = 276;
+const SLIM_COLLAPSED_WIDTH: i32 = 144;
+const SLIM_COLLAPSED_HEIGHT: i32 = 30;
 const GAME_HUD_WIDTH: i32 = 340;
-const GAME_HUD_HEIGHT: i32 = 54;
+const GAME_HUD_HEIGHT: i32 = 52;
 const TAB_MEDIA: u32 = 0;
 const TAB_VOLUME: u32 = 1;
 const TAB_CLIPBOARD: u32 = 2;
@@ -144,7 +146,6 @@ const FOCUS_RECAP_TIMER_ID: usize = 12;
 const PROVIDER_REFRESH_MS: u32 = 750;
 const SYSTEM_REFRESH_MS: u32 = 1000;
 const SPECTRUM_REFRESH_MS: u32 = 40;
-const ANIMATION_DURATION_MS: u64 = 180;
 const AUDIO_ALERT_MS: u32 = 2200;
 const BT_ALERT_MS: u32 = 3200;
 const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
@@ -162,6 +163,16 @@ const TRAY_FOCUS_COMMAND: usize = 1003;
 const TRAY_CLICK_THROUGH_COMMAND: usize = 1004;
 const TRAY_LOOKUP_COMMAND: usize = 1005;
 const TRAY_GAME_HUD_COMMAND: usize = 1006;
+const TRAY_PIN_COMMAND: usize = 1007;
+const TRAY_HOVER_COMMAND: usize = 1008;
+const TRAY_HIDE_ONLY_COMMAND: usize = 1009;
+const TRAY_REMOVE_STARTUP_QUIT_COMMAND: usize = 1010;
+const MENU_SCALE_BASE: usize = 1100;
+const MENU_THEME_BASE: usize = 1200;
+const MENU_SHAPE_BASE: usize = 1300;
+const MENU_BACKDROP_BASE: usize = 1400;
+const MENU_EDGE_BASE: usize = 1500;
+const MENU_ANIM_BASE: usize = 1600;
 const TIMER_MODE_COUNTDOWN: u32 = 0;
 const TIMER_MODE_STOPWATCH: u32 = 1;
 const TIMER_MODE_POMODORO: u32 = 2;
@@ -202,8 +213,12 @@ impl ButtonRect {
     }
 }
 
-const HIDE_BUTTON: ButtonRect = ButtonRect::new(370, 9, 68, 26);
-const ONBOARDING_GOT_IT_BUTTON: ButtonRect = ButtonRect::new(366, 236, 68, 20);
+const HEADER_THEME_BUTTON: ButtonRect = ButtonRect::new(140, 10, 98, 24);
+const HEADER_SIZE_BUTTON: ButtonRect = ButtonRect::new(298, 10, 50, 24);
+const PIN_BUTTON: ButtonRect = ButtonRect::new(352, 10, 26, 24);
+const HIDE_BUTTON: ButtonRect = ButtonRect::new(382, 10, 26, 24);
+const QUIT_BUTTON: ButtonRect = ButtonRect::new(412, 10, 26, 24);
+const ONBOARDING_GOT_IT_BUTTON: ButtonRect = ButtonRect::new(366, 238, 68, 20);
 const MEDIA_LYR_BUTTON: ButtonRect = ButtonRect::new(384, 82, 48, 20);
 const MEDIA_SHUFFLE_BUTTON: ButtonRect = ButtonRect::new(268, 82, 54, 20);
 const MEDIA_REPEAT_BUTTON: ButtonRect = ButtonRect::new(326, 82, 54, 20);
@@ -238,9 +253,10 @@ const STYLE_COLORS_BUTTON: ButtonRect = ButtonRect::new(18, 82, 98, 24);
 const STYLE_OPTIONS_BUTTON: ButtonRect = ButtonRect::new(124, 82, 98, 24);
 const STYLE_PREFS_BUTTON: ButtonRect = ButtonRect::new(230, 82, 98, 24);
 const STYLE_SHELL_BUTTON: ButtonRect = ButtonRect::new(336, 82, 98, 24);
-const STYLE_ACCENT_MODE_BUTTON: ButtonRect = ButtonRect::new(18, 212, 134, 22);
-const STYLE_CUSTOM_ACCENT_BUTTON: ButtonRect = ButtonRect::new(160, 212, 132, 22);
-const STYLE_BACKDROP_BUTTON: ButtonRect = ButtonRect::new(300, 212, 134, 22);
+const STYLE_ACCENT_MODE_BUTTON: ButtonRect = ButtonRect::new(18, 234, 100, 24);
+const STYLE_CUSTOM_ACCENT_BUTTON: ButtonRect = ButtonRect::new(123, 234, 100, 24);
+const STYLE_BACKDROP_BUTTON: ButtonRect = ButtonRect::new(228, 234, 100, 24);
+const STYLE_ANIM_BUTTON: ButtonRect = ButtonRect::new(333, 234, 101, 24);
 
 const STYLE_FULLSCREEN_BUTTON: ButtonRect = ButtonRect::new(18, 136, 202, 24);
 const STYLE_SHAPE_BUTTON: ButtonRect = ButtonRect::new(232, 136, 202, 24);
@@ -262,12 +278,15 @@ const PREFS_OFFSET_RIGHT_BUTTON: ButtonRect = ButtonRect::new(122, 232, 98, 24);
 const PREFS_WEEKDAY_BUTTON: ButtonRect = ButtonRect::new(232, 232, 98, 24);
 const PREFS_CLOCK_24H_BUTTON: ButtonRect = ButtonRect::new(336, 232, 98, 24);
 
-const SHELL_EDGE_BUTTON: ButtonRect = ButtonRect::new(18, 136, 202, 24);
-const SHELL_HOVER_BUTTON: ButtonRect = ButtonRect::new(232, 136, 202, 24);
-const SHELL_SLIM_MAX_BUTTON: ButtonRect = ButtonRect::new(18, 168, 202, 24);
-const SHELL_AGENTS_BUTTON: ButtonRect = ButtonRect::new(232, 168, 202, 24);
-const SHELL_FOCUS_BUTTON: ButtonRect = ButtonRect::new(18, 200, 202, 24);
-const SHELL_RESET_OFFSET_BUTTON: ButtonRect = ButtonRect::new(232, 200, 202, 24);
+const SHELL_EDGE_BUTTON: ButtonRect = ButtonRect::new(18, 164, 134, 24);
+const SHELL_HOVER_BUTTON: ButtonRect = ButtonRect::new(159, 164, 134, 24);
+const SHELL_SLIM_MAX_BUTTON: ButtonRect = ButtonRect::new(300, 164, 134, 24);
+const SHELL_AGENTS_BUTTON: ButtonRect = ButtonRect::new(18, 196, 134, 24);
+const SHELL_FOCUS_BUTTON: ButtonRect = ButtonRect::new(159, 196, 134, 24);
+const SHELL_RESET_OFFSET_BUTTON: ButtonRect = ButtonRect::new(300, 196, 134, 24);
+const SHELL_HIDE_NOW_BUTTON: ButtonRect = ButtonRect::new(18, 228, 134, 24);
+const SHELL_REMOVE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(159, 228, 134, 24);
+const SHELL_QUIT_NOW_BUTTON: ButtonRect = ButtonRect::new(300, 228, 134, 24);
 
 static EXPANDED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_TAB: AtomicU32 = AtomicU32::new(TAB_MEDIA);
@@ -312,13 +331,73 @@ static TRAY_ICON_ADDED: AtomicBool = AtomicBool::new(false);
 static TASKBAR_CREATED_MESSAGE: AtomicU32 = AtomicU32::new(0);
 
 static ANIM_ACTIVE: AtomicBool = AtomicBool::new(false);
-static ANIM_FROM_W: AtomicI32 = AtomicI32::new(COLLAPSED_WIDTH);
-static ANIM_FROM_H: AtomicI32 = AtomicI32::new(COLLAPSED_HEIGHT);
-static ANIM_TARGET_W: AtomicI32 = AtomicI32::new(COLLAPSED_WIDTH);
-static ANIM_TARGET_H: AtomicI32 = AtomicI32::new(COLLAPSED_HEIGHT);
 static ANIM_CURRENT_W: AtomicI32 = AtomicI32::new(COLLAPSED_WIDTH);
 static ANIM_CURRENT_H: AtomicI32 = AtomicI32::new(COLLAPSED_HEIGHT);
-static ANIM_STARTED_AT: OnceLock<Mutex<Instant>> = OnceLock::new();
+static PINNED_EXPANDED: AtomicBool = AtomicBool::new(false);
+static HOVER_OPEN_ARMED: AtomicBool = AtomicBool::new(false);
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+static HOVER_POS: OnceLock<Mutex<Option<(i32, i32)>>> = OnceLock::new();
+static SPRING_RIG: OnceLock<Mutex<SpringRig>> = OnceLock::new();
+static LAYERED_BUFFER: OnceLock<Mutex<LayeredSurfaceCache>> = OnceLock::new();
+
+struct SpringRig {
+    width: SpringValue,
+    height: SpringValue,
+    expand_mix: SpringValue,
+    hover_glow: SpringValue,
+    tab_pill_slot: SpringValue,
+    tab_slide_px: SpringValue,
+    last_tick: Instant,
+}
+
+impl Default for SpringRig {
+    fn default() -> Self {
+        Self {
+            width: SpringValue::new(COLLAPSED_WIDTH as f32),
+            height: SpringValue::new(COLLAPSED_HEIGHT as f32),
+            expand_mix: SpringValue::new(0.0),
+            hover_glow: SpringValue::new(0.0),
+            tab_pill_slot: SpringValue::new(0.0),
+            tab_slide_px: SpringValue::new(0.0),
+            last_tick: Instant::now(),
+        }
+    }
+}
+
+impl SpringRig {
+    fn step(&mut self, dt_sec: f32, style: AnimationStyle) -> bool {
+        let (stiff, damp) = style.spring_params();
+        let mut active = false;
+        active |= self.width.step(dt_sec, stiff, damp);
+        active |= self.height.step(dt_sec, stiff, damp);
+        active |= self.expand_mix.step(dt_sec, stiff * 1.15, damp * 1.05);
+        active |= self.hover_glow.step(dt_sec, 480.0, 34.0);
+        active |= self.tab_pill_slot.step(dt_sec, 460.0, 34.0);
+        active |= self.tab_slide_px.step(dt_sec, 520.0, 38.0);
+        active
+    }
+}
+
+#[derive(Default)]
+struct LayeredSurfaceCache {
+    dc: isize,
+    dib: isize,
+    width: i32,
+    height: i32,
+}
+
+impl Drop for LayeredSurfaceCache {
+    fn drop(&mut self) {
+        unsafe {
+            if self.dib != 0 {
+                let _ = DeleteObject(HBITMAP(self.dib as *mut c_void));
+            }
+            if self.dc != 0 {
+                let _ = DeleteDC(HDC(self.dc as *mut c_void));
+            }
+        }
+    }
+}
 
 static LAST_AUDIO_EVENT_SEQ: AtomicU64 = AtomicU64::new(0);
 static AUDIO_ALERT_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -645,12 +724,21 @@ unsafe fn choose_custom_accent(hwnd: HWND, initial: u32) -> Option<u32> {
     }
 }
 
+fn eff_dpi() -> u32 {
+    let base_dpi = DPI.load(Ordering::SeqCst).max(96);
+    let scale_pct = settings_snapshot()
+        .map(|s| s.scale_percent.clamp(75, 150))
+        .unwrap_or(100);
+    ((base_dpi * scale_pct + 50) / 100).max(72)
+}
+
 fn dip(value: i32) -> i32 {
-    scale_for_dpi(value, DPI.load(Ordering::SeqCst).max(1))
+    scale_for_dpi(value, eff_dpi())
 }
 
 fn unscale(value: i32) -> i32 {
-    ((value as i64 * 96) / DPI.load(Ordering::SeqCst).max(1) as i64) as i32
+    let d = eff_dpi() as i64;
+    ((value as i64 * 96 + (d / 2)) / d) as i32
 }
 
 fn compute_idle_width_dip(
@@ -884,35 +972,125 @@ unsafe fn target_monitor_info(
     }
 }
 
-unsafe fn position_overlay_with_dims(hwnd: HWND, width_dip: i32, height_dip: i32) {
+unsafe fn body_origin_px(hwnd: HWND, body_w_px: i32, body_h_px: i32) -> (i32, i32) {
     unsafe {
-        let width = dip(width_dip);
-        let height = dip(height_dip);
         let settings = settings_snapshot().unwrap_or_default();
         let top_offset = dip(settings.shape.top_offset_dip());
-        let (x, y) = target_monitor_info(hwnd, settings.follow_mode)
+        target_monitor_info(hwnd, settings.follow_mode)
             .map(|(work, device, _)| {
                 let offset_px = dip(settings.monitor_offset_dip(&device));
                 compute_overlay_origin_for_edge(
                     work,
-                    width,
-                    height,
+                    body_w_px,
+                    body_h_px,
                     settings.edge,
                     top_offset,
                     offset_px,
                 )
             })
-            .unwrap_or_else(|| ((GetSystemMetrics(SM_CXSCREEN) - width) / 2, top_offset));
-        let _ = SetWindowPos(
+            .unwrap_or_else(|| ((GetSystemMetrics(SM_CXSCREEN) - body_w_px) / 2, top_offset))
+    }
+}
+
+unsafe fn present_overlay(hwnd: HWND) {
+    let (body_w_dip, body_h_dip) = current_dimensions_dip();
+    let total_w_dip = body_w_dip + SHADOW_PAD * 2;
+    let total_h_dip = body_h_dip + SHADOW_PAD * 2;
+    let eff = eff_dpi();
+    let win_w = scale_for_dpi(total_w_dip, eff).max(1);
+    let win_h = scale_for_dpi(total_h_dip, eff).max(1);
+    let pad_px = scale_for_dpi(SHADOW_PAD, eff);
+    let body_w_px = (win_w - pad_px * 2).max(1);
+    let body_h_px = (win_h - pad_px * 2).max(1);
+    let (body_x, body_y) = unsafe { body_origin_px(hwnd, body_w_px, body_h_px) };
+    let win_x = body_x - pad_px;
+    let win_y = body_y - pad_px;
+
+    let expanded = EXPANDED.load(Ordering::SeqCst);
+    let settings = settings_snapshot().unwrap_or_default();
+    let cache = LAYERED_BUFFER.get_or_init(|| Mutex::new(LayeredSurfaceCache::default()));
+    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+    unsafe {
+        if cache.dc == 0 {
+            let mem = CreateCompatibleDC(HDC::default());
+            cache.dc = mem.0 as isize;
+        }
+        if cache.dc == 0 {
+            return;
+        }
+        let mem_dc = HDC(cache.dc as *mut c_void);
+        if cache.width != win_w || cache.height != win_h || cache.dib == 0 {
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: win_w,
+                    biHeight: -win_h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            if let Ok(new_dib) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                let old_obj = SelectObject(mem_dc, new_dib);
+                if cache.dib != 0 {
+                    let _ = DeleteObject(HBITMAP(cache.dib as *mut c_void));
+                } else if !old_obj.0.is_null() {
+                    let _ = old_obj;
+                }
+                cache.dib = new_dib.0 as isize;
+                cache.width = win_w;
+                cache.height = win_h;
+            }
+        }
+        if cache.dib == 0 {
+            return;
+        }
+        {
+            let renderer = RENDERER.get_or_init(|| Mutex::new(Renderer::default()));
+            let mut renderer = renderer.lock().unwrap_or_else(|p| p.into_inner());
+            renderer.render_hdc(mem_dc, total_w_dip, total_h_dip, eff, |surface| {
+                paint_layered_overlay(
+                    surface, body_w_dip, body_h_dip, SHADOW_PAD, expanded, &settings,
+                );
+            });
+        }
+        let pt_dst = POINT { x: win_x, y: win_y };
+        let sz = SIZE {
+            cx: win_w,
+            cy: win_h,
+        };
+        let pt_src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let _ = UpdateLayeredWindow(
             hwnd,
-            HWND::default(),
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER,
+            HDC::default(),
+            Some(&pt_dst),
+            Some(&sz),
+            mem_dc,
+            Some(&pt_src),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
         );
-        sync_backdrop(hwnd, x, y, width, height);
+    }
+    drop(cache);
+    unsafe {
+        sync_backdrop(hwnd, body_x, body_y, body_w_px, body_h_px);
+    }
+}
+
+unsafe fn repaint_overlay(hwnd: HWND) {
+    if unsafe { IsWindowVisible(hwnd).as_bool() } {
+        unsafe { present_overlay(hwnd) };
     }
 }
 
@@ -930,70 +1108,43 @@ unsafe fn sync_backdrop(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
     let visible = unsafe { IsWindowVisible(hwnd).as_bool() }
         && !FULLSCREEN_SUPPRESSED.load(Ordering::SeqCst)
         && !SESSION_LOCKED.load(Ordering::SeqCst);
+    // Avoid Windows DWM Acrylic resize stutter mid-animation by stepping to Blur until settled
+    let live_mat = if ANIM_ACTIVE.load(Ordering::SeqCst)
+        && settings.backdrop_material == BackdropMaterial::Acrylic
+    {
+        BackdropMaterial::Blur
+    } else {
+        settings.backdrop_material
+    };
     let rect = RECT {
         left: x,
         top: y,
         right: x + width,
         bottom: y + height,
     };
-    let dpi = DPI.load(Ordering::SeqCst).max(96);
     manager.sync(BackdropSyncSpec {
         overlay_hwnd: hwnd,
         rect,
-        dpi,
+        dpi: eff_dpi(),
         shape: settings.shape,
-        material: settings.backdrop_material,
+        material: live_mat,
         tint_rgb: settings.theme.surface,
         visible,
     });
 }
 
 unsafe fn position_overlay(hwnd: HWND) {
-    let (w, h) = current_dimensions_dip();
-    unsafe {
-        position_overlay_with_dims(hwnd, w, h);
-    }
+    unsafe { present_overlay(hwnd) };
 }
 
-unsafe fn set_window_shape_with_dims(hwnd: HWND, width_dip: i32, height_dip: i32) {
-    unsafe {
-        let width = dip(width_dip);
-        let height = dip(height_dip);
-        let shape = settings_snapshot()
-            .map(|settings| settings.shape)
-            .unwrap_or_default();
-        let radius = dip(shape.corner_radius_dip());
-        let region = if shape == OverlayShape::Notch {
-            let rounded = CreateRoundRectRgn(0, -radius, width, height, radius, radius);
-            let bounds = CreateRectRgn(0, 0, width, height);
-            let combined = CreateRectRgn(0, 0, 0, 0);
-            let _ = CombineRgn(combined, rounded, bounds, RGN_AND);
-            let _ = DeleteObject(rounded);
-            let _ = DeleteObject(bounds);
-            combined
-        } else {
-            CreateRoundRectRgn(0, 0, width, height, radius, radius)
-        };
-        if SetWindowRgn(hwnd, region, true) == 0 {
-            let _ = DeleteObject(region);
-        }
-    }
-}
-
-unsafe fn set_window_shape(hwnd: HWND, expanded: bool) {
-    unsafe {
-        set_window_shape_with_dims(hwnd, window_width(expanded), window_height(expanded));
-    }
-}
+unsafe fn set_window_shape(_hwnd: HWND, _expanded: bool) {}
 
 unsafe fn update_click_through_style(hwnd: HWND) {
     let expanded = EXPANDED.load(Ordering::SeqCst);
     let lookup_open = LOOKUP_UI_OPEN.load(Ordering::SeqCst);
     let settings = settings_snapshot().unwrap_or_default();
     let slim_max = settings.slim_on_maximized && MAXIMIZED_SLIM.load(Ordering::SeqCst);
-    let click_through = !expanded
-        && !lookup_open
-        && (settings.click_through_collapsed || settings.game_overlay_enabled || slim_max);
+    let click_through = !expanded && !lookup_open && (settings.click_through_collapsed || slim_max);
     unsafe {
         let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let next = if click_through {
@@ -1007,10 +1158,89 @@ unsafe fn update_click_through_style(hwnd: HWND) {
     }
 }
 
+unsafe fn kick_animation(hwnd: HWND) {
+    let settings = settings_snapshot().unwrap_or_default();
+    if settings.reduced_motion {
+        let expanded = EXPANDED.load(Ordering::SeqCst);
+        let tw = window_width(expanded);
+        let th = window_height(expanded);
+        {
+            let mut rig = SPRING_RIG
+                .get_or_init(|| Mutex::new(SpringRig::default()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            rig.width.snap(tw as f32);
+            rig.height.snap(th as f32);
+            rig.expand_mix.snap(if expanded { 100.0 } else { 0.0 });
+            rig.tab_pill_slot
+                .snap(ACTIVE_TAB.load(Ordering::SeqCst) as f32 * 100.0);
+            rig.tab_slide_px.snap(0.0);
+            rig.last_tick = Instant::now();
+        }
+        ANIM_ACTIVE.store(false, Ordering::SeqCst);
+        ANIM_CURRENT_W.store(tw, Ordering::SeqCst);
+        ANIM_CURRENT_H.store(th, Ordering::SeqCst);
+        unsafe {
+            let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
+            present_overlay(hwnd);
+        }
+        return;
+    }
+
+    if !ANIM_ACTIVE.swap(true, Ordering::SeqCst) {
+        let mut rig = SPRING_RIG
+            .get_or_init(|| Mutex::new(SpringRig::default()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        rig.last_tick = Instant::now();
+    }
+    let monitor_hz = unsafe { target_monitor_info(hwnd, settings.follow_mode) }
+        .map(|(_, _, hz)| hz)
+        .unwrap_or(60);
+    let interval_ms = adaptive_frame_interval_ms(monitor_hz, settings.target_fps);
+    unsafe {
+        let _ = SetTimer(hwnd, ANIMATION_TIMER_ID, interval_ms, None);
+    }
+}
+
+unsafe fn trigger_tab_transition(hwnd: HWND, prev_tab: u32, next_tab: u32) {
+    let dir = if next_tab >= prev_tab {
+        1.0_f32
+    } else {
+        -1.0_f32
+    };
+    {
+        let mut rig = SPRING_RIG
+            .get_or_init(|| Mutex::new(SpringRig::default()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        rig.tab_pill_slot.set_target(next_tab as f32 * 100.0);
+        rig.tab_slide_px.value = dir * 28.0;
+        rig.tab_slide_px.velocity = 0.0;
+        rig.tab_slide_px.set_target(0.0);
+    }
+    unsafe { kick_animation(hwnd) };
+}
+
+unsafe fn trigger_subpage_slide(hwnd: HWND, dir: i32) {
+    let d = if dir >= 0 { 1.0_f32 } else { -1.0_f32 };
+    {
+        let mut rig = SPRING_RIG
+            .get_or_init(|| Mutex::new(SpringRig::default()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        rig.tab_slide_px.value = d * 22.0;
+        rig.tab_slide_px.velocity = 0.0;
+        rig.tab_slide_px.set_target(0.0);
+    }
+    unsafe { kick_animation(hwnd) };
+}
+
 unsafe fn begin_expand_transition(hwnd: HWND, target_expanded: bool) {
     EXPANDED.store(target_expanded, Ordering::SeqCst);
     if !target_expanded {
         OPENED_BY_HOVER.store(false, Ordering::SeqCst);
+        PINNED_EXPANDED.store(false, Ordering::SeqCst);
         CLIP_SEARCH_ACTIVE.store(false, Ordering::SeqCst);
         PLAN_ADD_ACTIVE.store(false, Ordering::SeqCst);
         CALC_TYPING.store(false, Ordering::SeqCst);
@@ -1025,40 +1255,21 @@ unsafe fn begin_expand_transition(hwnd: HWND, target_expanded: bool) {
     unsafe {
         update_click_through_style(hwnd);
     }
-    let settings = settings_snapshot().unwrap_or_default();
     let target_w = window_width(target_expanded);
     let target_h = window_height(target_expanded);
-
-    if settings.reduced_motion {
-        ANIM_ACTIVE.store(false, Ordering::SeqCst);
-        ANIM_CURRENT_W.store(target_w, Ordering::SeqCst);
-        ANIM_CURRENT_H.store(target_h, Ordering::SeqCst);
-        unsafe {
-            let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
-            set_window_shape_with_dims(hwnd, target_w, target_h);
-            position_overlay_with_dims(hwnd, target_w, target_h);
-        }
-        return;
+    {
+        let mut rig = SPRING_RIG
+            .get_or_init(|| Mutex::new(SpringRig::default()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        rig.width.set_target(target_w as f32);
+        rig.height.set_target(target_h as f32);
+        rig.expand_mix
+            .set_target(if target_expanded { 100.0 } else { 0.0 });
+        rig.tab_pill_slot
+            .set_target(ACTIVE_TAB.load(Ordering::SeqCst) as f32 * 100.0);
     }
-
-    let (from_w, from_h) = current_dimensions_dip();
-    ANIM_FROM_W.store(from_w, Ordering::SeqCst);
-    ANIM_FROM_H.store(from_h, Ordering::SeqCst);
-    ANIM_TARGET_W.store(target_w, Ordering::SeqCst);
-    ANIM_TARGET_H.store(target_h, Ordering::SeqCst);
-    *ANIM_STARTED_AT
-        .get_or_init(|| Mutex::new(Instant::now()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
-    ANIM_ACTIVE.store(true, Ordering::SeqCst);
-
-    let monitor_hz = unsafe { target_monitor_info(hwnd, settings.follow_mode) }
-        .map(|(_, _, hz)| hz)
-        .unwrap_or(60);
-    let interval_ms = adaptive_frame_interval_ms(monitor_hz, settings.target_fps);
-    unsafe {
-        let _ = SetTimer(hwnd, ANIMATION_TIMER_ID, interval_ms, None);
-    }
+    unsafe { kick_animation(hwnd) };
 }
 
 unsafe fn step_expand_animation(hwnd: HWND) {
@@ -1068,39 +1279,33 @@ unsafe fn step_expand_animation(hwnd: HWND) {
         }
         return;
     }
-    let started = *ANIM_STARTED_AT
-        .get_or_init(|| Mutex::new(Instant::now()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let raw =
-        (started.elapsed().as_secs_f32() / (ANIMATION_DURATION_MS as f32 / 1000.0)).clamp(0.0, 1.0);
-    let eased = spring_settle(raw);
-    let cur_w = lerp_i32(
-        ANIM_FROM_W.load(Ordering::SeqCst),
-        ANIM_TARGET_W.load(Ordering::SeqCst),
-        eased,
-    );
-    let cur_h = lerp_i32(
-        ANIM_FROM_H.load(Ordering::SeqCst),
-        ANIM_TARGET_H.load(Ordering::SeqCst),
-        eased,
-    );
+    let settings = settings_snapshot().unwrap_or_default();
+    let (cur_w, cur_h, still_moving) = {
+        let mut rig = SPRING_RIG
+            .get_or_init(|| Mutex::new(SpringRig::default()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        let dt = now.duration_since(rig.last_tick).as_secs_f32();
+        rig.last_tick = now;
+        let moving = rig.step(dt, settings.animation_style);
+        let cw = rig.width.value.round().clamp(40.0, 900.0) as i32;
+        let ch = rig.height.value.round().clamp(24.0, 600.0) as i32;
+        (cw, ch, moving)
+    };
     ANIM_CURRENT_W.store(cur_w, Ordering::SeqCst);
     ANIM_CURRENT_H.store(cur_h, Ordering::SeqCst);
-
-    unsafe {
-        set_window_shape_with_dims(hwnd, cur_w, cur_h);
-        position_overlay_with_dims(hwnd, cur_w, cur_h);
-    }
-    if raw >= 1.0 {
+    if !still_moving {
         ANIM_ACTIVE.store(false, Ordering::SeqCst);
+        let tw = window_width(EXPANDED.load(Ordering::SeqCst));
+        let th = window_height(EXPANDED.load(Ordering::SeqCst));
+        ANIM_CURRENT_W.store(tw, Ordering::SeqCst);
+        ANIM_CURRENT_H.store(th, Ordering::SeqCst);
         unsafe {
             let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
         }
     }
-    unsafe {
-        let _ = InvalidateRect(hwnd, None, false);
-    }
+    unsafe { present_overlay(hwnd) };
 }
 
 unsafe fn foreground_is_fullscreen(overlay: HWND) -> bool {
@@ -1253,6 +1458,79 @@ unsafe extern "system" fn foreground_event_proc(
     }
 }
 
+fn draw_button_state(
+    surface: &mut DrawSurface<'_>,
+    text: &str,
+    rect: ButtonRect,
+    theme: theme::Theme,
+    selected: bool,
+    hovered: bool,
+) {
+    let radius = (rect.height as f32 * 0.42).min(11.0);
+    let card = theme.card_rgb();
+    if selected {
+        let top = theme::Theme::mix_rgb(theme.accent, 0xFFFFFF, 0.16);
+        let bottom = if hovered {
+            theme::Theme::mix_rgb(theme.accent, 0xFFFFFF, 0.08)
+        } else {
+            theme.accent
+        };
+        surface.fill_rounded_gradient_v(GradientRoundedSpec {
+            x: rect.x as f32,
+            y: rect.y as f32,
+            width: rect.width as f32,
+            height: rect.height as f32,
+            radius,
+            top_rgb: top,
+            top_alpha: 0.98,
+            bottom_rgb: bottom,
+            bottom_alpha: 0.96,
+        });
+        surface.draw_rounded_rect_f(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+            radius,
+            1.0,
+            0xFFFFFF,
+            if hovered { 0.36 } else { 0.18 },
+        );
+        let fg = theme::Theme::contrast_fg(theme.accent);
+        surface.draw_centered_text(text, rect.x, rect.y, rect.width, rect.height, fg);
+    } else {
+        let fill = if hovered {
+            theme::Theme::mix_rgb(card, theme.text, 0.13)
+        } else {
+            card
+        };
+        surface.fill_rounded_rect_f(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+            radius,
+            fill,
+            if hovered { 0.95 } else { 0.84 },
+        );
+        surface.draw_rounded_rect_f(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+            radius,
+            1.0,
+            if hovered {
+                theme.accent
+            } else {
+                theme.border_rgb()
+            },
+            if hovered { 0.65 } else { 0.38 },
+        );
+        surface.draw_centered_text(text, rect.x, rect.y, rect.width, rect.height, theme.text);
+    }
+}
+
 fn draw_button(
     surface: &mut DrawSurface<'_>,
     text: &str,
@@ -1260,21 +1538,82 @@ fn draw_button(
     theme: theme::Theme,
     selected: bool,
 ) {
-    let fill = if selected {
-        theme.accent
-    } else {
-        theme.background
-    };
-    surface.fill_rounded_rect(
-        rect.x,
-        rect.y,
-        rect.width,
-        rect.height,
-        (rect.height as f32 / 2.0).min(12.0),
-        fill,
+    draw_button_state(
+        surface,
+        text,
+        rect,
+        theme,
+        selected,
+        is_cursor_hovering(rect),
     );
-    let text_color = if selected { theme.surface } else { theme.text };
-    surface.draw_centered_text(text, rect.x, rect.y, rect.width, rect.height, text_color);
+}
+
+fn draw_icon_pill(
+    surface: &mut DrawSurface<'_>,
+    icon: VectorIcon,
+    rect: ButtonRect,
+    theme: theme::Theme,
+    active: bool,
+    danger: bool,
+) {
+    let hovered = is_cursor_hovering(rect);
+    let radius = (rect.height as f32 * 0.44).min(10.0);
+    let fill = if danger && hovered {
+        0xE11D48
+    } else if active {
+        theme.accent
+    } else if hovered {
+        theme::Theme::mix_rgb(theme.card_rgb(), theme.text, 0.15)
+    } else {
+        theme.card_rgb()
+    };
+    let alpha = if active || (danger && hovered) {
+        0.95
+    } else if hovered {
+        0.92
+    } else {
+        0.78
+    };
+    surface.fill_rounded_rect_f(
+        rect.x as f32,
+        rect.y as f32,
+        rect.width as f32,
+        rect.height as f32,
+        radius,
+        fill,
+        alpha,
+    );
+    surface.draw_rounded_rect_f(
+        rect.x as f32,
+        rect.y as f32,
+        rect.width as f32,
+        rect.height as f32,
+        radius,
+        1.0,
+        if danger && hovered {
+            0xFDA4AF
+        } else if hovered {
+            theme.accent
+        } else {
+            theme.border_rgb()
+        },
+        if hovered { 0.60 } else { 0.35 },
+    );
+    let fg = if danger && hovered {
+        0xFFFFFF
+    } else if active {
+        theme::Theme::contrast_fg(theme.accent)
+    } else {
+        theme.text
+    };
+    surface.draw_icon(
+        icon,
+        rect.x as f32 + rect.width as f32 * 0.5,
+        rect.y as f32 + rect.height as f32 * 0.5,
+        10.5,
+        fg,
+        1.0,
+    );
 }
 
 unsafe fn update_active_provider_timer(hwnd: HWND, enabled: bool) {
@@ -1398,15 +1737,15 @@ fn refresh_active_provider(hwnd: HWND) {
 }
 
 fn tab_at(x: i32, y: i32) -> Option<u32> {
-    if !(42..=68).contains(&y) {
+    if !(42..=70).contains(&y) {
         return None;
     }
-    let rel = x - 12;
+    let rel = x - 16;
     if rel < 0 {
         return None;
     }
-    let idx = rel / 48;
-    let in_slot = rel % 48;
+    let idx = rel / 47;
+    let in_slot = rel % 47;
     if idx < TAB_COUNT && in_slot < 44 {
         Some(idx as u32)
     } else {
@@ -1419,6 +1758,33 @@ fn cycle_tab(delta: i32) -> u32 {
     let next = (cur + delta).rem_euclid(TAB_COUNT) as u32;
     ACTIVE_TAB.store(next, Ordering::SeqCst);
     next
+}
+
+fn set_hover_pos(pos: Option<(i32, i32)>) -> bool {
+    let slot = HOVER_POS.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+    if *guard != pos {
+        *guard = pos;
+        true
+    } else {
+        false
+    }
+}
+
+fn is_cursor_hovering(rect: ButtonRect) -> bool {
+    HOVER_POS
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| *g))
+        .is_some_and(|(x, y)| rect.contains(x, y))
+}
+
+fn is_modal_edit_active() -> bool {
+    LOOKUP_UI_OPEN.load(Ordering::SeqCst)
+        || CLIP_SEARCH_ACTIVE.load(Ordering::SeqCst)
+        || PLAN_ADD_ACTIVE.load(Ordering::SeqCst)
+        || CALC_TYPING.load(Ordering::SeqCst)
+        || IS_SCRUBBING.load(Ordering::SeqCst)
+        || MENU_OPEN.load(Ordering::SeqCst)
 }
 
 fn media_title(snapshot: &MediaSnapshot, strings: &i18n::Strings) -> String {
@@ -1442,15 +1808,16 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
 
 fn settings_palette_index(x: i32, y: i32) -> Option<usize> {
     let row = match y {
-        134..=159 => 0,
-        166..=191 => 1,
+        132..=159 => 0,
+        165..=192 => 1,
+        198..=225 => 2,
         _ => return None,
     };
     let column = match x {
-        18..=115 => 0,
-        124..=221 => 1,
-        230..=327 => 2,
-        336..=433 => 3,
+        18..=117 => 0,
+        123..=222 => 1,
+        228..=327 => 2,
+        333..=432 => 3,
         _ => return None,
     };
     Some(row * 4 + column)
@@ -1666,10 +2033,9 @@ unsafe fn toggle_overlay(hwnd: HWND) {
             let _ = ShowWindow(hwnd, SW_HIDE);
             sync_backdrop(hwnd, 0, 0, 1, 1);
         } else {
-            position_overlay(hwnd);
-            set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
+            present_overlay(hwnd);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            position_overlay(hwnd);
+            present_overlay(hwnd);
             update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
             update_fullscreen_state(hwnd);
         }
@@ -1693,7 +2059,7 @@ unsafe fn open_quick_lookup(hwnd: HWND) {
         update_click_through_style(hwnd);
         begin_expand_transition(hwnd, true);
         let _ = SetForegroundWindow(hwnd);
-        let _ = InvalidateRect(hwnd, None, false);
+        repaint_overlay(hwnd);
     }
 }
 
@@ -1704,7 +2070,7 @@ unsafe fn close_quick_lookup(hwnd: HWND) {
         begin_expand_transition(hwnd, false);
         update_active_provider_timer(hwnd, false);
         update_countdown_timer(hwnd);
-        let _ = InvalidateRect(hwnd, None, false);
+        repaint_overlay(hwnd);
     }
 }
 
@@ -1787,7 +2153,7 @@ unsafe fn submit_quick_lookup(hwnd: HWND) {
     if let Some(lookup) = LOOKUP.get() {
         lookup.lookup(&query);
     }
-    let _ = unsafe { InvalidateRect(hwnd, None, false) };
+    unsafe { repaint_overlay(hwnd) };
 }
 
 unsafe fn toggle_game_hud(hwnd: HWND) {
@@ -1799,10 +2165,8 @@ unsafe fn toggle_game_hud(hwnd: HWND) {
         }
         unsafe {
             update_click_through_style(hwnd);
-            set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
-            position_overlay(hwnd);
+            begin_expand_transition(hwnd, EXPANDED.load(Ordering::SeqCst));
             update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
-            let _ = InvalidateRect(hwnd, None, false);
         }
     }
 }
@@ -1813,66 +2177,191 @@ unsafe fn reveal_overlay(hwnd: HWND) {
             let _ = update_saved_settings(|s| s.click_through_collapsed = false);
             update_click_through_style(hwnd);
         }
-        position_overlay(hwnd);
-        set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
+        present_overlay(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
         update_countdown_timer(hwnd);
         update_fullscreen_state(hwnd);
-        let _ = InvalidateRect(hwnd, None, false);
+        repaint_overlay(hwnd);
     }
 }
 
 unsafe fn show_tray_menu(hwnd: HWND) {
+    MENU_OPEN.store(true, Ordering::SeqCst);
+    let settings = settings_snapshot().unwrap_or_default();
+    let expanded = EXPANDED.load(Ordering::SeqCst);
+    let pinned = PINNED_EXPANDED.load(Ordering::SeqCst);
     unsafe {
-        let menu = match CreatePopupMenu() {
-            Ok(menu) => menu,
-            Err(error) => {
-                eprintln!("Could not create the notification-area menu: {error}");
-                return;
-            }
-        };
-        let show_label = wstr("Show / Hide SuperiorIsland");
-        let focus_label = wstr("Focus Overlay (Keyboard Nav)");
-        let lookup_label = wstr("Quick Lookup (Ctrl+Alt+Space)");
-        let game_hud_on = settings_snapshot().is_some_and(|s| s.game_overlay_enabled);
-        let game_hud_label = wstr(if game_hud_on {
-            "Disable Game HUD (Ctrl+Alt+G)"
-        } else {
-            "Enable Game HUD (Ctrl+Alt+G)"
-        });
-        let click_through_on = settings_snapshot().is_some_and(|s| s.click_through_collapsed);
-        let click_label = wstr(if click_through_on {
-            "Disable Click-Through"
-        } else {
-            "Enable Click-Through (Collapsed)"
-        });
-        let exit_label = wstr("Exit");
-        let items = [
-            (TRAY_SHOW_COMMAND, &show_label),
-            (TRAY_FOCUS_COMMAND, &focus_label),
-            (TRAY_LOOKUP_COMMAND, &lookup_label),
-            (TRAY_GAME_HUD_COMMAND, &game_hud_label),
-            (TRAY_CLICK_THROUGH_COMMAND, &click_label),
-        ];
-        for (cmd, label) in items {
-            if AppendMenuW(menu, MF_STRING, cmd, PCWSTR(label.as_ptr())).is_err() {
-                let _ = DestroyMenu(menu);
-                return;
-            }
-        }
-        if AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).is_err()
-            || AppendMenuW(
-                menu,
-                MF_STRING,
-                TRAY_EXIT_COMMAND,
-                PCWSTR(exit_label.as_ptr()),
-            )
-            .is_err()
-        {
-            let _ = DestroyMenu(menu);
+        let Ok(menu) = CreatePopupMenu() else {
+            MENU_OPEN.store(false, Ordering::SeqCst);
             return;
+        };
+
+        let append_item = |target: HMENU, checked: bool, cmd: usize, title: &str| -> bool {
+            let w = wstr(title);
+            let flags = if checked {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            AppendMenuW(target, flags, cmd, PCWSTR(w.as_ptr())).is_ok()
+        };
+        let append_sub = |target: HMENU, sub: HMENU, title: &str| -> bool {
+            let w = wstr(title);
+            AppendMenuW(target, MF_POPUP, sub.0 as usize, PCWSTR(w.as_ptr())).is_ok()
+        };
+
+        let _ = append_item(
+            menu,
+            expanded,
+            TRAY_FOCUS_COMMAND,
+            if expanded {
+                "Expand / Keep Open"
+            } else {
+                "Expand Island"
+            },
+        );
+        let _ = append_item(menu, pinned, TRAY_PIN_COMMAND, "Pin Expanded (Stay Open)");
+        let _ = append_item(
+            menu,
+            settings.hover_open,
+            TRAY_HOVER_COMMAND,
+            "Auto-Expand on Hover",
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
+        if let Ok(size_menu) = CreatePopupMenu() {
+            for (idx, pct) in SCALE_PRESETS.iter().enumerate() {
+                let tag = match pct {
+                    85 => "Compact (85%)",
+                    100 => "Standard (100%)",
+                    115 => "Large (115%)",
+                    _ => "Extra Large (130%)",
+                };
+                let _ = append_item(
+                    size_menu,
+                    settings.scale_percent == *pct,
+                    MENU_SCALE_BASE + idx,
+                    tag,
+                );
+            }
+            let _ = append_sub(menu, size_menu, "Size");
         }
+
+        if let Ok(theme_menu) = CreatePopupMenu() {
+            let cur_preset = settings.theme.preset_name();
+            for (idx, name) in theme::Theme::PRESET_NAMES.iter().enumerate() {
+                let _ = append_item(
+                    theme_menu,
+                    cur_preset == Some(*name),
+                    MENU_THEME_BASE + idx,
+                    theme::Theme::display_label(name),
+                );
+            }
+            let _ = append_sub(menu, theme_menu, "Themes (12)");
+        }
+
+        if let Ok(shape_menu) = CreatePopupMenu() {
+            let shapes = [
+                (OverlayShape::Pill, "Pill"),
+                (OverlayShape::Rounded, "Rounded"),
+                (OverlayShape::Floating, "Floating"),
+                (OverlayShape::Notch, "Notch"),
+                (OverlayShape::Square, "Square"),
+            ];
+            for (idx, (sh, label)) in shapes.iter().enumerate() {
+                let _ = append_item(
+                    shape_menu,
+                    settings.shape == *sh,
+                    MENU_SHAPE_BASE + idx,
+                    label,
+                );
+            }
+            let _ = append_sub(menu, shape_menu, "Shape");
+        }
+
+        if let Ok(mat_menu) = CreatePopupMenu() {
+            let mats = [
+                (BackdropMaterial::None, "Layered Glass"),
+                (BackdropMaterial::Blur, "Frosted Blur"),
+                (BackdropMaterial::Acrylic, "Acrylic"),
+            ];
+            for (idx, (m, label)) in mats.iter().enumerate() {
+                let _ = append_item(
+                    mat_menu,
+                    settings.backdrop_material == *m,
+                    MENU_BACKDROP_BASE + idx,
+                    label,
+                );
+            }
+            let _ = append_sub(menu, mat_menu, "Backdrop");
+        }
+
+        if let Ok(anim_menu) = CreatePopupMenu() {
+            let styles = [
+                (AnimationStyle::Fluid, "Fluid"),
+                (AnimationStyle::Bouncy, "Bouncy"),
+                (AnimationStyle::Snappy, "Snappy"),
+                (AnimationStyle::Minimal, "Minimal"),
+            ];
+            for (idx, (st, label)) in styles.iter().enumerate() {
+                let _ = append_item(
+                    anim_menu,
+                    settings.animation_style == *st,
+                    MENU_ANIM_BASE + idx,
+                    label,
+                );
+            }
+            let _ = append_sub(menu, anim_menu, "Animation");
+        }
+
+        if let Ok(edge_menu) = CreatePopupMenu() {
+            let edges = [
+                (EdgePosition::Top, "Top Edge"),
+                (EdgePosition::Bottom, "Bottom Edge"),
+                (EdgePosition::Left, "Left Edge"),
+                (EdgePosition::Right, "Right Edge"),
+            ];
+            for (idx, (ed, label)) in edges.iter().enumerate() {
+                let _ = append_item(edge_menu, settings.edge == *ed, MENU_EDGE_BASE + idx, label);
+            }
+            let _ = append_sub(menu, edge_menu, "Dock Position");
+        }
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = append_item(
+            menu,
+            false,
+            TRAY_LOOKUP_COMMAND,
+            "Command & Lookup (Ctrl+Alt+Space)",
+        );
+        let _ = append_item(
+            menu,
+            settings.game_overlay_enabled,
+            TRAY_GAME_HUD_COMMAND,
+            "Game HUD Strip (Ctrl+Alt+G)",
+        );
+        let _ = append_item(
+            menu,
+            settings.click_through_collapsed,
+            TRAY_CLICK_THROUGH_COMMAND,
+            "Click-Through When Collapsed",
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = append_item(
+            menu,
+            false,
+            TRAY_HIDE_ONLY_COMMAND,
+            "Hide Island (Ctrl+Alt+D)",
+        );
+        let _ = append_item(
+            menu,
+            false,
+            TRAY_REMOVE_STARTUP_QUIT_COMMAND,
+            "Remove from Startup & Quit",
+        );
+        let _ = append_item(menu, false, TRAY_EXIT_COMMAND, "Quit SuperiorIsland");
+
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
         let _ = SetForegroundWindow(hwnd);
@@ -1880,6 +2369,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
     }
+    MENU_OPEN.store(false, Ordering::SeqCst);
 }
 
 fn with_stopwatch<T>(update: impl FnOnce(&mut Stopwatch) -> T) -> T {
@@ -2284,9 +2774,7 @@ unsafe extern "system" fn wnd_proc(
                 check_audio_alert(hwnd);
                 check_bt_alert(hwnd);
                 sync_provider_driven_ui(hwnd);
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = InvalidateRect(hwnd, None, false);
-                }
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             message if message == WM_CAPTURE_FINISHED => {
@@ -2338,7 +2826,7 @@ unsafe extern "system" fn wnd_proc(
                         CaptureOutcome::Cancelled => {}
                     }
                     update_active_provider_timer(hwnd, true);
-                    let _ = InvalidateRect(hwnd, None, false);
+                    repaint_overlay(hwnd);
                 }
                 LRESULT(0)
             }
@@ -2355,7 +2843,11 @@ unsafe extern "system" fn wnd_proc(
                         save_shelf_state();
                     }
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                repaint_overlay(hwnd);
+                LRESULT(0)
+            }
+            WM_RBUTTONUP | WM_CONTEXTMENU => {
+                show_tray_menu(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -2388,34 +2880,40 @@ unsafe extern "system" fn wnd_proc(
             WM_TIMER if wparam.0 == AUDIO_ALERT_TIMER_ID => {
                 AUDIO_ALERT_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, AUDIO_ALERT_TIMER_ID);
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = InvalidateRect(hwnd, None, false);
-                }
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == BT_ALERT_TIMER_ID => {
                 BT_ALERT_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, BT_ALERT_TIMER_ID);
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = InvalidateRect(hwnd, None, false);
-                }
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == SPECTRUM_TIMER_ID => {
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = InvalidateRect(hwnd, None, false);
-                }
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == HOVER_OPEN_TIMER_ID => {
+                HOVER_OPEN_ARMED.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, HOVER_OPEN_TIMER_ID);
-                if settings_snapshot().is_some_and(|s| s.hover_open && !s.game_overlay_enabled)
+                if settings_snapshot().is_some_and(|s| s.hover_open && !s.click_through_collapsed)
                     && !EXPANDED.load(Ordering::SeqCst)
                 {
-                    OPENED_BY_HOVER.store(true, Ordering::SeqCst);
-                    begin_expand_transition(hwnd, true);
-                    update_active_provider_timer(hwnd, true);
-                    update_countdown_timer(hwnd);
+                    let mut pt = POINT::default();
+                    let mut wr = RECT::default();
+                    let pad = dip(SHADOW_PAD);
+                    let still_on_pill = GetCursorPos(&mut pt).is_ok()
+                        && GetWindowRect(hwnd, &mut wr).is_ok()
+                        && pt.x >= wr.left + pad
+                        && pt.x < wr.right - pad
+                        && pt.y >= wr.top + pad
+                        && pt.y < wr.bottom - pad;
+                    if still_on_pill {
+                        OPENED_BY_HOVER.store(true, Ordering::SeqCst);
+                        begin_expand_transition(hwnd, true);
+                        update_active_provider_timer(hwnd, true);
+                        update_countdown_timer(hwnd);
+                    }
                 }
                 LRESULT(0)
             }
@@ -2423,11 +2921,32 @@ unsafe extern "system" fn wnd_proc(
                 let _ = KillTimer(hwnd, HOVER_CLOSE_TIMER_ID);
                 if OPENED_BY_HOVER.load(Ordering::SeqCst)
                     && EXPANDED.load(Ordering::SeqCst)
-                    && !LOOKUP_UI_OPEN.load(Ordering::SeqCst)
+                    && !PINNED_EXPANDED.load(Ordering::SeqCst)
+                    && !is_modal_edit_active()
                 {
-                    begin_expand_transition(hwnd, false);
-                    update_active_provider_timer(hwnd, false);
-                    update_countdown_timer(hwnd);
+                    let mut pt = POINT::default();
+                    let mut wr = RECT::default();
+                    let pad = dip(SHADOW_PAD);
+                    let still_inside = GetCursorPos(&mut pt).is_ok()
+                        && GetWindowRect(hwnd, &mut wr).is_ok()
+                        && pt.x >= wr.left + pad
+                        && pt.x < wr.right - pad
+                        && pt.y >= wr.top + pad
+                        && pt.y < wr.bottom - pad;
+                    if !still_inside {
+                        set_hover_pos(None);
+                        begin_expand_transition(hwnd, false);
+                        update_active_provider_timer(hwnd, false);
+                        update_countdown_timer(hwnd);
+                    } else {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
                 }
                 LRESULT(0)
             }
@@ -2441,9 +2960,7 @@ unsafe extern "system" fn wnd_proc(
             WM_TIMER if wparam.0 == FOCUS_RECAP_TIMER_ID => {
                 FOCUS_RECAP_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, FOCUS_RECAP_TIMER_ID);
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = InvalidateRect(hwnd, None, false);
-                }
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == PROVIDER_TIMER_ID => {
@@ -2465,7 +2982,7 @@ unsafe extern "system" fn wnd_proc(
                 {
                     system.refresh();
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == COUNTDOWN_TIMER_ID => {
@@ -2485,9 +3002,7 @@ unsafe extern "system" fn wnd_proc(
                     eprintln!("Could not play the timer completion sound: {error}");
                 }
                 update_countdown_timer(hwnd);
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = InvalidateRect(hwnd, None, false);
-                }
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TASK_REMINDER_TIMER_ID => {
@@ -2496,37 +3011,120 @@ unsafe extern "system" fn wnd_proc(
                 update_task_reminder_timer(hwnd);
                 LRESULT(0)
             }
-            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_SHOW_COMMAND => {
-                toggle_overlay(hwnd);
-                LRESULT(0)
-            }
-            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_FOCUS_COMMAND => {
-                reveal_overlay(hwnd);
-                begin_expand_transition(hwnd, true);
-                update_active_provider_timer(hwnd, true);
-                update_countdown_timer(hwnd);
-                let _ = SetForegroundWindow(hwnd);
-                let _ = InvalidateRect(hwnd, None, false);
-                LRESULT(0)
-            }
-            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_CLICK_THROUGH_COMMAND => {
-                let next = !settings_snapshot().is_some_and(|s| s.click_through_collapsed);
-                if update_saved_settings(|s| s.click_through_collapsed = next) {
-                    update_click_through_style(hwnd);
+            WM_COMMAND => {
+                let cmd = wparam.0 & 0xFFFF;
+                match cmd {
+                    TRAY_SHOW_COMMAND => toggle_overlay(hwnd),
+                    TRAY_HIDE_ONLY_COMMAND => {
+                        LOOKUP_UI_OPEN.store(false, Ordering::SeqCst);
+                        update_active_provider_timer(hwnd, false);
+                        sync_spectrum_gate(hwnd, false);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        sync_backdrop(hwnd, 0, 0, 1, 1);
+                    }
+                    TRAY_FOCUS_COMMAND => {
+                        PINNED_EXPANDED.store(true, Ordering::SeqCst);
+                        reveal_overlay(hwnd);
+                        begin_expand_transition(hwnd, true);
+                        update_active_provider_timer(hwnd, true);
+                        update_countdown_timer(hwnd);
+                        let _ = SetForegroundWindow(hwnd);
+                        repaint_overlay(hwnd);
+                    }
+                    TRAY_PIN_COMMAND => {
+                        let next = !PINNED_EXPANDED.load(Ordering::SeqCst);
+                        PINNED_EXPANDED.store(next, Ordering::SeqCst);
+                        if next && !EXPANDED.load(Ordering::SeqCst) {
+                            begin_expand_transition(hwnd, true);
+                        }
+                        repaint_overlay(hwnd);
+                    }
+                    TRAY_HOVER_COMMAND => {
+                        let next = !settings_snapshot().is_some_and(|s| s.hover_open);
+                        let _ = update_saved_settings(|s| s.hover_open = next);
+                        repaint_overlay(hwnd);
+                    }
+                    TRAY_CLICK_THROUGH_COMMAND => {
+                        let next = !settings_snapshot().is_some_and(|s| s.click_through_collapsed);
+                        if update_saved_settings(|s| s.click_through_collapsed = next) {
+                            update_click_through_style(hwnd);
+                        }
+                        repaint_overlay(hwnd);
+                    }
+                    TRAY_LOOKUP_COMMAND => open_quick_lookup(hwnd),
+                    TRAY_GAME_HUD_COMMAND => toggle_game_hud(hwnd),
+                    TRAY_REMOVE_STARTUP_QUIT_COMMAND => {
+                        save_startup_setting(false);
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    TRAY_EXIT_COMMAND => {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    c if (MENU_SCALE_BASE..MENU_SCALE_BASE + SCALE_PRESETS.len()).contains(&c) => {
+                        let pct = SCALE_PRESETS[c - MENU_SCALE_BASE];
+                        if update_saved_settings(|s| s.scale_percent = pct) {
+                            present_overlay(hwnd);
+                        }
+                    }
+                    c if (MENU_THEME_BASE..MENU_THEME_BASE + theme::Theme::PRESET_NAMES.len())
+                        .contains(&c) =>
+                    {
+                        let name = theme::Theme::PRESET_NAMES[c - MENU_THEME_BASE];
+                        if let Some(next_theme) = theme::Theme::named(name)
+                            && update_saved_settings(|s| s.theme = next_theme)
+                        {
+                            repaint_overlay(hwnd);
+                        }
+                    }
+                    c if (MENU_SHAPE_BASE..MENU_SHAPE_BASE + 5).contains(&c) => {
+                        let shapes = [
+                            OverlayShape::Pill,
+                            OverlayShape::Rounded,
+                            OverlayShape::Floating,
+                            OverlayShape::Notch,
+                            OverlayShape::Square,
+                        ];
+                        let sh = shapes[c - MENU_SHAPE_BASE];
+                        if update_saved_settings(|s| s.shape = sh) {
+                            present_overlay(hwnd);
+                        }
+                    }
+                    c if (MENU_BACKDROP_BASE..MENU_BACKDROP_BASE + 3).contains(&c) => {
+                        let mats = [
+                            BackdropMaterial::None,
+                            BackdropMaterial::Blur,
+                            BackdropMaterial::Acrylic,
+                        ];
+                        let mat = mats[c - MENU_BACKDROP_BASE];
+                        if update_saved_settings(|s| s.backdrop_material = mat) {
+                            present_overlay(hwnd);
+                        }
+                    }
+                    c if (MENU_ANIM_BASE..MENU_ANIM_BASE + 4).contains(&c) => {
+                        let styles = [
+                            AnimationStyle::Fluid,
+                            AnimationStyle::Bouncy,
+                            AnimationStyle::Snappy,
+                            AnimationStyle::Minimal,
+                        ];
+                        let st = styles[c - MENU_ANIM_BASE];
+                        let _ = update_saved_settings(|s| s.animation_style = st);
+                        repaint_overlay(hwnd);
+                    }
+                    c if (MENU_EDGE_BASE..MENU_EDGE_BASE + 4).contains(&c) => {
+                        let edges = [
+                            EdgePosition::Top,
+                            EdgePosition::Bottom,
+                            EdgePosition::Left,
+                            EdgePosition::Right,
+                        ];
+                        let ed = edges[c - MENU_EDGE_BASE];
+                        if update_saved_settings(|s| s.edge = ed) {
+                            present_overlay(hwnd);
+                        }
+                    }
+                    _ => return DefWindowProcW(hwnd, message, wparam, lparam),
                 }
-                let _ = InvalidateRect(hwnd, None, false);
-                LRESULT(0)
-            }
-            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_LOOKUP_COMMAND => {
-                open_quick_lookup(hwnd);
-                LRESULT(0)
-            }
-            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_GAME_HUD_COMMAND => {
-                toggle_game_hud(hwnd);
-                LRESULT(0)
-            }
-            WM_COMMAND if (wparam.0 & 0xFFFF) == TRAY_EXIT_COMMAND => {
-                let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
             WM_HOTKEY if wparam.0 == HOTKEY_ID as usize => {
@@ -2582,7 +3180,7 @@ unsafe extern "system" fn wnd_proc(
                     position_overlay(hwnd);
                     update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
                     update_countdown_timer(hwnd);
-                    let _ = InvalidateRect(hwnd, None, false);
+                    repaint_overlay(hwnd);
                 }
                 LRESULT(1)
             }
@@ -2614,12 +3212,12 @@ unsafe extern "system" fn wnd_proc(
                 });
                 save_shelf_state();
                 SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
-                let _ = InvalidateRect(hwnd, None, false);
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_SHELF_OPEN_RESULT => {
                 SHELF_OPEN_ERROR.store(wparam.0 != 0, Ordering::SeqCst);
-                let _ = InvalidateRect(hwnd, None, false);
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_DPICHANGED => {
@@ -2627,10 +3225,8 @@ unsafe extern "system" fn wnd_proc(
                 if new_dpi > 0 {
                     DPI.store(new_dpi, Ordering::SeqCst);
                 }
-                set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
-                position_overlay(hwnd);
+                present_overlay(hwnd);
                 update_fullscreen_state(hwnd);
-                let _ = InvalidateRect(hwnd, None, false);
                 LRESULT(0)
             }
             WM_CHAR if LOOKUP_UI_OPEN.load(Ordering::SeqCst) => {
@@ -2657,7 +3253,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                         _ => {}
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
+                    repaint_overlay(hwnd);
                 }
                 LRESULT(0)
             }
@@ -2759,7 +3355,7 @@ unsafe extern "system" fn wnd_proc(
                             _ => {}
                         }
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
+                    repaint_overlay(hwnd);
                 }
                 LRESULT(0)
             }
@@ -2772,19 +3368,26 @@ unsafe extern "system" fn wnd_proc(
                         update_countdown_timer(hwnd);
                     }
                     VK_LEFT if EXPANDED.load(Ordering::SeqCst) => {
-                        let _ = cycle_tab(-1);
+                        let prev = ACTIVE_TAB.load(Ordering::SeqCst);
+                        let next = cycle_tab(-1);
+                        trigger_tab_transition(hwnd, prev, next);
                         update_active_provider_timer(hwnd, true);
                         update_countdown_timer(hwnd);
                     }
                     VK_RIGHT | VK_TAB if EXPANDED.load(Ordering::SeqCst) => {
-                        let _ = cycle_tab(1);
+                        let prev = ACTIVE_TAB.load(Ordering::SeqCst);
+                        let next = cycle_tab(1);
+                        trigger_tab_transition(hwnd, prev, next);
                         update_active_provider_timer(hwnd, true);
                         update_countdown_timer(hwnd);
                     }
                     VK_1 | VK_2 | VK_3 | VK_4 | VK_5 | VK_6 | VK_7 | VK_8 | VK_9
                         if EXPANDED.load(Ordering::SeqCst) =>
                     {
-                        ACTIVE_TAB.store((vk.0 - VK_1.0) as u32, Ordering::SeqCst);
+                        let prev = ACTIVE_TAB.load(Ordering::SeqCst);
+                        let next = (vk.0 - VK_1.0) as u32;
+                        ACTIVE_TAB.store(next, Ordering::SeqCst);
+                        trigger_tab_transition(hwnd, prev, next);
                         update_active_provider_timer(hwnd, true);
                         update_countdown_timer(hwnd);
                     }
@@ -2799,7 +3402,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                     _ => {}
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_MOUSEWHEEL
@@ -2807,17 +3410,18 @@ unsafe extern "system" fn wnd_proc(
             {
                 let delta = ((wparam.0 >> 16) as u16) as i16;
                 if delta != 0 {
-                    let _ = cycle_tab(if delta < 0 { 1 } else { -1 });
+                    let prev = ACTIVE_TAB.load(Ordering::SeqCst);
+                    let next = cycle_tab(if delta < 0 { 1 } else { -1 });
+                    trigger_tab_transition(hwnd, prev, next);
                     update_active_provider_timer(hwnd, true);
                     update_countdown_timer(hwnd);
-                    let _ = InvalidateRect(hwnd, None, false);
                 }
                 LRESULT(0)
             }
             WM_NCHITTEST => LRESULT(HTCLIENT as isize),
             WM_LBUTTONDOWN => {
-                let x = unscale((lparam.0 as u16) as i32);
-                let y = unscale(((lparam.0 >> 16) as i16) as i32);
+                let x = unscale(((lparam.0 as u16) as i16) as i32) - SHADOW_PAD;
+                let y = unscale(((lparam.0 >> 16) as i16) as i32) - SHADOW_PAD;
                 let active_tab = ACTIVE_TAB.load(Ordering::SeqCst);
                 if EXPANDED.load(Ordering::SeqCst)
                     && !LOOKUP_UI_OPEN.load(Ordering::SeqCst)
@@ -2830,7 +3434,7 @@ unsafe extern "system" fn wnd_proc(
                     IS_SCRUBBING.store(true, Ordering::SeqCst);
                     let _ = SetCapture(hwnd);
                     seek_media_at_x(x);
-                    let _ = InvalidateRect(hwnd, None, false);
+                    repaint_overlay(hwnd);
                 } else if EXPANDED.load(Ordering::SeqCst)
                     && !LOOKUP_UI_OPEN.load(Ordering::SeqCst)
                     && active_tab == TAB_SHELF
@@ -2846,11 +3450,17 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
-                let x = unscale(((lparam.0 as u16) as i16) as i32);
-                let y = unscale(((lparam.0 >> 16) as i16) as i32);
+                let x = unscale(((lparam.0 as u16) as i16) as i32) - SHADOW_PAD;
+                let y = unscale(((lparam.0 >> 16) as i16) as i32) - SHADOW_PAD;
+                let (cur_w, cur_h) = current_dimensions_dip();
+                let in_body = (0..cur_w).contains(&x) && (0..cur_h).contains(&y);
+                let _ = SetCursor(
+                    LoadCursorW(None, if in_body { IDC_HAND } else { IDC_ARROW })
+                        .unwrap_or_default(),
+                );
                 if IS_SCRUBBING.load(Ordering::SeqCst) {
                     seek_media_at_x(x);
-                    let _ = InvalidateRect(hwnd, None, false);
+                    repaint_overlay(hwnd);
                 } else {
                     if let Some((row, sx, sy)) = *SHELF_DRAG_CANDIDATE
                         .get_or_init(|| Mutex::new(None))
@@ -2867,41 +3477,80 @@ unsafe extern "system" fn wnd_proc(
                             let _ = start_file_drag(&path);
                         }
                     }
-                    if settings_snapshot().is_some_and(|s| s.hover_open && !s.game_overlay_enabled)
-                    {
+
+                    let hover_changed = set_hover_pos(if in_body { Some((x, y)) } else { None });
+                    if hover_changed && EXPANDED.load(Ordering::SeqCst) {
+                        repaint_overlay(hwnd);
+                    }
+
+                    if in_body {
                         let _ = KillTimer(hwnd, HOVER_CLOSE_TIMER_ID);
-                        if !EXPANDED.load(Ordering::SeqCst) {
-                            let mut tme = TRACKMOUSEEVENT {
-                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                                dwFlags: TME_LEAVE,
-                                hwndTrack: hwnd,
-                                dwHoverTime: 0,
-                            };
-                            let _ = TrackMouseEvent(&mut tme);
-                            let _ = SetTimer(hwnd, HOVER_OPEN_TIMER_ID, 320, None);
-                        } else if OPENED_BY_HOVER.load(Ordering::SeqCst) {
-                            let mut tme = TRACKMOUSEEVENT {
-                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                                dwFlags: TME_LEAVE,
-                                hwndTrack: hwnd,
-                                dwHoverTime: 0,
-                            };
-                            let _ = TrackMouseEvent(&mut tme);
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = TrackMouseEvent(&mut tme);
+
+                        if settings_snapshot()
+                            .is_some_and(|s| s.hover_open && !s.click_through_collapsed)
+                            && !EXPANDED.load(Ordering::SeqCst)
+                        {
+                            {
+                                let mut rig = SPRING_RIG
+                                    .get_or_init(|| Mutex::new(SpringRig::default()))
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                rig.hover_glow.set_target(100.0);
+                            }
+                            kick_animation(hwnd);
+                            if !HOVER_OPEN_ARMED.swap(true, Ordering::SeqCst) {
+                                let _ = SetTimer(hwnd, HOVER_OPEN_TIMER_ID, 85, None);
+                            }
+                        }
+                    } else {
+                        HOVER_OPEN_ARMED.store(false, Ordering::SeqCst);
+                        let _ = KillTimer(hwnd, HOVER_OPEN_TIMER_ID);
+                        if EXPANDED.load(Ordering::SeqCst)
+                            && OPENED_BY_HOVER.load(Ordering::SeqCst)
+                            && !PINNED_EXPANDED.load(Ordering::SeqCst)
+                            && !is_modal_edit_active()
+                        {
+                            let _ = SetTimer(hwnd, HOVER_CLOSE_TIMER_ID, 240, None);
                         }
                     }
                 }
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
+                HOVER_OPEN_ARMED.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, HOVER_OPEN_TIMER_ID);
-                if OPENED_BY_HOVER.load(Ordering::SeqCst) && EXPANDED.load(Ordering::SeqCst) {
-                    let _ = SetTimer(hwnd, HOVER_CLOSE_TIMER_ID, 380, None);
+                let changed = set_hover_pos(None);
+                {
+                    let mut rig = SPRING_RIG
+                        .get_or_init(|| Mutex::new(SpringRig::default()))
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    rig.hover_glow.set_target(0.0);
+                }
+                if !EXPANDED.load(Ordering::SeqCst) {
+                    kick_animation(hwnd);
+                } else if changed {
+                    repaint_overlay(hwnd);
+                }
+                if OPENED_BY_HOVER.load(Ordering::SeqCst)
+                    && EXPANDED.load(Ordering::SeqCst)
+                    && !PINNED_EXPANDED.load(Ordering::SeqCst)
+                    && !is_modal_edit_active()
+                {
+                    let _ = SetTimer(hwnd, HOVER_CLOSE_TIMER_ID, 240, None);
                 }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                let x = unscale((lparam.0 as u16) as i32);
-                let y = unscale(((lparam.0 >> 16) as i16) as i32);
+                let x = unscale(((lparam.0 as u16) as i16) as i32) - SHADOW_PAD;
+                let y = unscale(((lparam.0 >> 16) as i16) as i32) - SHADOW_PAD;
                 *SHELF_DRAG_CANDIDATE
                     .get_or_init(|| Mutex::new(None))
                     .lock()
@@ -2910,39 +3559,14 @@ unsafe extern "system" fn wnd_proc(
                     let _ = ReleaseCapture();
                     seek_media_at_x(x);
                 } else {
-                    OPENED_BY_HOVER.store(false, Ordering::SeqCst);
                     handle_click(hwnd, x, y);
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
-                let dc = BeginPaint(hwnd, &mut ps);
-                let (w_dip, h_dip) = current_dimensions_dip();
-                let expanded = EXPANDED.load(Ordering::SeqCst);
-                let paint_w = dip(w_dip);
-                let paint_h = dip(h_dip);
-                let dpi = DPI.load(Ordering::SeqCst).max(96);
-                let mem_dc = CreateCompatibleDC(dc);
-                let mem_bmp = if !mem_dc.0.is_null() {
-                    CreateCompatibleBitmap(dc, paint_w, paint_h)
-                } else {
-                    HBITMAP::default()
-                };
-                if !mem_dc.0.is_null() && !mem_bmp.0.is_null() {
-                    let old_bmp = SelectObject(mem_dc, mem_bmp);
-                    render_frame(mem_dc, w_dip, h_dip, dpi, expanded);
-                    let _ = BitBlt(dc, 0, 0, paint_w, paint_h, mem_dc, 0, 0, SRCCOPY);
-                    let _ = SelectObject(mem_dc, old_bmp);
-                    let _ = DeleteObject(mem_bmp);
-                    let _ = DeleteDC(mem_dc);
-                } else {
-                    if !mem_dc.0.is_null() {
-                        let _ = DeleteDC(mem_dc);
-                    }
-                    render_frame(dc, w_dip, h_dip, dpi, expanded);
-                }
+                let _ = BeginPaint(hwnd, &mut ps);
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
@@ -3045,6 +3669,41 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
         return;
     }
 
+    if HEADER_THEME_BUTTON.contains(x, y) {
+        let cur = settings_snapshot().and_then(|s| s.theme.preset_name());
+        let next_idx = cur
+            .and_then(|c| theme::Theme::PRESET_NAMES.iter().position(|n| *n == c))
+            .map(|i| (i + 1) % theme::Theme::PRESET_NAMES.len())
+            .unwrap_or(0);
+        if let Some(next_theme) = theme::Theme::named(theme::Theme::PRESET_NAMES[next_idx]) {
+            let _ = update_saved_settings(|s| s.theme = next_theme);
+        }
+        return;
+    }
+
+    if HEADER_SIZE_BUTTON.contains(x, y) {
+        let next = settings_snapshot()
+            .map(|s| next_scale_percent(s.scale_percent))
+            .unwrap_or(100);
+        if update_saved_settings(|s| s.scale_percent = next) {
+            unsafe { present_overlay(hwnd) };
+        }
+        return;
+    }
+
+    if PIN_BUTTON.contains(x, y) {
+        let next = !PINNED_EXPANDED.load(Ordering::SeqCst);
+        PINNED_EXPANDED.store(next, Ordering::SeqCst);
+        return;
+    }
+
+    if QUIT_BUTTON.contains(x, y) {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
+
     if HIDE_BUTTON.contains(x, y) {
         unsafe {
             begin_expand_transition(hwnd, false);
@@ -3055,11 +3714,15 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
     }
 
     if let Some(tab) = tab_at(x, y) {
+        let prev = ACTIVE_TAB.load(Ordering::SeqCst);
         CLIP_SEARCH_ACTIVE.store(false, Ordering::SeqCst);
         PLAN_ADD_ACTIVE.store(false, Ordering::SeqCst);
         CALC_TYPING.store(false, Ordering::SeqCst);
         ACTIVE_TAB.store(tab, Ordering::SeqCst);
         unsafe {
+            if prev != tab {
+                trigger_tab_transition(hwnd, prev, tab);
+            }
             update_active_provider_timer(hwnd, true);
             update_countdown_timer(hwnd);
         }
@@ -3637,20 +4300,31 @@ fn handle_shelf_click(hwnd: HWND, x: i32, y: i32) {
 }
 
 fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
+    let prev_page = STYLE_PAGE.load(Ordering::SeqCst);
     if STYLE_COLORS_BUTTON.contains(x, y) {
         STYLE_PAGE.store(STYLE_PAGE_COLORS, Ordering::SeqCst);
+        unsafe { trigger_subpage_slide(hwnd, -1) };
         return;
     }
     if STYLE_OPTIONS_BUTTON.contains(x, y) {
         STYLE_PAGE.store(STYLE_PAGE_OPTIONS, Ordering::SeqCst);
+        let dir = if prev_page > STYLE_PAGE_OPTIONS {
+            -1
+        } else {
+            1
+        };
+        unsafe { trigger_subpage_slide(hwnd, dir) };
         return;
     }
     if STYLE_PREFS_BUTTON.contains(x, y) {
         STYLE_PAGE.store(STYLE_PAGE_PREFS, Ordering::SeqCst);
+        let dir = if prev_page > STYLE_PAGE_PREFS { -1 } else { 1 };
+        unsafe { trigger_subpage_slide(hwnd, dir) };
         return;
     }
     if STYLE_SHELL_BUTTON.contains(x, y) {
         STYLE_PAGE.store(STYLE_PAGE_SHELL, Ordering::SeqCst);
+        unsafe { trigger_subpage_slide(hwnd, 1) };
         return;
     }
     match STYLE_PAGE.load(Ordering::SeqCst) {
@@ -3680,8 +4354,13 @@ fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
                     .map(|s| s.backdrop_material.next())
                     .unwrap_or_default();
                 if update_saved_settings(|s| s.backdrop_material = next) {
-                    unsafe { position_overlay(hwnd) };
+                    unsafe { present_overlay(hwnd) };
                 }
+            } else if STYLE_ANIM_BUTTON.contains(x, y) {
+                let next = settings_snapshot()
+                    .map(|s| s.animation_style.next())
+                    .unwrap_or_default();
+                let _ = update_saved_settings(|s| s.animation_style = next);
             }
         }
         STYLE_PAGE_OPTIONS => {
@@ -3796,6 +4475,16 @@ fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
             }
         }
         STYLE_PAGE_SHELL => {
+            if (132..=156).contains(&y) {
+                for (i, pct) in SCALE_PRESETS.iter().enumerate() {
+                    if ButtonRect::new(18 + i as i32 * 105, 132, 100, 24).contains(x, y) {
+                        if update_saved_settings(|s| s.scale_percent = *pct) {
+                            unsafe { present_overlay(hwnd) };
+                        }
+                        return;
+                    }
+                }
+            }
             if SHELL_EDGE_BUTTON.contains(x, y) {
                 let next = settings_snapshot()
                     .map(|s| s.edge.next())
@@ -3819,21 +4508,61 @@ fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
             } else if SHELL_RESET_OFFSET_BUTTON.contains(x, y) {
                 let _ = update_saved_settings(|s| s.per_monitor_offsets.clear());
                 unsafe { position_overlay(hwnd) };
+            } else if SHELL_HIDE_NOW_BUTTON.contains(x, y) {
+                unsafe { toggle_overlay(hwnd) };
+            } else if SHELL_REMOVE_STARTUP_BUTTON.contains(x, y) {
+                save_startup_setting(false);
+            } else if SHELL_QUIT_NOW_BUTTON.contains(x, y) {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
             }
         }
         _ => {}
     }
 }
 
-fn render_frame(dc: HDC, width_dip: i32, height_dip: i32, dpi: u32, expanded: bool) {
-    let renderer = RENDERER.get_or_init(|| Mutex::new(Renderer::default()));
-    let mut renderer = renderer
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let settings = settings_snapshot().unwrap_or_default();
-    renderer.render_hdc(dc, width_dip, height_dip, dpi, |surface| {
-        paint_overlay_surface(surface, width_dip, height_dip, expanded, &settings);
+fn paint_layered_overlay(
+    surface: &mut DrawSurface<'_>,
+    body_w: i32,
+    body_h: i32,
+    pad: i32,
+    expanded: bool,
+    settings: &Settings,
+) {
+    let media = MEDIA
+        .get()
+        .map(MediaClient::snapshot)
+        .unwrap_or_else(MediaSnapshot::no_session);
+    let theme = effective_theme(settings, &media);
+    let radius = match settings.shape {
+        OverlayShape::Pill => (body_h as f32 * 0.5).min(24.0),
+        OverlayShape::Rounded | OverlayShape::Floating => (body_h as f32 * 0.5).min(20.0),
+        OverlayShape::Notch => (body_h as f32 * 0.5).min(22.0),
+        OverlayShape::Square => 4.0,
+    };
+    let glass_alpha = if settings.backdrop_material == BackdropMaterial::None {
+        0.95
+    } else {
+        0.78
+    };
+    surface.draw_island_chrome(ChromeSpec {
+        body_x: pad as f32,
+        body_y: pad as f32,
+        body_w: body_w as f32,
+        body_h: body_h as f32,
+        radius,
+        top_rgb: theme.top_grad_rgb(),
+        bottom_rgb: theme.background,
+        border_rgb: theme.border_rgb(),
+        accent_rgb: theme.accent,
+        glass_alpha,
+        light_theme: theme.is_light(),
+        clip_top_shadow: settings.shape == OverlayShape::Notch
+            && settings.edge == EdgePosition::Top,
     });
+    surface.set_origin(pad as f32, pad as f32);
+    paint_overlay_surface(surface, body_w, body_h, expanded, settings);
 }
 
 struct ExpandedSnapshots {
@@ -3942,15 +4671,13 @@ fn paint_collapsed_overlay(
             .disk_used_percent
             .map(|v| format!("DSK {v}%"))
             .unwrap_or_else(|| "DSK --".to_owned());
-        surface.draw_text("HUD", 28, 8, 40, theme.accent, true);
-        surface.draw_text(
-            &format!("{cpu}  ·  {gpu}  ·  {ram}  ·  {disk}"),
-            28,
-            26,
-            width_dip - 40,
-            theme.text,
-            false,
-        );
+        surface.draw_text("HUD", 16, 6, 40, theme.accent, true);
+        let summary = if width_dip >= 250 {
+            format!("{cpu} · {gpu} · {ram} · {disk}")
+        } else {
+            format!("{cpu} · {gpu} · {ram}")
+        };
+        surface.draw_caption(&summary, 16, 23, width_dip - 32, theme.text);
         return;
     }
 
@@ -4069,26 +4796,89 @@ fn paint_collapsed_overlay(
         )
     };
 
+    if !settings.game_overlay_enabled
+        && !(settings.slim_on_maximized && MAXIMIZED_SLIM.load(Ordering::SeqCst))
+    {
+        let glow_mix = SPRING_RIG
+            .get()
+            .and_then(|m| {
+                m.lock()
+                    .ok()
+                    .map(|r| (r.hover_glow.value / 100.0).clamp(0.0, 1.0))
+            })
+            .unwrap_or(0.0);
+        if glow_mix > 0.02 {
+            let pill_radius = (height_dip as f32 * 0.5).min(24.0);
+            surface.fill_radial_glow_in_rounded(
+                RadialGlowSpec {
+                    cx: width_dip as f32 * 0.5,
+                    cy: height_dip as f32 * 0.5,
+                    rx: width_dip as f32 * 0.48,
+                    ry: height_dip as f32 * 0.85,
+                    rgb: theme.accent,
+                    center_alpha: 0.18 * glow_mix,
+                },
+                RoundedBounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: width_dip as f32,
+                    height: height_dip as f32,
+                    radius: pill_radius,
+                },
+            );
+        }
+        if snaps.media.availability == Availability::Ready
+            && let Some(art) = snaps.media.art.as_ref()
+        {
+            surface.fill_rounded_rect_f(11.0, 9.0, 26.0, 26.0, 7.0, theme.card_rgb(), 0.9);
+            surface.draw_bgra_thumbnail(ThumbnailSpec {
+                x: 11,
+                y: 9,
+                width: 26,
+                height: 26,
+                img_w: art.width,
+                img_h: art.height,
+                bgra_top_down: &art.bgra,
+            });
+            surface.draw_rounded_rect_f(11.0, 9.0, 26.0, 26.0, 7.0, 1.0, theme.border_rgb(), 0.5);
+        } else {
+            let cy = height_dip as f32 * 0.5;
+            surface.fill_circle_alpha(20.0, cy, 8.5 + glow_mix * 2.5, theme.accent, 0.22);
+            surface.fill_circle(20.0, cy, 4.5, theme.accent);
+        }
+    }
+
+    let left_x = if snaps.media.availability == Availability::Ready && snaps.media.art.is_some() {
+        44
+    } else {
+        34
+    };
     let right_reserve = if settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready
     {
         60
     } else {
         16
     };
-    let text_w = (width_dip - 32 - right_reserve).max(90);
-    surface.draw_text(&truncate_text(&title, 20), 32, 6, text_w, theme.text, true);
+    let text_w = (width_dip - left_x - right_reserve).max(90);
     surface.draw_text(
+        &truncate_text(&title, 19),
+        left_x,
+        4,
+        text_w,
+        theme.text,
+        true,
+    );
+    surface.draw_caption(
         &truncate_text(&subtitle, 22),
-        32,
-        25,
+        left_x,
+        22,
         text_w + 8,
         if warn_sub { theme.warning } else { theme.muted },
-        false,
     );
 
     if settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready {
         let temp = weather::format_temperature(snaps.weather.temp_c, settings.weather_fahrenheit);
-        surface.draw_text(&temp, width_dip - 54, 15, 44, theme.accent, true);
+        surface.draw_text(&temp, width_dip - 54, 13, 44, theme.accent, true);
     }
 
     if snaps.privacy.camera_active || snaps.privacy.microphone_active {
@@ -4331,6 +5121,7 @@ fn paint_media_tab(
     strings: &i18n::Strings,
     theme: theme::Theme,
 ) {
+    surface.fill_radial_glow(49.0, 111.0, 54.0, 48.0, theme.accent, 0.22);
     if let Some(art) = snaps.media.art.as_ref() {
         surface.draw_bgra_thumbnail(ThumbnailSpec {
             x: 20,
@@ -4341,10 +5132,12 @@ fn paint_media_tab(
             img_h: art.height,
             bgra_top_down: &art.bgra,
         });
+        surface.draw_rounded_rect_f(20.0, 82.0, 58.0, 58.0, 8.0, 1.0, theme.border_rgb(), 0.55);
     } else {
-        surface.fill_rounded_rect(20, 82, 58, 58, 10.0, theme.background);
-        surface.draw_circle(49.0, 111.0, 17.0, 2.0, theme.muted);
-        surface.fill_circle(49.0, 111.0, 5.0, theme.accent);
+        surface.fill_rounded_rect_f(20.0, 82.0, 58.0, 58.0, 12.0, theme.card_rgb(), 0.92);
+        surface.draw_rounded_rect_f(20.0, 82.0, 58.0, 58.0, 12.0, 1.0, theme.border_rgb(), 0.4);
+        surface.fill_circle_alpha(49.0, 111.0, 16.0, theme.accent, 0.16);
+        surface.draw_icon(VectorIcon::TabMedia, 49.0, 111.0, 22.0, theme.accent, 1.0);
     }
 
     let lyrics_view = MEDIA_LYRICS_VIEW.load(Ordering::SeqCst);
@@ -4578,30 +5371,24 @@ fn paint_media_tab(
 
     let live_pos = interpolated_position_ms(&snaps.media, current_windows_ticks());
     let frac = timeline_fraction(live_pos, snaps.media.duration_ms);
-    surface.fill_rounded_rect(20, 152, 412, 6, 3.0, theme.background);
-    let fill_w = (412.0 * frac).round() as i32;
-    if fill_w > 0 {
-        surface.fill_rounded_rect(20, 152, fill_w.max(4), 6, 3.0, theme.accent);
+    surface.fill_rounded_rect_f(20.0, 152.0, 412.0, 5.0, 2.5, theme.card_rgb(), 0.95);
+    let fill_w = 412.0 * frac;
+    if fill_w > 0.5 {
+        surface.fill_rounded_rect_f(20.0, 152.0, fill_w.max(5.0), 5.0, 2.5, theme.accent, 1.0);
     }
     if snaps.media.duration_ms > 0 {
-        surface.fill_circle(20.0 + 412.0 * frac, 155.0, 5.0, theme.text);
+        let kx = 20.0 + fill_w;
+        surface.fill_circle_alpha(kx, 154.5, 8.5, theme.accent, 0.28);
+        surface.fill_circle(kx, 154.5, 4.5, theme.text);
     }
 
-    surface.draw_text(
-        &format_duration_ms(live_pos),
-        20,
-        163,
-        52,
-        theme.muted,
-        false,
-    );
-    surface.draw_text(
+    surface.draw_caption(&format_duration_ms(live_pos), 20, 162, 52, theme.muted);
+    surface.draw_caption(
         &format_duration_ms(snaps.media.duration_ms),
         388,
-        163,
+        162,
         48,
         theme.muted,
-        false,
     );
     paint_spectrum(
         surface,
@@ -4611,31 +5398,40 @@ fn paint_media_tab(
         theme,
     );
 
-    let toggle_label = match snaps.media.playback {
-        PlaybackState::Playing => "PAUSE",
-        PlaybackState::Paused | PlaybackState::Stopped => "PLAY",
-        PlaybackState::Unknown => "PLAY / PAUSE",
+    let prev_rect = ButtonRect::new(20, 188, 128, 36);
+    let play_rect = ButtonRect::new(162, 188, 128, 36);
+    let next_rect = ButtonRect::new(304, 188, 128, 36);
+    draw_button(surface, "", prev_rect, theme, false);
+    surface.draw_icon(
+        VectorIcon::Prev,
+        prev_rect.x as f32 + prev_rect.width as f32 * 0.5,
+        prev_rect.y as f32 + prev_rect.height as f32 * 0.5,
+        13.0,
+        theme.text,
+        1.0,
+    );
+    draw_button(surface, "", play_rect, theme, true);
+    let play_fg = theme::Theme::contrast_fg(theme.accent);
+    let play_icon = match snaps.media.playback {
+        PlaybackState::Playing => VectorIcon::Pause,
+        _ => VectorIcon::Play,
     };
-    draw_button(
-        surface,
-        "PREVIOUS",
-        ButtonRect::new(20, 188, 128, 34),
-        theme,
-        false,
+    surface.draw_icon(
+        play_icon,
+        play_rect.x as f32 + play_rect.width as f32 * 0.5,
+        play_rect.y as f32 + play_rect.height as f32 * 0.5,
+        14.0,
+        play_fg,
+        1.0,
     );
-    draw_button(
-        surface,
-        toggle_label,
-        ButtonRect::new(162, 188, 128, 34),
-        theme,
-        snaps.media.playback == PlaybackState::Playing,
-    );
-    draw_button(
-        surface,
-        "NEXT",
-        ButtonRect::new(304, 188, 128, 34),
-        theme,
-        false,
+    draw_button(surface, "", next_rect, theme, false);
+    surface.draw_icon(
+        VectorIcon::Next,
+        next_rect.x as f32 + next_rect.width as f32 * 0.5,
+        next_rect.y as f32 + next_rect.height as f32 * 0.5,
+        13.0,
+        theme.text,
+        1.0,
     );
 
     if !settings.onboarding_completed {
@@ -5287,15 +6083,56 @@ fn paint_settings_tab(
         for (index, name) in theme::Theme::PRESET_NAMES.iter().enumerate() {
             let column = (index % 4) as i32;
             let row = (index / 4) as i32;
-            let x = 18 + column * 106;
-            let y = 134 + row * 32;
+            let x = 18 + column * 105;
+            let y = 132 + row * 33;
+            let rect = ButtonRect::new(x, y, 100, 28);
             let selected = settings.theme.preset_name() == Some(*name);
-            draw_button(
-                surface,
-                &name.to_uppercase(),
-                ButtonRect::new(x, y, 98, 26),
-                theme,
-                selected,
+            let hovered = is_cursor_hovering(rect);
+            let swatch = theme::Theme::named(name).unwrap_or_default();
+            let card_fill = if selected {
+                theme::Theme::mix_rgb(theme.card_rgb(), theme.accent, 0.22)
+            } else if hovered {
+                theme::Theme::mix_rgb(theme.card_rgb(), theme.text, 0.14)
+            } else {
+                theme.card_rgb()
+            };
+            surface.fill_rounded_rect_f(
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+                9.0,
+                card_fill,
+                0.92,
+            );
+            surface.draw_rounded_rect_f(
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+                9.0,
+                if selected { 1.5 } else { 1.0 },
+                if selected || hovered {
+                    theme.accent
+                } else {
+                    theme.border_rgb()
+                },
+                if selected {
+                    0.95
+                } else if hovered {
+                    0.6
+                } else {
+                    0.35
+                },
+            );
+            surface.fill_circle(x as f32 + 14.0, y as f32 + 14.0, 6.5, swatch.surface);
+            surface.fill_circle(x as f32 + 14.0, y as f32 + 14.0, 3.2, swatch.accent);
+            surface.draw_caption(
+                theme::Theme::display_label(name),
+                x + 25,
+                y + 5,
+                72,
+                theme.text,
             );
         }
         draw_button(
@@ -5307,25 +6144,24 @@ fn paint_settings_tab(
         );
         draw_button(
             surface,
-            "CUSTOM ACCENT",
+            "CUSTOM COLOR",
             STYLE_CUSTOM_ACCENT_BUTTON,
             theme,
             settings.theme.preset_name().is_none(),
         );
         draw_button(
             surface,
-            &format!("BACKDROP: {}", settings.backdrop_material.label()),
+            &format!("MAT: {}", settings.backdrop_material.label()),
             STYLE_BACKDROP_BUTTON,
             theme,
             settings.backdrop_material != BackdropMaterial::None,
         );
-        surface.draw_text(
-            "Blur/Acrylic renders on live desktop overlay.",
-            18,
-            242,
-            416,
-            theme.muted,
-            false,
+        draw_button(
+            surface,
+            &format!("ANIM: {}", settings.animation_style.label()),
+            STYLE_ANIM_BUTTON,
+            theme,
+            true,
         );
     } else if page == STYLE_PAGE_OPTIONS {
         draw_button(
@@ -5492,6 +6328,15 @@ fn paint_settings_tab(
             settings.clock_24h,
         );
     } else {
+        for (i, pct) in SCALE_PRESETS.iter().enumerate() {
+            draw_button(
+                surface,
+                &format!("SIZE: {pct}%"),
+                ButtonRect::new(18 + i as i32 * 105, 132, 100, 24),
+                theme,
+                settings.scale_percent == *pct,
+            );
+        }
         draw_button(
             surface,
             settings.edge.label(),
@@ -5502,9 +6347,9 @@ fn paint_settings_tab(
         draw_button(
             surface,
             if settings.hover_open {
-                "HOVER OPEN: ON"
+                "HOVER: ON"
             } else {
-                "HOVER OPEN: OFF"
+                "HOVER: OFF"
             },
             SHELL_HOVER_BUTTON,
             theme,
@@ -5513,9 +6358,9 @@ fn paint_settings_tab(
         draw_button(
             surface,
             if settings.slim_on_maximized {
-                "SLIM ON MAX: ON"
+                "SLIM: ON"
             } else {
-                "SLIM ON MAX: OFF"
+                "SLIM: OFF"
             },
             SHELL_SLIM_MAX_BUTTON,
             theme,
@@ -5535,9 +6380,9 @@ fn paint_settings_tab(
         draw_button(
             surface,
             if settings.focus_mode {
-                "FOCUS MODE: ON"
+                "FOCUS: ON"
             } else {
-                "FOCUS MODE: OFF"
+                "FOCUS: OFF"
             },
             SHELL_FOCUS_BUTTON,
             theme,
@@ -5545,19 +6390,20 @@ fn paint_settings_tab(
         );
         draw_button(
             surface,
-            "RESET MONITOR OFFSETS",
+            "RESET OFFSETS",
             SHELL_RESET_OFFSET_BUTTON,
             theme,
             false,
         );
-        surface.draw_text(
-            "Focus defers non-urgent alerts · AI reads timestamps only.",
-            18,
-            240,
-            416,
-            theme.muted,
+        draw_button(surface, "HIDE ISLAND", SHELL_HIDE_NOW_BUTTON, theme, false);
+        draw_button(
+            surface,
+            "RM STARTUP",
+            SHELL_REMOVE_STARTUP_BUTTON,
+            theme,
             false,
         );
+        draw_button(surface, "QUIT APP", SHELL_QUIT_NOW_BUTTON, theme, true);
     }
 }
 
@@ -5574,13 +6420,6 @@ fn paint_overlay_surface(
         .unwrap_or_else(MediaSnapshot::no_session);
     let theme = effective_theme(settings, &media);
     let strings = i18n::strings(settings.language);
-    surface.fill_rect(0, 0, width_dip, height_dip, theme.surface);
-
-    if expanded {
-        surface.fill_rounded_rect(20, 17, 12, 12, 3.0, theme.accent);
-    } else {
-        surface.fill_rounded_rect(15, 19, 10, 10, 3.0, theme.accent);
-    }
 
     if LOOKUP_UI_OPEN.load(Ordering::SeqCst) && expanded && height_dip >= 180 {
         paint_lookup_overlay(surface, theme, strings);
@@ -5644,12 +6483,25 @@ fn paint_overlay_surface(
         return;
     }
 
-    surface.draw_text("SUPERIOR ISLAND", 40, 11, 210, theme.text, true);
+    // Top Header Bar
+    surface.fill_circle_alpha(23.0, 22.0, 7.0, theme.accent, 0.25);
+    surface.fill_circle(23.0, 22.0, 4.0, theme.accent);
+    surface.draw_text("SuperiorIsland", 36, 12, 98, theme.text, true);
+
+    let theme_label = settings
+        .theme
+        .preset_name()
+        .map(theme::Theme::display_label)
+        .unwrap_or("Custom");
+    draw_button(surface, "", HEADER_THEME_BUTTON, theme, false);
+    surface.fill_circle(150.0, 22.0, 4.5, theme.accent);
+    surface.draw_caption(theme_label, 160, 13, 74, theme.text);
+
     if settings.focus_mode {
         draw_button(
             surface,
             strings.focus_mode_label,
-            ButtonRect::new(292, 11, 70, 22),
+            ButtonRect::new(242, 11, 52, 22),
             theme,
             true,
         );
@@ -5657,35 +6509,104 @@ fn paint_overlay_surface(
         draw_button(
             surface,
             snaps.dnd.reason.short_label(),
-            ButtonRect::new(292, 11, 70, 22),
+            ButtonRect::new(242, 11, 52, 22),
             theme,
             true,
         );
     }
-    draw_button(surface, strings.hide, HIDE_BUTTON, theme, false);
-    for (idx, (label, tab)) in [
-        ("MED", TAB_MEDIA),
-        ("VOL", TAB_VOLUME),
-        ("CLIP", TAB_CLIPBOARD),
-        ("TMR", TAB_TIMER),
-        ("SYS", TAB_SYSTEM),
-        ("PLAN", TAB_PLAN),
-        ("TLS", TAB_TOOLS),
-        ("FILE", TAB_SHELF),
-        ("STYLE", TAB_SETTINGS),
+
+    draw_button(
+        surface,
+        &format!("{}%", settings.scale_percent),
+        HEADER_SIZE_BUTTON,
+        theme,
+        false,
+    );
+    let pinned = PINNED_EXPANDED.load(Ordering::SeqCst);
+    draw_icon_pill(surface, VectorIcon::Pin, PIN_BUTTON, theme, pinned, false);
+    draw_icon_pill(surface, VectorIcon::Hide, HIDE_BUTTON, theme, false, false);
+    draw_icon_pill(surface, VectorIcon::Close, QUIT_BUTTON, theme, false, true);
+
+    // Floating Glass Segmented Tab Rail with Spring-Sliding Active Pill
+    let (pill_slot, slide_dx) = SPRING_RIG
+        .get()
+        .and_then(|m| {
+            m.lock()
+                .ok()
+                .map(|r| (r.tab_pill_slot.value / 100.0, r.tab_slide_px.value))
+        })
+        .unwrap_or_else(|| (ACTIVE_TAB.load(Ordering::SeqCst) as f32, 0.0));
+
+    surface.fill_rounded_rect_f(13.0, 40.0, 426.0, 32.0, 11.0, theme.card_rgb(), 0.72);
+    surface.draw_rounded_rect_f(13.0, 40.0, 426.0, 32.0, 11.0, 1.0, theme.border_rgb(), 0.35);
+
+    let indicator_x = 16.0 + pill_slot.clamp(0.0, (TAB_COUNT - 1) as f32) * 47.0;
+    surface.fill_rounded_gradient_v(GradientRoundedSpec {
+        x: indicator_x,
+        y: 42.0,
+        width: 44.0,
+        height: 28.0,
+        radius: 9.0,
+        top_rgb: theme::Theme::mix_rgb(theme.accent, 0xFFFFFF, 0.16),
+        top_alpha: 0.96,
+        bottom_rgb: theme.accent,
+        bottom_alpha: 0.94,
+    });
+
+    let active_tab = ACTIVE_TAB.load(Ordering::SeqCst);
+    for (idx, (label, icon, tab)) in [
+        ("MED", VectorIcon::TabMedia, TAB_MEDIA),
+        ("VOL", VectorIcon::TabVolume, TAB_VOLUME),
+        ("CLIP", VectorIcon::TabClip, TAB_CLIPBOARD),
+        ("TMR", VectorIcon::TabTimer, TAB_TIMER),
+        ("SYS", VectorIcon::TabSystem, TAB_SYSTEM),
+        ("PLAN", VectorIcon::TabPlan, TAB_PLAN),
+        ("TLS", VectorIcon::TabTools, TAB_TOOLS),
+        ("FILE", VectorIcon::TabShelf, TAB_SHELF),
+        ("STYLE", VectorIcon::TabStyle, TAB_SETTINGS),
     ]
     .into_iter()
     .enumerate()
     {
-        draw_button(
-            surface,
-            label,
-            ButtonRect::new(12 + idx as i32 * 48, 42, 44, 26),
-            theme,
-            ACTIVE_TAB.load(Ordering::SeqCst) == tab,
-        );
+        let rect = ButtonRect::new(16 + idx as i32 * 47, 42, 44, 28);
+        let is_active = active_tab == tab;
+        if !is_active && is_cursor_hovering(rect) {
+            surface.fill_rounded_rect_f(
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+                9.0,
+                theme.text,
+                0.08,
+            );
+        }
+        let fg = if is_active {
+            theme::Theme::contrast_fg(theme.accent)
+        } else {
+            theme.text
+        };
+        surface.draw_icon(icon, rect.x as f32 + 22.0, 50.0, 10.0, fg, 1.0);
+        surface.draw_caption_centered(label, rect.x, 56, rect.width, 13, fg);
     }
-    surface.fill_rect(18, 76, EXPANDED_WIDTH - 36, 1, theme.background);
+
+    surface.draw_line_alpha(
+        18.0,
+        76.5,
+        (width_dip - 18) as f32,
+        76.5,
+        1.0,
+        theme.border_rgb(),
+        0.35,
+    );
+
+    surface.push_clip_translate(
+        0.0,
+        78.0,
+        width_dip as f32,
+        (height_dip - 78).max(1) as f32,
+        slide_dx,
+    );
 
     let (remaining_seconds, timer_running, timer_finished) = countdown_status(Instant::now());
     let (elapsed_seconds, stopwatch_running) = stopwatch_status(Instant::now());
@@ -6528,6 +7449,7 @@ fn paint_overlay_surface(
             ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
         }
     }
+    surface.pop_clip_translate(slide_dx);
 }
 
 fn selftest() {
@@ -6608,30 +7530,70 @@ fn probe() {
 
 fn screenshot_selftest(out_dir: &str) {
     let dir = PathBuf::from(out_dir);
-    let settings = Settings::load();
+    let settings = Settings::default();
     let collapsed = dir.join("collapsed.bmp");
     let expanded = dir.join("expanded.bmp");
     let hidpi = dir.join("expanded-hidpi.bmp");
+    let style = dir.join("style.bmp");
+    let cw = COLLAPSED_WIDTH + SHADOW_PAD * 2;
+    let ch = COLLAPSED_HEIGHT + SHADOW_PAD * 2;
+    let ew = EXPANDED_WIDTH + SHADOW_PAD * 2;
+    let eh = EXPANDED_HEIGHT + SHADOW_PAD * 2;
+    let prev_tab = ACTIVE_TAB.load(Ordering::SeqCst);
 
-    let backend_1 = render_to_bmp(&collapsed, COLLAPSED_WIDTH, COLLAPSED_HEIGHT, 96, |s| {
-        paint_overlay_surface(s, COLLAPSED_WIDTH, COLLAPSED_HEIGHT, false, &settings);
+    let backend_1 = render_to_bmp(&collapsed, cw, ch, 96, |s| {
+        paint_layered_overlay(
+            s,
+            COLLAPSED_WIDTH,
+            COLLAPSED_HEIGHT,
+            SHADOW_PAD,
+            false,
+            &settings,
+        );
     });
-    let backend_2 = render_to_bmp(&expanded, EXPANDED_WIDTH, EXPANDED_HEIGHT, 96, |s| {
-        paint_overlay_surface(s, EXPANDED_WIDTH, EXPANDED_HEIGHT, true, &settings);
+    ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
+    let backend_2 = render_to_bmp(&expanded, ew, eh, 96, |s| {
+        paint_layered_overlay(
+            s,
+            EXPANDED_WIDTH,
+            EXPANDED_HEIGHT,
+            SHADOW_PAD,
+            true,
+            &settings,
+        );
     });
-    let backend_3 = render_to_bmp(&hidpi, EXPANDED_WIDTH, EXPANDED_HEIGHT, 144, |s| {
-        paint_overlay_surface(s, EXPANDED_WIDTH, EXPANDED_HEIGHT, true, &settings);
+    let backend_3 = render_to_bmp(&hidpi, ew, eh, 144, |s| {
+        paint_layered_overlay(
+            s,
+            EXPANDED_WIDTH,
+            EXPANDED_HEIGHT,
+            SHADOW_PAD,
+            true,
+            &settings,
+        );
     });
+    ACTIVE_TAB.store(TAB_SETTINGS, Ordering::SeqCst);
+    let backend_4 = render_to_bmp(&style, ew, eh, 96, |s| {
+        paint_layered_overlay(
+            s,
+            EXPANDED_WIDTH,
+            EXPANDED_HEIGHT,
+            SHADOW_PAD,
+            true,
+            &settings,
+        );
+    });
+    ACTIVE_TAB.store(prev_tab, Ordering::SeqCst);
 
-    match (backend_1, backend_2, backend_3) {
-        (Ok(b1), Ok(b2), Ok(b3)) => {
+    match (backend_1, backend_2, backend_3, backend_4) {
+        (Ok(b1), Ok(b2), Ok(b3), Ok(b4)) => {
             println!(
-                "Screenshot selftest succeeded ({b1} / {b2} / {b3}) in {}",
+                "Screenshot selftest succeeded ({b1} / {b2} / {b3} / {b4}) in {}",
                 dir.display()
             );
         }
-        (r1, r2, r3) => {
-            eprintln!("Screenshot selftest failed: {r1:?}, {r2:?}, {r3:?}");
+        (r1, r2, r3, r4) => {
+            eprintln!("Screenshot selftest failed: {r1:?}, {r2:?}, {r3:?}, {r4:?}");
             std::process::exit(1);
         }
     }
@@ -6656,7 +7618,10 @@ fn main() {
         return;
     }
 
-    let mut settings = Settings::load();
+    let (mut settings, migrated) = Settings::load_with_migration();
+    if migrated && !args.iter().any(|arg| arg == "--theme") {
+        let _ = settings.save();
+    }
     if let Some(index) = args.iter().position(|arg| arg == "--theme") {
         let Some(name) = args.get(index + 1) else {
             eprintln!(
@@ -6714,10 +7679,10 @@ fn main() {
             PCWSTR(class_name.as_ptr()),
             w!("SuperiorIsland"),
             WS_POPUP,
-            (GetSystemMetrics(SM_CXSCREEN) - dip(COLLAPSED_WIDTH)) / 2,
-            dip(settings.shape.top_offset_dip()),
-            dip(COLLAPSED_WIDTH),
-            dip(COLLAPSED_HEIGHT),
+            (GetSystemMetrics(SM_CXSCREEN) - dip(COLLAPSED_WIDTH + SHADOW_PAD * 2)) / 2,
+            dip(settings.shape.top_offset_dip()) - dip(SHADOW_PAD),
+            dip(COLLAPSED_WIDTH + SHADOW_PAD * 2),
+            dip(COLLAPSED_HEIGHT + SHADOW_PAD * 2),
             None,
             None,
             instance,
@@ -6728,10 +7693,19 @@ fn main() {
         if hwnd.0.is_null() {
             return;
         }
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        {
+            let (cw, ch) = active_collapsed_dims();
+            let mut rig = SPRING_RIG
+                .get_or_init(|| Mutex::new(SpringRig::default()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            rig.width.snap(cw as f32);
+            rig.height.snap(ch as f32);
+            ANIM_CURRENT_W.store(cw, Ordering::SeqCst);
+            ANIM_CURRENT_H.store(ch, Ordering::SeqCst);
+        }
         update_click_through_style(hwnd);
-        set_window_shape(hwnd, false);
-        position_overlay(hwnd);
+        present_overlay(hwnd);
         update_countdown_timer(hwnd);
 
         let mutex_name = wstr("Local\\SuperiorIsland.SingleInstance");
@@ -6878,8 +7852,9 @@ fn main() {
             MOD_CONTROL | MOD_ALT,
             VK_M.0 as u32,
         );
+        present_overlay(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        position_overlay(hwnd);
+        present_overlay(hwnd);
         update_fullscreen_state(hwnd);
 
         let mut msg = MSG::default();
@@ -6968,15 +7943,16 @@ fn main() {
 mod tests {
     use super::{
         ACTIVE_TAB, COLLAPSED_HEIGHT, COLLAPSED_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH,
-        GAME_HUD_WIDTH, TAB_MEDIA, TAB_PLAN, TAB_SETTINGS, TAB_SHELF, TAB_SYSTEM, TAB_TOOLS,
-        colorref, compute_idle_width_dip, compute_overlay_origin, compute_overlay_origin_for_edge,
-        countdown_tick_interval_ms, cycle_tab, format_network_rate, format_stopwatch,
-        is_shell_desktop_class, paint_overlay_surface, rect_covers_monitor, render_to_bmp,
-        resolve_accent_color, rgb_from_colorref, scale_for_dpi, settings_palette_index,
-        should_suppress_for_fullscreen, tab_at, window_height, window_width,
+        GAME_HUD_WIDTH, SHADOW_PAD, SpringRig, TAB_MEDIA, TAB_PLAN, TAB_SETTINGS, TAB_SHELF,
+        TAB_SYSTEM, TAB_TOOLS, colorref, compute_idle_width_dip, compute_overlay_origin,
+        compute_overlay_origin_for_edge, countdown_tick_interval_ms, cycle_tab,
+        format_network_rate, format_stopwatch, is_shell_desktop_class, paint_layered_overlay,
+        rect_covers_monitor, render_to_bmp, resolve_accent_color, rgb_from_colorref, scale_for_dpi,
+        settings_palette_index, should_suppress_for_fullscreen, tab_at, window_height,
+        window_width,
     };
     use crate::media::{MediaArt, MediaSnapshot};
-    use crate::settings::{AccentMode, EdgePosition, Settings};
+    use crate::settings::{AccentMode, AnimationStyle, EdgePosition, Settings};
     use crate::theme::Theme;
     use crate::weather::{WeatherSnapshot, WeatherStatus};
     use std::sync::Arc;
@@ -7048,8 +8024,14 @@ mod tests {
 
         settings.weather_enabled = true;
         weather.status = WeatherStatus::Ready;
-        assert_eq!(compute_idle_width_dip(&settings, &weather, false), 232);
-        assert_eq!(compute_idle_width_dip(&settings, &weather, true), 254);
+        assert_eq!(
+            compute_idle_width_dip(&settings, &weather, false),
+            COLLAPSED_WIDTH + 52
+        );
+        assert_eq!(
+            compute_idle_width_dip(&settings, &weather, true),
+            COLLAPSED_WIDTH + 74
+        );
 
         settings.game_overlay_enabled = true;
         assert_eq!(
@@ -7072,9 +8054,10 @@ mod tests {
     }
 
     #[test]
-    fn style_palette_hit_targets_match_the_four_by_two_grid() {
-        assert_eq!(settings_palette_index(18, 134), Some(0));
-        assert_eq!(settings_palette_index(433, 191), Some(7));
+    fn style_palette_hit_targets_match_the_twelve_theme_grid() {
+        assert_eq!(settings_palette_index(18, 132), Some(0));
+        assert_eq!(settings_palette_index(432, 192), Some(7));
+        assert_eq!(settings_palette_index(432, 225), Some(11));
         assert_eq!(settings_palette_index(120, 145), None);
         assert_eq!(settings_palette_index(200, 162), None);
         assert_eq!(settings_palette_index(0, 130), None);
@@ -7115,14 +8098,35 @@ mod tests {
 
     #[test]
     fn tab_hit_targets_fit_without_overlapping() {
-        assert_eq!(tab_at(12, 42), Some(TAB_MEDIA));
-        assert_eq!(tab_at(204, 68), Some(TAB_SYSTEM));
+        assert_eq!(tab_at(16, 42), Some(TAB_MEDIA));
+        assert_eq!(tab_at(204, 70), Some(TAB_SYSTEM));
         assert_eq!(tab_at(252, 50), Some(TAB_PLAN));
         assert_eq!(tab_at(300, 50), Some(TAB_TOOLS));
         assert_eq!(tab_at(348, 50), Some(TAB_SHELF));
         assert_eq!(tab_at(396, 50), Some(TAB_SETTINGS));
-        assert_eq!(tab_at(57, 50), None);
-        assert_eq!(tab_at(200, 69), None);
+        assert_eq!(tab_at(61, 50), None);
+        assert_eq!(tab_at(200, 72), None);
+    }
+
+    #[test]
+    fn spring_rig_transitions_smoothly_and_handles_reversals() {
+        let mut rig = SpringRig::default();
+        rig.width.set_target(EXPANDED_WIDTH as f32);
+        rig.height.set_target(EXPANDED_HEIGHT as f32);
+        rig.tab_pill_slot.set_target(400.0);
+        for _ in 0..8 {
+            let _ = rig.step(0.016, AnimationStyle::Fluid);
+        }
+        assert!(rig.width.value > COLLAPSED_WIDTH as f32);
+        assert!(rig.width.velocity > 0.0);
+        // Reverse target mid-flight cleanly without snapping velocity
+        rig.width.set_target(COLLAPSED_WIDTH as f32);
+        rig.height.set_target(COLLAPSED_HEIGHT as f32);
+        for _ in 0..140 {
+            let _ = rig.step(0.016, AnimationStyle::Fluid);
+        }
+        assert!((rig.width.value - COLLAPSED_WIDTH as f32).abs() < 0.25);
+        assert!((rig.tab_pill_slot.value - 400.0).abs() < 0.25);
     }
 
     #[test]
@@ -7202,23 +8206,40 @@ mod tests {
         let out = std::env::temp_dir().join("superior_island_expanded_144.bmp");
         let _ = std::fs::remove_file(&out);
         let settings = Settings::default();
+        let w = EXPANDED_WIDTH + SHADOW_PAD * 2;
+        let h = EXPANDED_HEIGHT + SHADOW_PAD * 2;
         ACTIVE_TAB.store(TAB_PLAN, Ordering::SeqCst);
-        let backend = render_to_bmp(&out, EXPANDED_WIDTH, EXPANDED_HEIGHT, 144, |surface| {
-            paint_overlay_surface(surface, EXPANDED_WIDTH, EXPANDED_HEIGHT, true, &settings);
+        let backend = render_to_bmp(&out, w, h, 144, |surface| {
+            paint_layered_overlay(
+                surface,
+                EXPANDED_WIDTH,
+                EXPANDED_HEIGHT,
+                SHADOW_PAD,
+                true,
+                &settings,
+            );
         })
         .unwrap();
         ACTIVE_TAB.store(TAB_TOOLS, Ordering::SeqCst);
         let out_tools = std::env::temp_dir().join("superior_island_tools_96.bmp");
-        let _ = render_to_bmp(&out_tools, EXPANDED_WIDTH, EXPANDED_HEIGHT, 96, |surface| {
-            paint_overlay_surface(surface, EXPANDED_WIDTH, EXPANDED_HEIGHT, true, &settings);
+        let _ = render_to_bmp(&out_tools, w, h, 96, |surface| {
+            paint_layered_overlay(
+                surface,
+                EXPANDED_WIDTH,
+                EXPANDED_HEIGHT,
+                SHADOW_PAD,
+                true,
+                &settings,
+            );
         });
         let _ = std::fs::remove_file(&out_tools);
         ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
         assert!(!backend.is_empty());
         let bytes = std::fs::read(&out).unwrap();
         assert_eq!(&bytes[0..2], b"BM");
-        // 452 * 1.5 = 678 px, 272 * 1.5 = 408 px => 54 + 678 * 408 * 4 = 1106550
-        assert_eq!(bytes.len(), 54 + 678 * 408 * 4);
+        let px_w = scale_for_dpi(w, 144) as usize;
+        let px_h = scale_for_dpi(h, 144) as usize;
+        assert_eq!(bytes.len(), 54 + px_w * px_h * 4);
         let _ = std::fs::remove_file(&out);
     }
 }

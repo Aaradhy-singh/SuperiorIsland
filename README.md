@@ -1,10 +1,10 @@
 # SuperiorIsland
 
-> **Download:** [SuperiorIsland v0.1.0-preview.10 (Portable Windows x64 .exe)](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.10/SuperiorIsland-v0.1.0-preview.10-windows-x64.exe) · [SHA-256](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.10/SuperiorIsland-v0.1.0-preview.10-windows-x64.exe.sha256) · [All Releases](https://github.com/Aaradhy-singh/SuperiorIsland/releases) · [CI Builds](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml)
+> **Download:** [SuperiorIsland v0.1.0-preview.11 (Portable Windows x64 .exe)](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.11/SuperiorIsland-v0.1.0-preview.11-windows-x64.exe) · [SHA-256](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.11/SuperiorIsland-v0.1.0-preview.11-windows-x64.exe.sha256) · [All Releases](https://github.com/Aaradhy-singh/SuperiorIsland/releases) · [CI Builds](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml)
 
-**SuperiorIsland** is a native Windows 10/11 "Dynamic Island" overlay built in pure **Rust 2024 + Win32 + Direct2D/DirectWrite** (with optional Windows DWM Blur/Acrylic and automatic GDI fallback). Designed as a fast, privacy-first alternative to Electron overlays and Windhawk injection mods, it runs as a single standalone ~1.2 MB portable `.exe` with zero idle animation CPU usage.
+**SuperiorIsland** is a native Windows 10/11 "Dynamic Island" overlay built in pure **Rust 2024 + Win32 + Direct2D/DirectWrite** (per-pixel premultiplied alpha via `UpdateLayeredWindow` with optional Windows DWM Blur/Acrylic and automatic GDI fallback). Designed as a fast, privacy-first alternative to Electron overlays and Windhawk injection mods, it runs as a single standalone ~1.3 MB portable `.exe` with zero idle animation CPU usage.
 
-At rest, it docks as a compact pill (`180x48` DIP, or `140x32` optional Slim mode on maximized windows) along the Top, Bottom, Left, or Right edge of your active monitor, showing live time, media status, weather, Bluetooth alerts, privacy dots, or DND state. Hover, click, or press a hotkey to expand into a **`452x272` DIP 9-tab utility workbench**:
+At rest, it docks as a compact pill (`192x44` DIP, expanding dynamically for weather/DND, or `144x30` in optional Slim mode on maximized windows) along the Top, Bottom, Left, or Right edge of your active monitor, showing live time, media status, weather, Bluetooth alerts, privacy dots, or DND state. Hover (expands automatically on an 85 ms dwell and collapses smoothly 240 ms after cursor leave unless pinned open), click, right-click anywhere on the pill for quick controls, or press a hotkey to expand into a **`452x276` DIP 9-tab utility workbench**:
 
 | Tab | What it does |
 | --- | --- |
@@ -16,13 +16,15 @@ At rest, it docks as a compact pill (`180x48` DIP, or `140x32` optional Slim mod
 | `PLAN` | Interactive monthly calendar with highlighted scheduled UTC tasks, clickable checklist items, quick task entry, Notes/Tasks editor, UTC due reminders, and opt-in Open-Meteo weather |
 | `TLS` | Offline power workbench: scientific & financial expression calculator, unit & world timezone converter, `11x11` magnifier color picker (`#RRGGBB`/`HSL`/WCAG contrast), lossless PNG region screenshot + clipboard copy, offline `Windows.Media.Ocr`, and ISO 18004 QR generator |
 | `FILE` | Quick file shelf (drag-and-drop files, snippets, pinned apps), native Windows OLE drag-out (`DoDragDrop`), optional `shelf.json` persistence, and opt-in session-scoped Wi-Fi LAN Drop server with QR sharing |
-| `STYLE` | 8 themes + light mode + custom accent picker, pill/rounded/square/notch/floating shapes, DWM Blur/Acrylic backdrop, edge docking, hover-open, slim-on-maximized, reduced motion, 4 languages (`en`/`es`/`fr`/`de`), and startup toggle |
+| `STYLE` | 12 modern themes + Porcelain light mode + custom accent picker, live size presets (`85%`–`130%`), `Fluid`/`Bouncy`/`Snappy`/`Minimal` spring animations, pill/rounded/square/notch/floating shapes, DWM Blur/Acrylic backdrop, edge docking, hover-open, slim-on-maximized, reduced motion, 4 languages (`en`/`es`/`fr`/`de`), and Hide/Startup/Quit controls |
 
 ### Key shortcuts & design principles
 
+- **Hover or click**: Hover over the pill (`hover_open` is on by default) to spring-expand, and move your cursor off to smoothly collapse back (use the header Pin icon or right-click menu to keep it pinned open)
+- **Right-click anywhere on the island** (or tray icon): Quick context menu to switch all 12 themes, change UI scale (`85%`/`100%`/`115%`/`130%`), switch spring style/backdrop/shape/edge, Pin, Hide, Remove from Startup & Quit, or Exit
 - **`Ctrl+Alt+D`**: Toggle show / hide overlay
 - **`Ctrl+Alt+Space`**: Unified Command & Lookup Palette (`=<expr>` math/unit conversion, `><app>` offline Start Menu & `ms-settings:` launcher, `@city` weather switch, or on-demand Dictionary/Wikipedia lookup)
-- **`Ctrl+Alt+G`**: Toggle compact `340x54` Game HUD performance strip
+- **`Ctrl+Alt+G`**: Toggle compact `340x52` Game HUD performance strip
 - **`Ctrl+Alt+M`**: Toggle microphone master mute
 - **Architectural & privacy guarantees**:
   - modular 9-tab workbench with background COM/WinRT workers (UI never blocks on device queries)
@@ -37,16 +39,17 @@ The repository currently contains a native Rust/Win32 release preview:
 
 - one-instance mutex
 - per-monitor DPI awareness
-- compact, topmost overlay (`180x48` collapsed up to `280x48` with weather/DND, `140x32` optional Slim Maximized mode, `340x54` Game HUD strip, `452x272` expanded panel) with spring/settle transitions, reduced-motion option, `hover_open` dwell/leave toggle, multi-edge docking (`Top`/`Bottom`/`Left`/`Right`), post-collapse RAM trim (`EmptyWorkingSet`), and adaptive refresh pacing
-- layered window (`WS_EX_LAYERED`) with optional collapsed/Game-HUD/Slim-Maximized click-through mode (`WS_EX_TRANSPARENT`) plus optional GPU DWM Blur / Acrylic companion backdrop window
+- compact, topmost overlay (`192x44` collapsed up to `280x44` with weather/DND, `144x30` optional Slim Maximized mode, `340x52` Game HUD strip, `452x276` expanded panel, scalable live from `85%` to `130%`) with 2nd-order physics spring transitions (`Fluid`, `Bouncy`, `Snappy`, `Minimal`), directional clipped tab-content slides, sliding active tab indicator, hover-glow bloom, reduced-motion option, default hover-to-expand dwell/leave, multi-edge docking (`Top`/`Bottom`/`Left`/`Right`), post-collapse RAM trim (`EmptyWorkingSet`), and adaptive monitor-refresh pacing
+- per-pixel premultiplied alpha layered window (`WS_EX_LAYERED` + `UpdateLayeredWindow` + `ULW_ALPHA`) with soft 10 DIP outer ambient shadow, optional collapsed/Slim-Maximized click-through mode (`WS_EX_TRANSPARENT`), and optional GPU DWM Blur / Acrylic companion backdrop window
+- direct island header bar (live Theme selector pill, Size scale toggle, Pin, Hide, Quit `×`) and right-click context menu on the island body or tray icon (including instant Hide, Remove from Startup & Quit, and Exit)
 - nine compact tabs: `MED`, `VOL`, `CLIP`, `TMR`, `SYS`, `PLAN`, `TLS`, `FILE`, and `STYLE` (with Colors, Options, Prefs, and Shell subpages)
 - hotkeys & navigation: `Ctrl+Alt+D` show/hide, `Ctrl+Alt+Space` unified Command/Lookup/Calc/Launcher palette, `Ctrl+Alt+G` compact Game HUD strip toggle, `Ctrl+Alt+M` microphone mute toggle, mouse-wheel tab cycling, keyboard navigation (`1..9`, arrows, `Space`, `Esc`), and first-run onboarding tip
 - notification-area icon with double-click show/hide, context menu, and Explorer restart recovery
 - foreground-app or follow-cursor monitor placement, per-monitor horizontal offset memory, and per-monitor DPI scaling
 - fullscreen suppression driven by foreground/window-size events, excluding Explorer desktop and shell windows
 - lock/unlock, sleep/resume, and Focus Assist / Do Not Disturb (`SHQueryUserNotificationState`) integration
-- JSON settings in `%LOCALAPPDATA%\SuperiorIsland` with 4-language UI strings (`en`, `es`, `fr`, `de`)
-- eight selectable color palettes (including a light theme), dynamic WCAG-contrast media album-art / Windows accent tinting, and native custom accent picker
+- JSON settings in `%LOCALAPPDATA%\SuperiorIsland` with automatic legacy migration (`ui_version = 2` enables hover-to-expand cleanly when upgrading from older previews) and 4-language UI strings (`en`, `es`, `fr`, `de`)
+- twelve selectable color palettes (`Obsidian`, `Liquid`, `Graphite`, `Nord`, `Catppuccin`, `Tokyo`, `Rose`, `Emerald`, `Amber`, `Violet`, `Crimson`, and `Porcelain` light mode), dynamic WCAG-contrast media album-art / Windows accent tinting, and native custom accent picker
 - Style subpages for Colors, Options, Prefs, and Shell: fullscreen suppression, per-user startup, timer sound, pill/rounded/square/notch/floating shapes, DWM backdrop mode, audio spectrum style, lyrics/weather opt-ins, Game HUD toggle, calendar/clock preferences, reduced motion, click-through, follow-cursor, language, notification listener opt-in, docking edge, hover-open, slim-on-maximized, AI Agent watcher opt-in, and Focus Mode
 - Direct2D + DirectWrite renderer with automatic GDI fallback on device loss and offscreen double-buffering
 - upgraded Media tab (`MED`): WIC-decoded album artwork (`64x64`), vibrant accent color sampling, interactive click/drag timeline scrubber (`TryChangePlaybackPositionAsync`), multi-source session switcher dock, shuffle and repeat mode toggles with `SendInput` (`VK_MEDIA_*`) fallback, play/visibility-gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, zero idle CPU), and opt-in synced LRC / plain lyrics via `lrclib.net` with bounded local disk cache
@@ -99,17 +102,17 @@ validation.
 
 ## Download
 
-- **Direct Portable Windows x64 EXE (`v0.1.0-preview.10`):** [Download SuperiorIsland-v0.1.0-preview.10-windows-x64.exe](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.10/SuperiorIsland-v0.1.0-preview.10-windows-x64.exe)
-- **SHA-256 Checksum (`v0.1.0-preview.10`):** [SuperiorIsland-v0.1.0-preview.10-windows-x64.exe.sha256](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.10/SuperiorIsland-v0.1.0-preview.10-windows-x64.exe.sha256)
+- **Direct Portable Windows x64 EXE (`v0.1.0-preview.11`):** [Download SuperiorIsland-v0.1.0-preview.11-windows-x64.exe](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.11/SuperiorIsland-v0.1.0-preview.11-windows-x64.exe)
+- **SHA-256 Checksum (`v0.1.0-preview.11`):** [SuperiorIsland-v0.1.0-preview.11-windows-x64.exe.sha256](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.1.0-preview.11/SuperiorIsland-v0.1.0-preview.11-windows-x64.exe.sha256)
 - **All GitHub Releases & Previous Previews:** [GitHub Releases page](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
 - **Automated Branch Builds (`.exe` artifacts):** [Windows CI workflow runs](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml)
 
-It is an unsigned, standalone portable Windows 10/11 x64 executable (~1.2 MB),
+It is an unsigned, standalone portable Windows 10/11 x64 executable (~1.3 MB),
 not an installer. Because this repository is private, you must be signed into a
 GitHub account with repository access to download releases or CI artifacts.
-If the `v0.1.0-preview.10` tag workflow is still building, grab the latest
+If the `v0.1.0-preview.11` tag workflow is still building, grab the latest
 `SuperiorIsland-windows-x64` artifact directly from the Windows CI workflow run
-or check the Releases page for `v0.1.0-preview.9`.
+or check the Releases page for `v0.1.0-preview.10`.
 
 ## Build
 
@@ -123,13 +126,15 @@ Requirements:
 cargo run -- --selftest
 cargo run -- --probe
 cargo run -- --screenshot .\screenshots
-cargo run -- --theme ocean
+cargo run -- --theme liquid
 cargo build --release
 ```
 
-Available themes are `midnight`, `ocean`, `sunset`, `forest`, `rose`,
-`lavender`, `graphite`, and `light`. Select them in the Style tab or use
-`--theme <name>`. In-app selections are saved and applied immediately; the
+Available themes are `obsidian`, `liquid`, `graphite`, `nord`, `catppuccin`,
+`tokyo`, `rosepine`, `emerald`, `amber`, `violet`, `crimson`, and `porcelain`
+(legacy aliases `midnight` and `ocean` also resolve to `obsidian` and `liquid`).
+Select them in the Style tab, the header theme pill, the right-click context menu,
+or `--theme <name>`. In-app selections are saved and applied immediately; the
 command-line option updates the saved choice before the app starts.
 
 The startup option adds or removes a per-user Windows Run entry and does not

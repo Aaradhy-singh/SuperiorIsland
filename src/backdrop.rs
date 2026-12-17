@@ -2,8 +2,8 @@ use crate::settings::{BackdropMaterial, OverlayShape};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BLACK_BRUSH, BeginPaint, CreateRectRgn, CreateRoundRectRgn, EndPaint, FillRect, GetStockObject,
-    HBRUSH, HRGN, PAINTSTRUCT, SetWindowRgn,
+    BLACK_BRUSH, BeginPaint, CombineRgn, CreateRectRgn, CreateRoundRectRgn, EndPaint, FillRect,
+    GetStockObject, HBRUSH, HRGN, PAINTSTRUCT, RGN_AND, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -125,7 +125,8 @@ impl BackdropManager {
         let width = (spec.rect.right - spec.rect.left).max(1);
         let height = (spec.rect.bottom - spec.rect.top).max(1);
         let radius_px = crate::render::scale_for_dpi(spec.shape.corner_radius_dip(), spec.dpi)
-            .min(height)
+            .min(height / 2)
+            .min(width / 2)
             .max(0);
         let next = AppliedGeometry {
             x: spec.rect.left,
@@ -145,13 +146,23 @@ impl BackdropManager {
         });
 
         if material_changed {
-            apply_composition_attribute(hwnd, spec.material, spec.tint_rgb, 150);
+            apply_composition_attribute(hwnd, spec.material, spec.tint_rgb, 140);
         }
 
         if size_changed {
+            let diam = radius_px * 2;
             unsafe {
-                let rgn: HRGN = if radius_px > 0 {
-                    CreateRoundRectRgn(0, 0, width + 1, height + 1, radius_px, radius_px)
+                let rgn: HRGN = if diam > 0 && spec.shape == OverlayShape::Notch {
+                    let rounded =
+                        CreateRoundRectRgn(0, -radius_px, width + 1, height + 1, diam, diam);
+                    let bounds = CreateRectRgn(0, 0, width + 1, height + 1);
+                    let combined = CreateRectRgn(0, 0, 0, 0);
+                    let _ = CombineRgn(combined, rounded, bounds, RGN_AND);
+                    let _ = windows::Win32::Graphics::Gdi::DeleteObject(rounded);
+                    let _ = windows::Win32::Graphics::Gdi::DeleteObject(bounds);
+                    combined
+                } else if diam > 0 {
+                    CreateRoundRectRgn(0, 0, width + 1, height + 1, diam, diam)
                 } else {
                     CreateRectRgn(0, 0, width + 1, height + 1)
                 };

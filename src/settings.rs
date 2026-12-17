@@ -192,6 +192,61 @@ impl EdgePosition {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationStyle {
+    #[default]
+    Fluid,
+    Bouncy,
+    Snappy,
+    Minimal,
+}
+
+impl AnimationStyle {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Fluid => Self::Bouncy,
+            Self::Bouncy => Self::Snappy,
+            Self::Snappy => Self::Minimal,
+            Self::Minimal => Self::Fluid,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fluid => "FLUID",
+            Self::Bouncy => "BOUNCY",
+            Self::Snappy => "SNAPPY",
+            Self::Minimal => "MINIMAL",
+        }
+    }
+
+    pub fn spring_params(self) -> (f32, f32) {
+        match self {
+            Self::Fluid => (320.0, 30.0),
+            Self::Bouncy => (360.0, 22.0),
+            Self::Snappy => (520.0, 42.0),
+            Self::Minimal => (900.0, 62.0),
+        }
+    }
+}
+
+pub const SCALE_PRESETS: [u32; 4] = [85, 100, 115, 130];
+pub const CURRENT_UI_VERSION: u32 = 2;
+
+pub fn next_scale_percent(current: u32) -> u32 {
+    for &step in &SCALE_PRESETS {
+        if step > current {
+            return step;
+        }
+    }
+    SCALE_PRESETS[0]
+}
+
+fn default_scale_percent() -> u32 {
+    100
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinnedShortcut {
     pub label: String,
@@ -259,8 +314,14 @@ pub struct Settings {
     pub first_day_monday: bool,
     pub clock_24h: bool,
     pub edge: EdgePosition,
+    #[serde(default = "default_true")]
     pub hover_open: bool,
     pub slim_on_maximized: bool,
+    #[serde(default = "default_scale_percent")]
+    pub scale_percent: u32,
+    #[serde(default)]
+    pub ui_version: u32,
+    pub animation_style: AnimationStyle,
     pub agents_enabled: bool,
     pub focus_mode: bool,
     pub pinned_shortcuts: Vec<PinnedShortcut>,
@@ -301,8 +362,11 @@ impl Default for Settings {
             first_day_monday: false,
             clock_24h: false,
             edge: EdgePosition::default(),
-            hover_open: false,
+            hover_open: true,
             slim_on_maximized: false,
+            scale_percent: 100,
+            ui_version: CURRENT_UI_VERSION,
+            animation_style: AnimationStyle::default(),
             agents_enabled: false,
             focus_mode: false,
             pinned_shortcuts: Vec::new(),
@@ -324,20 +388,41 @@ impl Settings {
     }
 
     pub fn load() -> Self {
+        Self::load_with_migration().0
+    }
+
+    pub fn load_with_migration() -> (Self, bool) {
         match std::fs::read(Self::path()) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(settings) => settings,
-                Err(error) => {
-                    eprintln!("Could not parse SuperiorIsland settings: {error}");
-                    Self::default()
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Ok(bytes) => Self::from_bytes_with_migration(&bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Self::default(), false),
             Err(error) => {
                 eprintln!("Could not read SuperiorIsland settings: {error}");
-                Self::default()
+                (Self::default(), false)
             }
         }
+    }
+
+    pub fn from_bytes_with_migration(bytes: &[u8]) -> (Self, bool) {
+        match serde_json::from_slice::<Self>(bytes) {
+            Ok(mut settings) => {
+                let migrated = settings.migrate_legacy_defaults();
+                (settings, migrated)
+            }
+            Err(error) => {
+                eprintln!("Could not parse SuperiorIsland settings: {error}");
+                (Self::default(), false)
+            }
+        }
+    }
+
+    pub fn migrate_legacy_defaults(&mut self) -> bool {
+        if self.ui_version >= CURRENT_UI_VERSION {
+            return false;
+        }
+        self.hover_open = true;
+        self.click_through_collapsed = false;
+        self.ui_version = CURRENT_UI_VERSION;
+        true
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -388,8 +473,10 @@ mod tests {
         assert!(!settings.shelf_persist);
         assert!(!settings.game_overlay_enabled);
         assert!(!settings.agents_enabled);
-        assert!(!settings.hover_open);
+        assert!(settings.hover_open);
         assert!(!settings.slim_on_maximized);
+        assert_eq!(settings.scale_percent, 100);
+        assert_eq!(settings.animation_style, super::AnimationStyle::Fluid);
         assert!(!settings.focus_mode);
         assert_eq!(settings.edge, super::EdgePosition::Top);
         assert!(settings.bluetooth_enabled);
@@ -439,6 +526,14 @@ mod tests {
         );
         assert_eq!(super::EdgePosition::Left.next(), super::EdgePosition::Right);
         assert_eq!(super::EdgePosition::Right.next(), super::EdgePosition::Top);
+
+        assert_eq!(super::next_scale_percent(85), 100);
+        assert_eq!(super::next_scale_percent(100), 115);
+        assert_eq!(super::next_scale_percent(130), 85);
+        assert_eq!(
+            super::AnimationStyle::Fluid.next(),
+            super::AnimationStyle::Bouncy
+        );
     }
 
     #[test]
@@ -450,5 +545,21 @@ mod tests {
         assert_eq!(settings.monitor_offset_dip(r"\\.\DISPLAY1"), 400);
         settings.adjust_monitor_offset_dip(r"\\.\DISPLAY1", -400);
         assert!(!settings.per_monitor_offsets.contains_key(r"\\.\DISPLAY1"));
+    }
+
+    #[test]
+    fn legacy_settings_migrate_to_hover_open_once_without_overwriting_v2_choice() {
+        let legacy = br#"{"hover_open":false,"click_through_collapsed":true}"#;
+        let (migrated_settings, migrated) = Settings::from_bytes_with_migration(legacy);
+        assert!(migrated);
+        assert!(migrated_settings.hover_open);
+        assert!(!migrated_settings.click_through_collapsed);
+        assert_eq!(migrated_settings.ui_version, super::CURRENT_UI_VERSION);
+
+        let explicit_v2 = br#"{"hover_open":false,"click_through_collapsed":true,"ui_version":2}"#;
+        let (v2_settings, migrated_again) = Settings::from_bytes_with_migration(explicit_v2);
+        assert!(!migrated_again);
+        assert!(!v2_settings.hover_open);
+        assert!(v2_settings.click_through_collapsed);
     }
 }
