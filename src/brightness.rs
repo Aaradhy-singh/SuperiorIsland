@@ -46,6 +46,25 @@ pub struct BrightnessClient {
 }
 
 impl BrightnessClient {
+    /// Non-destructive hardware write probe: reads current brightness and re-applies the
+    /// same percent to verify WMI / DDC write permissions & VARIANT marshaling work live.
+    pub fn probe_hardware_write() -> String {
+        let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let mut wmi = if com_ok { wmi_connect() } else { None };
+        let res = match wmi_read_percent(&mut wmi, com_ok) {
+            Some(cur) => {
+                let ok = wmi_set_percent(&mut wmi, com_ok, cur);
+                format!("wmi_read={cur}% wmi_write_same={ok}")
+            }
+            None => "wmi_read=none (external DDC/CI monitor or unsupported)".to_owned(),
+        };
+        drop(wmi);
+        if com_ok {
+            unsafe { CoUninitialize() };
+        }
+        res
+    }
+
     pub fn start_with_notify(notify_hwnd: isize, notify_message: u32) -> (Self, JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(BrightnessSnapshot::default()));
@@ -79,17 +98,22 @@ impl BrightnessClient {
                             );
                         }
                         WorkerCommand::Action(monitor, action) => {
-                            if !adjust_brightness(monitor, action, &mut wmi, com_ok) {
+                            let applied_pct = adjust_brightness(monitor, action, &mut wmi, com_ok);
+                            if applied_pct.is_none() {
                                 eprintln!(
                                     "The current monitor rejected the brightness adjustment."
                                 );
+                            } else {
+                                // ACPI/WMI drivers often commit asynchronously over ~30ms.
+                                std::thread::sleep(std::time::Duration::from_millis(35));
                             }
-                            publish_and_notify(
-                                &worker_snapshot,
-                                read_snapshot(monitor, &mut wmi, com_ok),
-                                notify_hwnd,
-                                notify_message,
-                            );
+                            let mut next = read_snapshot(monitor, &mut wmi, com_ok);
+                            if let Some(target) = applied_pct
+                                && next.percent.is_none()
+                            {
+                                next.percent = Some(target);
+                            }
+                            publish_and_notify(&worker_snapshot, next, notify_hwnd, notify_message);
                         }
                         WorkerCommand::Shutdown => break,
                     }
@@ -196,9 +220,9 @@ fn adjust_brightness(
     action: BrightnessAction,
     wmi: &mut Option<IWbemServices>,
     com_ok: bool,
-) -> bool {
+) -> Option<u8> {
     if let Some(physical_monitors) = physical_monitors(monitor) {
-        let mut changed = false;
+        let mut applied = None;
         for physical in &physical_monitors {
             if let Some(levels) = monitor_levels(physical.hPhysicalMonitor) {
                 let Some(target) =
@@ -206,24 +230,29 @@ fn adjust_brightness(
                 else {
                     continue;
                 };
-                changed = unsafe { SetMonitorBrightness(physical.hPhysicalMonitor, target) != 0 };
+                if unsafe { SetMonitorBrightness(physical.hPhysicalMonitor, target) != 0 } {
+                    applied = brightness_percent(target, levels.minimum, levels.maximum);
+                }
                 break;
             }
         }
         unsafe {
             let _ = DestroyPhysicalMonitors(&physical_monitors);
         }
-        if changed {
-            return true;
+        if applied.is_some() {
+            return applied;
         }
     }
 
     if let Some(current) = wmi_read_percent(wmi, com_ok)
         && let Some(target) = adjusted_level(current as u32, 0, 100, action)
     {
-        return wmi_set_percent(wmi, com_ok, target.min(100) as u8);
+        let pct = target.min(100) as u8;
+        if wmi_set_percent(wmi, com_ok, pct) {
+            return Some(pct);
+        }
     }
-    false
+    None
 }
 
 fn wmi_connect() -> Option<IWbemServices> {
@@ -368,11 +397,16 @@ fn wmi_set_percent(wmi: &mut Option<IWbemServices>, com_ok: bool, percent: u8) -
             return Ok(false);
         };
         let in_params = unsafe { sig.SpawnInstance(0)? };
-        let v_bri = VARIANT::from(percent);
-        let v_timeout = VARIANT::from(0u32);
+        // WMI Automation COM Put() requires VT_I4 (i32) for CIM uint32 Timeout; VT_UI4 causes
+        // WBEM_E_TYPE_MISMATCH (0x80041005). Try VT_UI1 for uint8 Brightness and fall back to VT_I4.
+        let v_timeout = VARIANT::from(0i32);
+        let v_bri_u8 = VARIANT::from(percent);
         unsafe {
-            in_params.Put(w!("Brightness"), 0, &v_bri, 0)?;
             in_params.Put(w!("Timeout"), 0, &v_timeout, 0)?;
+            if in_params.Put(w!("Brightness"), 0, &v_bri_u8, 0).is_err() {
+                let v_bri_i32 = VARIANT::from(percent as i32);
+                in_params.Put(w!("Brightness"), 0, &v_bri_i32, 0)?;
+            }
             service.ExecMethod(
                 &relpath,
                 &BSTR::from("WmiSetBrightness"),

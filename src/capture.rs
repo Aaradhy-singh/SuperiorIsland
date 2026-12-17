@@ -268,26 +268,166 @@ pub fn encode_png_bgra(width: u32, height: u32, bgra: &[u8]) -> Option<Vec<u8>> 
     Some(png)
 }
 
-/// Runs Windows' built-in offline OCR engine on a top-down 32bpp BGRA image buffer.
+/// Preprocesses a captured 32bpp BGRA region for higher offline Windows OCR accuracy:
+/// contrast-stretches grayscale luminance, auto-inverts dark-mode text to dark-on-light,
+/// upscales small captures 2x-3x via bilinear filtering, and adds a clean white border margin.
+pub fn preprocess_ocr_bgra(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    auto_invert: bool,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || bgra.len() < w.checked_mul(h)?.checked_mul(4)? {
+        return None;
+    }
+
+    let mut luma = vec![0u8; w * h];
+    let mut hist = [0u32; 256];
+    for (idx, px) in bgra[..w * h * 4].as_chunks::<4>().0.iter().enumerate() {
+        let b = px[0] as u32;
+        let g = px[1] as u32;
+        let r = px[2] as u32;
+        let y = ((r * 299 + g * 587 + b * 114) / 1000).min(255) as u8;
+        luma[idx] = y;
+        hist[y as usize] += 1;
+    }
+
+    let total = (w * h) as u32;
+    let percentile = |pct: u32| -> u8 {
+        let target = (total.saturating_mul(pct)) / 100;
+        let mut acc = 0u32;
+        for (val, &cnt) in hist.iter().enumerate() {
+            acc += cnt;
+            if acc >= target {
+                return val as u8;
+            }
+        }
+        255
+    };
+    let p_low = percentile(4);
+    let p_mid = percentile(50);
+    let p_high = percentile(96);
+    let invert = auto_invert && p_mid < 115;
+
+    let mut norm = vec![255u8; w * h];
+    let span = p_high.saturating_sub(p_low);
+    for (i, &v) in luma.iter().enumerate() {
+        let stretched = if span >= 16 {
+            let clamped = v.clamp(p_low, p_high) - p_low;
+            ((clamped as u32 * 255) / span as u32).min(255) as u8
+        } else {
+            v
+        };
+        norm[i] = if invert { 255 - stretched } else { stretched };
+    }
+
+    let scale: usize = if w < 420 || h < 140 {
+        3
+    } else if w < 1100 && h < 500 {
+        2
+    } else {
+        1
+    };
+    let scaled_w = (w * scale).min(3840);
+    let scaled_h = (h * scale).min(2160);
+    let pad = 16usize;
+    let out_w = scaled_w + pad * 2;
+    let out_h = scaled_h + pad * 2;
+    let mut out = vec![255u8; out_w * out_h * 4];
+
+    for oy in 0..scaled_h {
+        let sy_f = ((oy as f32 + 0.5) / scale as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        let y0 = sy_f.floor() as usize;
+        let y1 = (y0 + 1).min(h - 1);
+        let wy = sy_f - y0 as f32;
+        for ox in 0..scaled_w {
+            let sx_f = ((ox as f32 + 0.5) / scale as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let x0 = sx_f.floor() as usize;
+            let x1 = (x0 + 1).min(w - 1);
+            let wx = sx_f - x0 as f32;
+
+            let p00 = norm[y0 * w + x0] as f32;
+            let p10 = norm[y0 * w + x1] as f32;
+            let p01 = norm[y1 * w + x0] as f32;
+            let p11 = norm[y1 * w + x1] as f32;
+            let top = p00 + (p10 - p00) * wx;
+            let bot = p01 + (p11 - p01) * wx;
+            let g = (top + (bot - top) * wy).round().clamp(0.0, 255.0) as u8;
+
+            let dst = ((oy + pad) * out_w + (ox + pad)) * 4;
+            out[dst] = g;
+            out[dst + 1] = g;
+            out[dst + 2] = g;
+            out[dst + 3] = 255;
+        }
+    }
+
+    Some((out_w as u32, out_h as u32, out))
+}
+
+fn run_win_ocr_raw(
+    engine: &OcrEngine,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> windows::core::Result<String> {
+    let writer = DataWriter::new()?;
+    writer.WriteBytes(bgra)?;
+    let buf = writer.DetachBuffer()?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &buf,
+        BitmapPixelFormat::Bgra8,
+        width as i32,
+        height as i32,
+    )?;
+    let ocr_result = engine.RecognizeAsync(&bitmap)?.get()?;
+    if let Ok(lines) = ocr_result.Lines() {
+        let mut out_lines = Vec::new();
+        let count = lines.Size().unwrap_or(0);
+        for i in 0..count {
+            if let Ok(line) = lines.GetAt(i)
+                && let Ok(txt) = line.Text()
+            {
+                let trimmed = txt.to_string_lossy().trim().to_owned();
+                if !trimmed.is_empty() {
+                    out_lines.push(trimmed);
+                }
+            }
+        }
+        if !out_lines.is_empty() {
+            return Ok(out_lines.join("\n"));
+        }
+    }
+    Ok(ocr_result.Text()?.to_string_lossy().trim().to_owned())
+}
+
+/// Runs Windows' built-in offline OCR engine on a top-down 32bpp BGRA image buffer
+/// with adaptive dark-mode inversion, contrast normalization, and upscaling.
 pub fn recognize_ocr_bgra(width: u32, height: u32, bgra: &[u8]) -> Result<String, String> {
     if width == 0 || height == 0 || bgra.len() < (width as usize * height as usize * 4) {
         return Err("Empty capture region".to_owned());
     }
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let res = (|| -> windows::core::Result<String> {
-        let writer = DataWriter::new()?;
-        writer.WriteBytes(bgra)?;
-        let buf = writer.DetachBuffer()?;
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-            &buf,
-            BitmapPixelFormat::Bgra8,
-            width as i32,
-            height as i32,
-        )?;
         let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
-        let ocr_result = engine.RecognizeAsync(&bitmap)?.get()?;
-        let text = ocr_result.Text()?.to_string_lossy();
-        Ok(text)
+        let primary = if let Some((pw, ph, pbgra)) = preprocess_ocr_bgra(width, height, bgra, true)
+        {
+            run_win_ocr_raw(&engine, pw, ph, &pbgra)?
+        } else {
+            run_win_ocr_raw(&engine, width, height, bgra)?
+        };
+        if !primary.trim().is_empty() {
+            return Ok(primary);
+        }
+        if let Some((pw, ph, pbgra)) = preprocess_ocr_bgra(width, height, bgra, false) {
+            let secondary = run_win_ocr_raw(&engine, pw, ph, &pbgra)?;
+            if !secondary.trim().is_empty() {
+                return Ok(secondary);
+            }
+        }
+        run_win_ocr_raw(&engine, width, height, bgra)
     })();
     if com_ok {
         unsafe { CoUninitialize() };
@@ -870,7 +1010,7 @@ fn _unused_pcwstr_marker(_: PCWSTR) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze_color, crc32, encode_png_bgra};
+    use super::{analyze_color, crc32, encode_png_bgra, preprocess_ocr_bgra};
 
     #[test]
     fn png_encoder_produces_valid_signature_chunks_and_crc() {
@@ -894,5 +1034,20 @@ mod tests {
         assert!(picked.hsl_css.starts_with("hsl("));
         assert!(picked.contrast_black.starts_with("B "));
         assert!(picked.contrast_white.starts_with("W "));
+    }
+
+    #[test]
+    fn ocr_preprocessing_upsacles_small_dark_mode_crops_with_white_margin() {
+        // Dark background (#101014) with bright white pixel center
+        let mut bgra = [20u8, 16, 16, 255].repeat(20 * 10);
+        for px in bgra[40 * 4..44 * 4].as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[240, 240, 240, 255]);
+        }
+        let (pw, ph, out) = preprocess_ocr_bgra(20, 10, &bgra, true).unwrap();
+        // 3x scale + 16px border on both sides -> (20*3 + 32) x (10*3 + 32)
+        assert_eq!((pw, ph), (92, 62));
+        assert_eq!(out.len(), (pw * ph * 4) as usize);
+        // White padding border pixel (0, 0)
+        assert_eq!(&out[0..4], &[255, 255, 255, 255]);
     }
 }

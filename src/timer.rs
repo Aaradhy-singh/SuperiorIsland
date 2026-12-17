@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 const MIN_SECONDS: u64 = 60;
 const MAX_SECONDS: u64 = 3 * 60 * 60;
+#[cfg(test)]
 const WATER_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug)]
@@ -143,12 +144,14 @@ impl Stopwatch {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct WaterReminder {
     remaining: Duration,
     deadline: Option<Instant>,
 }
 
+#[cfg(test)]
 impl Default for WaterReminder {
     fn default() -> Self {
         Self {
@@ -158,6 +161,7 @@ impl Default for WaterReminder {
     }
 }
 
+#[cfg(test)]
 impl WaterReminder {
     pub fn is_running(&self) -> bool {
         self.deadline.is_some()

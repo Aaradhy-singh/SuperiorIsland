@@ -473,6 +473,7 @@ pub fn parse_dib_to_thumbnail(dib_bytes: &[u8]) -> Option<ClipboardImage> {
 }
 
 /// Filters clipboard clips case-insensitively while preserving original slot indices.
+#[cfg(test)]
 pub fn filter_clips(items: &[String], query: &str) -> Vec<(usize, String)> {
     let trimmed = query.trim();
     if trimmed.is_empty() {

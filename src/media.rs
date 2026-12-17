@@ -76,16 +76,9 @@ impl RepeatMode {
             _ => Self::None,
         }
     }
-
-    fn to_winrt(self) -> MediaPlaybackAutoRepeatMode {
-        match self {
-            Self::None => MediaPlaybackAutoRepeatMode::None,
-            Self::Track => MediaPlaybackAutoRepeatMode::Track,
-            Self::List => MediaPlaybackAutoRepeatMode::List,
-        }
-    }
 }
 
+#[cfg(test)]
 pub fn next_repeat_mode(current: Option<RepeatMode>) -> RepeatMode {
     match current.unwrap_or(RepeatMode::None) {
         RepeatMode::None => RepeatMode::List,
@@ -162,8 +155,6 @@ pub enum TransportAction {
     Previous,
     TogglePlayback,
     Next,
-    ToggleShuffle,
-    CycleRepeat,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -910,14 +901,6 @@ fn send_transport(
             ToggleCommand::Pause => session.TryPauseAsync()?,
             ToggleCommand::Play => session.TryPlayAsync()?,
         },
-        TransportAction::ToggleShuffle => {
-            let (cur, _) = read_playback_modes(&session);
-            session.TryChangeShuffleActiveAsync(!cur.unwrap_or(false))?
-        }
-        TransportAction::CycleRepeat => {
-            let (_, cur) = read_playback_modes(&session);
-            session.TryChangeAutoRepeatModeAsync(next_repeat_mode(cur).to_winrt())?
-        }
     };
     operation.get().map(Some)
 }
@@ -927,7 +910,6 @@ fn send_media_key_fallback(action: TransportAction) {
         TransportAction::Previous => VK_MEDIA_PREV_TRACK,
         TransportAction::TogglePlayback => VK_MEDIA_PLAY_PAUSE,
         TransportAction::Next => VK_MEDIA_NEXT_TRACK,
-        TransportAction::ToggleShuffle | TransportAction::CycleRepeat => return,
     };
     let inputs = [
         INPUT {

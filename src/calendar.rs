@@ -204,6 +204,7 @@ pub fn month_grid(
 }
 
 /// Extracts days (`1..=31`) in `(year, month)` that have open `- [ ] @YYYY-MM-DDTHH:MMZ | ...` tasks.
+#[cfg(test)]
 pub fn open_task_days_in_month(tasks_text: &str, year: i32, month: u8) -> HashSet<u8> {
     let mut days = HashSet::new();
     let prefix = format!("{year:04}-{month:02}-");
@@ -225,6 +226,7 @@ pub fn open_task_days_in_month(tasks_text: &str, year: i32, month: u8) -> HashSe
     days
 }
 
+#[cfg(test)]
 pub fn open_and_done_task_counts(tasks_text: &str) -> (usize, usize) {
     let mut open = 0usize;
     let mut done = 0usize;

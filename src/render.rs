@@ -369,9 +369,6 @@ pub enum VectorIcon {
     Play,
     Pause,
     Next,
-    Shuffle,
-    Repeat,
-    Lyrics,
     Pin,
     Hide,
     Close,
@@ -404,7 +401,6 @@ pub enum VectorIcon {
     Plus,
     Minus,
     Refresh,
-    Check,
     PowerExit,
     Startup,
     WifiDrop,
@@ -413,7 +409,7 @@ pub enum VectorIcon {
     ColorPicker,
     ChevronLeft,
     ChevronRight,
-    OverflowDots,
+    TabTools,
     TabMedia,
     TabVolume,
     TabClip,
@@ -1668,7 +1664,7 @@ impl DrawSurface<'_> {
         alpha: f32,
     ) {
         let r = size * 0.5;
-        let s = (size * 0.115).clamp(1.3, 2.2);
+        let s = (size * 0.088).clamp(1.25, 1.85);
         match icon {
             VectorIcon::Play => {
                 self.fill_triangle(
@@ -1774,67 +1770,14 @@ impl DrawSurface<'_> {
                     alpha,
                 );
             }
-            VectorIcon::Shuffle => {
-                self.draw_line_alpha(
-                    cx - r * 0.65,
-                    cy - r * 0.35,
-                    cx + r * 0.65,
-                    cy + r * 0.35,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.draw_line_alpha(
-                    cx - r * 0.65,
-                    cy + r * 0.35,
-                    cx + r * 0.65,
-                    cy - r * 0.35,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.fill_circle_alpha(cx + r * 0.55, cy - r * 0.35, r * 0.16, rgb, alpha);
-                self.fill_circle_alpha(cx + r * 0.55, cy + r * 0.35, r * 0.16, rgb, alpha);
-            }
-            VectorIcon::Repeat => {
-                self.draw_rounded_rect_f(
-                    cx - r * 0.65,
-                    cy - r * 0.42,
-                    r * 1.3,
-                    r * 0.84,
-                    3.0,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.fill_circle_alpha(cx + r * 0.58, cy - r * 0.4, r * 0.14, rgb, alpha);
-            }
-            VectorIcon::Lyrics => {
-                self.draw_line_alpha(
-                    cx - r * 0.55,
-                    cy - r * 0.38,
-                    cx + r * 0.55,
-                    cy - r * 0.38,
-                    s,
-                    rgb,
-                    alpha,
-                );
-                self.draw_line_alpha(cx - r * 0.55, cy, cx + r * 0.3, cy, s, rgb, alpha);
-                self.draw_line_alpha(
-                    cx - r * 0.55,
-                    cy + r * 0.38,
-                    cx + r * 0.55,
-                    cy + r * 0.38,
-                    s,
-                    rgb,
-                    alpha,
-                );
-            }
             VectorIcon::Palette | VectorIcon::TabStyle => {
-                self.draw_circle_alpha(cx, cy, r * 0.7, s, rgb, alpha);
-                self.fill_circle_alpha(cx - r * 0.22, cy - r * 0.15, r * 0.16, rgb, alpha);
-                self.fill_circle_alpha(cx + r * 0.22, cy - r * 0.1, r * 0.16, rgb, alpha);
-                self.fill_circle_alpha(cx, cy + r * 0.26, r * 0.16, rgb, alpha);
+                // Crisp artist palette ring + 4 balanced color swatch nodes + inner thumb ring
+                self.draw_circle_alpha(cx, cy, r * 0.72, s, rgb, alpha);
+                self.fill_circle_alpha(cx - r * 0.34, cy - r * 0.10, r * 0.13, rgb, alpha);
+                self.fill_circle_alpha(cx - r * 0.14, cy - r * 0.38, r * 0.13, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.20, cy - r * 0.36, r * 0.13, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.36, cy - r * 0.06, r * 0.13, rgb, alpha);
+                self.draw_circle_alpha(cx + r * 0.18, cy + r * 0.28, r * 0.15, s, rgb, alpha);
             }
             VectorIcon::Resize => {
                 self.draw_line_alpha(
@@ -2269,23 +2212,41 @@ impl DrawSurface<'_> {
                 );
             }
             VectorIcon::Copy => {
-                self.draw_rounded_rect_f(
-                    cx - r * 0.45,
-                    cy - r * 0.45,
-                    r * 0.65,
-                    r * 0.72,
-                    1.5,
-                    s,
+                // Crisp overlapping double-document icon (clean L-bracket back sheet + front sheet)
+                self.draw_line_alpha(
+                    cx - r * 0.56,
+                    cy - r * 0.56,
+                    cx + r * 0.22,
+                    cy - r * 0.56,
+                    s * 0.95,
                     rgb,
-                    alpha,
+                    alpha * 0.92,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.56,
+                    cy - r * 0.56,
+                    cx - r * 0.56,
+                    cy + r * 0.24,
+                    s * 0.95,
+                    rgb,
+                    alpha * 0.92,
+                );
+                self.fill_rounded_rect_f(
+                    cx - r * 0.20,
+                    cy - r * 0.20,
+                    r * 0.78,
+                    r * 0.80,
+                    1.2,
+                    rgb,
+                    alpha * 0.16,
                 );
                 self.draw_rounded_rect_f(
-                    cx - r * 0.15,
-                    cy - r * 0.18,
-                    r * 0.65,
-                    r * 0.72,
-                    1.5,
-                    s,
+                    cx - r * 0.20,
+                    cy - r * 0.20,
+                    r * 0.78,
+                    r * 0.80,
+                    1.2,
+                    s * 0.95,
                     rgb,
                     alpha,
                 );
@@ -2327,26 +2288,6 @@ impl DrawSurface<'_> {
                         (cx + r * 0.5, cy - r * 0.25),
                         (cx - r * 0.35, cy + r * 0.05),
                     ],
-                    rgb,
-                    alpha,
-                );
-            }
-            VectorIcon::Check => {
-                self.draw_line_alpha(
-                    cx - r * 0.5,
-                    cy,
-                    cx - r * 0.1,
-                    cy + r * 0.4,
-                    s * 1.2,
-                    rgb,
-                    alpha,
-                );
-                self.draw_line_alpha(
-                    cx - r * 0.1,
-                    cy + r * 0.4,
-                    cx + r * 0.55,
-                    cy - r * 0.4,
-                    s * 1.2,
                     rgb,
                     alpha,
                 );
@@ -2469,167 +2410,294 @@ impl DrawSurface<'_> {
                     alpha,
                 );
             }
-            VectorIcon::OverflowDots => {
-                self.fill_circle_alpha(cx - r * 0.48, cy, r * 0.16, rgb, alpha);
-                self.fill_circle_alpha(cx, cy, r * 0.16, rgb, alpha);
-                self.fill_circle_alpha(cx + r * 0.48, cy, r * 0.16, rgb, alpha);
+            VectorIcon::TabTools => {
+                // Three crisp staggered horizontal precision sliders
+                let sliders = [
+                    (cy - r * 0.44, cx - r * 0.24),
+                    (cy, cx + r * 0.26),
+                    (cy + r * 0.44, cx - r * 0.06),
+                ];
+                let left = cx - r * 0.62;
+                let right = cx + r * 0.62;
+                let knob = (r * 0.19).max(1.8);
+                for (sy, kx) in sliders {
+                    self.draw_line_alpha(left, sy, right, sy, s * 0.88, rgb, alpha * 0.78);
+                    self.fill_circle_alpha(kx, sy, knob, rgb, alpha);
+                }
             }
             VectorIcon::TabMedia => {
-                self.fill_circle_alpha(cx - r * 0.25, cy + r * 0.35, r * 0.28, rgb, alpha);
+                // Double beamed music note: sharp two-note glyph with balanced stems & beam
+                self.fill_circle_alpha(cx - r * 0.38, cy + r * 0.42, r * 0.22, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.36, cy + r * 0.28, r * 0.22, rgb, alpha);
                 self.draw_line_alpha(
-                    cx + r * 0.02,
-                    cy + r * 0.35,
-                    cx + r * 0.02,
-                    cy - r * 0.55,
+                    cx - r * 0.18,
+                    cy + r * 0.42,
+                    cx - r * 0.18,
+                    cy - r * 0.44,
                     s,
                     rgb,
                     alpha,
                 );
                 self.draw_line_alpha(
-                    cx + r * 0.02,
-                    cy - r * 0.55,
-                    cx + r * 0.55,
-                    cy - r * 0.32,
+                    cx + r * 0.56,
+                    cy + r * 0.28,
+                    cx + r * 0.56,
+                    cy - r * 0.60,
                     s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.18,
+                    cy - r * 0.44,
+                    cx + r * 0.56,
+                    cy - r * 0.60,
+                    s * 1.45,
                     rgb,
                     alpha,
                 );
             }
             VectorIcon::TabVolume => {
+                // Clean speaker cone (crisp body + angled horn) + 2 distinct sound wave arcs
+                self.fill_rounded_rect_f(
+                    cx - r * 0.68,
+                    cy - r * 0.24,
+                    r * 0.34,
+                    r * 0.48,
+                    1.2,
+                    rgb,
+                    alpha,
+                );
                 self.fill_triangle(
                     [
-                        (cx - r * 0.65, cy - r * 0.28),
-                        (cx + r * 0.05, cy - r * 0.62),
-                        (cx + r * 0.05, cy + r * 0.62),
+                        (cx - r * 0.40, cy - r * 0.22),
+                        (cx + r * 0.02, cy - r * 0.56),
+                        (cx + r * 0.02, cy + r * 0.56),
                     ],
                     rgb,
                     alpha,
                 );
-                self.fill_circle_alpha(cx - r * 0.4, cy, r * 0.28, rgb, alpha);
+                self.fill_triangle(
+                    [
+                        (cx - r * 0.40, cy - r * 0.22),
+                        (cx - r * 0.40, cy + r * 0.22),
+                        (cx + r * 0.02, cy + r * 0.56),
+                    ],
+                    rgb,
+                    alpha,
+                );
                 self.draw_line_alpha(
-                    cx + r * 0.36,
-                    cy - r * 0.32,
-                    cx + r * 0.58,
+                    cx + r * 0.26,
+                    cy - r * 0.26,
+                    cx + r * 0.40,
                     cy,
                     s,
                     rgb,
                     alpha,
                 );
                 self.draw_line_alpha(
-                    cx + r * 0.58,
+                    cx + r * 0.40,
                     cy,
-                    cx + r * 0.36,
-                    cy + r * 0.32,
+                    cx + r * 0.26,
+                    cy + r * 0.26,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.50,
+                    cy - r * 0.46,
+                    cx + r * 0.72,
+                    cy,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.72,
+                    cy,
+                    cx + r * 0.50,
+                    cy + r * 0.46,
                     s,
                     rgb,
                     alpha,
                 );
             }
             VectorIcon::TabClip => {
+                // Distinct clipboard outline + raised metal clip + crisp inner document lines
                 self.draw_rounded_rect_f(
-                    cx - r * 0.5,
-                    cy - r * 0.58,
-                    r * 1.0,
-                    r * 1.25,
-                    2.0,
+                    cx - r * 0.54,
+                    cy - r * 0.50,
+                    r * 1.08,
+                    r * 1.22,
+                    2.2,
                     s,
                     rgb,
                     alpha,
                 );
                 self.fill_rounded_rect_f(
-                    cx - r * 0.25,
-                    cy - r * 0.72,
-                    r * 0.5,
-                    r * 0.28,
-                    1.5,
+                    cx - r * 0.26,
+                    cy - r * 0.70,
+                    r * 0.52,
+                    r * 0.26,
+                    1.6,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.28,
+                    cy - r * 0.02,
+                    cx + r * 0.28,
+                    cy - r * 0.02,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.28,
+                    cy + r * 0.28,
+                    cx + r * 0.16,
+                    cy + r * 0.28,
+                    s,
                     rgb,
                     alpha,
                 );
             }
             VectorIcon::TabTimer => {
-                self.draw_circle_alpha(cx, cy + r * 0.08, r * 0.62, s, rgb, alpha);
-                self.draw_line_alpha(cx, cy + r * 0.08, cx, cy - r * 0.28, s, rgb, alpha);
+                // Crisp stopwatch: top crown pusher + circular dial + sharp L-hands
+                self.draw_line_alpha(
+                    cx - r * 0.22,
+                    cy - r * 0.72,
+                    cx + r * 0.22,
+                    cy - r * 0.72,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(cx, cy - r * 0.72, cx, cy - r * 0.52, s, rgb, alpha);
+                self.draw_circle_alpha(cx, cy + r * 0.10, r * 0.60, s, rgb, alpha);
+                self.draw_line_alpha(cx, cy + r * 0.10, cx, cy - r * 0.26, s, rgb, alpha);
                 self.draw_line_alpha(
                     cx,
-                    cy + r * 0.08,
-                    cx + r * 0.3,
-                    cy + r * 0.22,
+                    cy + r * 0.10,
+                    cx + r * 0.30,
+                    cy + r * 0.24,
                     s,
                     rgb,
                     alpha,
                 );
             }
             VectorIcon::TabSystem => {
-                self.draw_line_alpha(cx - r * 0.75, cy, cx - r * 0.3, cy, s, rgb, alpha);
+                // Symmetric ECG telemetry pulse waveform
+                self.draw_line_alpha(cx - r * 0.74, cy, cx - r * 0.34, cy, s, rgb, alpha);
                 self.draw_line_alpha(
-                    cx - r * 0.3,
+                    cx - r * 0.34,
                     cy,
-                    cx - r * 0.05,
-                    cy - r * 0.55,
+                    cx - r * 0.12,
+                    cy - r * 0.54,
                     s,
                     rgb,
                     alpha,
                 );
                 self.draw_line_alpha(
-                    cx - r * 0.05,
-                    cy - r * 0.55,
-                    cx + r * 0.2,
-                    cy + r * 0.5,
+                    cx - r * 0.12,
+                    cy - r * 0.54,
+                    cx + r * 0.14,
+                    cy + r * 0.52,
                     s,
                     rgb,
                     alpha,
                 );
-                self.draw_line_alpha(cx + r * 0.2, cy + r * 0.5, cx + r * 0.42, cy, s, rgb, alpha);
-                self.draw_line_alpha(cx + r * 0.42, cy, cx + r * 0.75, cy, s, rgb, alpha);
+                self.draw_line_alpha(
+                    cx + r * 0.14,
+                    cy + r * 0.52,
+                    cx + r * 0.34,
+                    cy,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(cx + r * 0.34, cy, cx + r * 0.74, cy, s, rgb, alpha);
             }
             VectorIcon::TabPlan => {
+                // Clean Calendar: top binding rings, header divider, and 3x2 day squares
                 self.draw_rounded_rect_f(
-                    cx - r * 0.6,
-                    cy - r * 0.5,
-                    r * 1.2,
-                    r * 1.08,
+                    cx - r * 0.62,
+                    cy - r * 0.46,
+                    r * 1.24,
+                    r * 1.12,
                     2.2,
                     s,
                     rgb,
                     alpha,
                 );
                 self.draw_line_alpha(
-                    cx - r * 0.56,
+                    cx - r * 0.28,
+                    cy - r * 0.68,
+                    cx - r * 0.28,
+                    cy - r * 0.34,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx + r * 0.28,
+                    cy - r * 0.68,
+                    cx + r * 0.28,
+                    cy - r * 0.34,
+                    s * 1.1,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.58,
                     cy - r * 0.16,
-                    cx + r * 0.56,
+                    cx + r * 0.58,
                     cy - r * 0.16,
                     s,
                     rgb,
                     alpha,
                 );
-                self.fill_circle_alpha(cx - r * 0.28, cy + r * 0.2, r * 0.12, rgb, alpha);
-                self.fill_circle_alpha(cx + r * 0.28, cy + r * 0.2, r * 0.12, rgb, alpha);
+                for gx in [-0.30_f32, 0.0, 0.30] {
+                    for gy in [0.12_f32, 0.38] {
+                        self.fill_rounded_rect_f(
+                            cx + r * gx - r * 0.08,
+                            cy + r * gy - r * 0.08,
+                            r * 0.16,
+                            r * 0.16,
+                            0.8,
+                            rgb,
+                            alpha,
+                        );
+                    }
+                }
             }
             VectorIcon::TabShelf => {
+                // Clean Folder / File Shelf tray: tab ear + crisp rectangular folder body + center bar
+                self.fill_rounded_rect_f(
+                    cx - r * 0.62,
+                    cy - r * 0.56,
+                    r * 0.54,
+                    r * 0.24,
+                    1.4,
+                    rgb,
+                    alpha,
+                );
                 self.draw_rounded_rect_f(
                     cx - r * 0.64,
                     cy - r * 0.34,
                     r * 1.28,
-                    r * 0.88,
+                    r * 0.94,
                     2.2,
                     s,
                     rgb,
                     alpha,
                 );
-                self.fill_rounded_rect_f(
-                    cx - r * 0.58,
-                    cy - r * 0.58,
-                    r * 0.58,
-                    r * 0.24,
-                    1.2,
-                    rgb,
-                    alpha,
-                );
                 self.draw_line_alpha(
-                    cx - r * 0.32,
-                    cy + r * 0.10,
-                    cx + r * 0.32,
-                    cy + r * 0.10,
+                    cx - r * 0.34,
+                    cy + r * 0.14,
+                    cx + r * 0.34,
+                    cy + r * 0.14,
                     s,
                     rgb,
                     alpha,

@@ -329,6 +329,8 @@ mod tests {
         let initial = "- [ ] First\n- [x] Second\n";
         let rows = super::parse_checklist_rows(initial, 4);
         assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].line_index, 0);
+        assert_eq!(rows[0].label, "First");
         assert!(!rows[0].done);
         assert!(rows[1].done);
         let toggled = super::toggle_checklist_line(initial, 0).unwrap();

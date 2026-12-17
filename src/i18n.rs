@@ -32,7 +32,6 @@ impl Language {
 
 pub struct Strings {
     pub hide: &'static str,
-    pub tap_to_open: &'static str,
     pub now_playing: &'static str,
     pub no_media: &'static str,
     pub media_unavailable: &'static str,
@@ -48,9 +47,6 @@ pub struct Strings {
     pub shelf_drop_hint: &'static str,
     pub onboarding_msg: &'static str,
     pub got_it: &'static str,
-    pub lyrics_btn: &'static str,
-    pub paste: &'static str,
-    pub weather_label: &'static str,
     pub color_label: &'static str,
     pub qr_label: &'static str,
     pub lan_drop_label: &'static str,
@@ -59,7 +55,6 @@ pub struct Strings {
 
 const EN: Strings = Strings {
     hide: "HIDE",
-    tap_to_open: "Tap to open controls",
     now_playing: "NOW PLAYING",
     no_media: "No active media session",
     media_unavailable: "Media controls unavailable",
@@ -75,9 +70,6 @@ const EN: Strings = Strings {
     shelf_drop_hint: "Drop files or paste snippets here.",
     onboarding_msg: "Ctrl+Alt+D toggle · Space lookup · G HUD",
     got_it: "GOT IT",
-    lyrics_btn: "LYR",
-    paste: "PASTE",
-    weather_label: "WEATHER",
     color_label: "COLOR",
     qr_label: "QR",
     lan_drop_label: "LAN DROP",
@@ -86,7 +78,6 @@ const EN: Strings = Strings {
 
 const ES: Strings = Strings {
     hide: "OCULTAR",
-    tap_to_open: "Toca para abrir",
     now_playing: "REPRODUCIENDO",
     no_media: "Sin sesion multimedia",
     media_unavailable: "Controles no disponibles",
@@ -102,9 +93,6 @@ const ES: Strings = Strings {
     shelf_drop_hint: "Suelta archivos o pega texto aqui.",
     onboarding_msg: "Ctrl+Alt+D oculta · Espacio busca · G HUD",
     got_it: "LISTO",
-    lyrics_btn: "LET",
-    paste: "PEGAR",
-    weather_label: "CLIMA",
     color_label: "COLOR",
     qr_label: "QR",
     lan_drop_label: "RED LAN",
@@ -113,7 +101,6 @@ const ES: Strings = Strings {
 
 const FR: Strings = Strings {
     hide: "MASQUER",
-    tap_to_open: "Cliquer pour ouvrir",
     now_playing: "LECTURE EN COURS",
     no_media: "Aucune session media",
     media_unavailable: "Controles indisponibles",
@@ -129,9 +116,6 @@ const FR: Strings = Strings {
     shelf_drop_hint: "Deposez des fichiers ou collez du texte.",
     onboarding_msg: "Ctrl+Alt+D bascule · Espace cherche · G HUD",
     got_it: "COMPRIS",
-    lyrics_btn: "PAR",
-    paste: "COLLER",
-    weather_label: "METEO",
     color_label: "COUL",
     qr_label: "QR",
     lan_drop_label: "PARTAGE",
@@ -140,7 +124,6 @@ const FR: Strings = Strings {
 
 const DE: Strings = Strings {
     hide: "AUSBL.",
-    tap_to_open: "Tippen zum Oeffnen",
     now_playing: "AKTUELLE WIEDERGABE",
     no_media: "Keine Mediensitzung",
     media_unavailable: "Steuerung nicht verfuegbar",
@@ -156,9 +139,6 @@ const DE: Strings = Strings {
     shelf_drop_hint: "Dateien ablegen oder Text einfuegen.",
     onboarding_msg: "Ctrl+Alt+D umschalten · Space Suche · G HUD",
     got_it: "OK",
-    lyrics_btn: "TXT",
-    paste: "EINF.",
-    weather_label: "WETTER",
     color_label: "FARBE",
     qr_label: "QR",
     lan_drop_label: "LAN-BOX",
@@ -185,7 +165,7 @@ mod tests {
             let s = strings(lang);
             assert!(!s.hide.is_empty());
             assert!(!s.lan_drop_label.is_empty());
-            assert!(!s.weather_label.is_empty());
+            assert!(!s.color_label.is_empty());
             assert!(!lang.label().is_empty());
             lang = lang.next();
         }

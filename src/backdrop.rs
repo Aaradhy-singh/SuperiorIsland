@@ -146,7 +146,7 @@ impl BackdropManager {
         });
 
         if material_changed {
-            apply_composition_attribute(hwnd, spec.material, spec.tint_rgb, 140);
+            apply_composition_attribute(hwnd, spec.material, spec.tint_rgb, 48);
         }
 
         if size_changed {

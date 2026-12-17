@@ -105,15 +105,20 @@ float4 ps_main(VSOut input) : SV_Target
 
     if (mode == 0)
     {
-        // Mode 0: Liquid Glass — #0B0F19 frosted glass with #A78BFA/#F472B6 dispersion,
-        // subtle rgba(255,255,255,.08) surface veil, and crisp inner top edge sheen.
-        float diag = smoothstep(0.0, 1.0, 1.0 - abs((uv.x * 0.65 + uv.y * 0.35) - (0.35 + 0.06 * sin(t * 0.42))) * 2.2);
-        float3 chromatic = lerp(accent, secondary, saturate(uv.x * 0.78 + 0.18 * sin(t * 0.35)));
-        col += float3(1.0, 1.0, 1.0) * (light ? 0.06 : 0.075);
-        col += chromatic * (0.16 * rim_factor + 0.08 * diag * (light ? 0.5 : 0.95));
-        col += float3(1.0, 1.0, 1.0) * (0.18 * rim_factor * (1.0 - uv.y * 0.72));
-        float wave = 0.5 + 0.5 * sin(uv.x * 5.2 + uv.y * 2.8 - t * 0.75);
-        col += accent * (0.035 * wave * (0.45 + hover + pulse));
+        // Mode 0: True translucent Liquid Glass — cool #0B0F19 frosted glass with subtle
+        // #2B1B5E (top-left) and #5E1B4A (bottom-right) ambient depth + crisp specular edge.
+        float2 tl = (uv - float2(0.20 + 0.05 * sin(t * 0.42), 0.10 + 0.06 * cos(t * 0.31))) * float2(1.15, 1.55);
+        float2 br = (uv - float2(0.80 + 0.05 * cos(t * 0.36), 0.90 + 0.06 * sin(t * 0.29))) * float2(1.15, 1.55);
+        float g_tl = exp(-dot(tl, tl) * 4.2);
+        float g_br = exp(-dot(br, br) * 4.2);
+        float3 ambient_tl = float3(0.169, 0.106, 0.369); // #2B1B5E
+        float3 ambient_br = float3(0.369, 0.106, 0.290); // #5E1B4A
+        float sweep = exp(-pow((uv.x * 0.65 + uv.y * 0.35) - (0.36 + 0.08 * sin(t * 0.55)), 2.0) * 18.0);
+        col += ambient_tl * (0.42 * g_tl) + ambient_br * (0.36 * g_br);
+        col += float3(1.0, 1.0, 1.0) * ((light ? 0.08 : 0.065) + 0.14 * sweep * (0.65 + 0.35 * hover));
+        col += float3(0.92, 0.95, 1.0) * (0.20 * rim_factor * (1.0 - uv.y * 0.65));
+        float3 spec = lerp(accent, secondary, saturate(uv.x * 0.8 + 0.2 * sin(t * 0.45)));
+        col += spec * (0.08 * rim_factor + 0.06 * pulse);
     }
     else if (mode == 1)
     {
@@ -191,20 +196,22 @@ float4 ps_main(VSOut input) : SV_Target
         col += frost;
     }
 
-    // Universal interactive accent wash & glass specular rim polish
+    // Subtle interactive accent wash (restrained on Liquid Glass so clarity stays crisp)
     float radial_bloom = exp(-length((uv - float2(0.18, 0.20)) * float2(1.1, 1.6)) * 2.2);
-    col += accent * radial_bloom * (0.12 + 0.14 * hover + 0.14 * pulse);
+    float wash_strength = (mode == 0) ? (0.02 + 0.07 * hover + 0.06 * pulse) : (0.10 + 0.14 * hover + 0.12 * pulse);
+    col += accent * radial_bloom * wash_strength;
 
     // Top-edge inset highlight: inset 0 1px 0 rgba(255,255,255,.25)
     float inset_top = exp(-pow(abs(max(-d, 0.0) - 1.0), 2.0) * 1.4) * saturate(1.0 - uv.y * 3.2);
     float catch_t = abs(uv.y - 0.022) * 28.0;
     float top_catch = exp(-(catch_t * catch_t)) * smoothstep(0.0, 0.16, uv.x) * smoothstep(1.0, 0.84, uv.x);
-    col += float3(1.0, 1.0, 1.0) * (top_catch * (light ? 0.55 : 0.25) + inset_top * (mode == 0 ? 0.22 : 0.10));
+    col += float3(1.0, 1.0, 1.0) * (top_catch * (light ? 0.55 : 0.26) + inset_top * (mode == 0 ? 0.26 : 0.10));
 
-    // Crisp outer glass bezel stroke (1px rgba(255,255,255,.18) base + subtle accent on hover)
-    float3 base_border = (mode == 0 && !light) ? float3(1.0, 1.0, 1.0) * 0.30 : u_border_color.rgb;
-    float3 stroke_col = lerp(base_border, accent, 0.18 + 0.35 * hover + 0.25 * pulse);
-    col = lerp(col, stroke_col, border_stroke * (light ? 0.65 : (mode == 0 ? 0.72 : 0.78)));
+    // Crisp outer glass bezel stroke (1px rgba(255,255,255,.18) on Liquid Glass)
+    float3 base_border = (mode == 0 && !light) ? float3(0.88, 0.91, 0.98) * 0.34 : u_border_color.rgb;
+    float border_accent_mix = (mode == 0) ? (0.08 + 0.28 * hover + 0.20 * pulse) : (0.18 + 0.35 * hover + 0.25 * pulse);
+    float3 stroke_col = lerp(base_border, accent, border_accent_mix);
+    col = lerp(col, stroke_col, border_stroke * (light ? 0.65 : (mode == 0 ? 0.78 : 0.78)));
 
     // Dither slightly to eliminate 8-bit gradient banding
     col += (hash12(px) - 0.5) * (1.0 / 255.0);

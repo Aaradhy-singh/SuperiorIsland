@@ -223,8 +223,8 @@ impl AnimationStyle {
 
     pub fn spring_params(self) -> (f32, f32) {
         match self {
-            // Critically damped / sleek ease with zero bouncy overshoot.
-            Self::Fluid => (360.0, 39.5),
+            // Critically damped silky spring for crisp, tear-free open/close morphs.
+            Self::Fluid => (320.0, 35.2),
             Self::Bouncy => (360.0, 22.0),
             Self::Snappy => (540.0, 46.5),
             Self::Minimal => (680.0, 56.0),
@@ -267,7 +267,7 @@ impl CollapsedPillMode {
             Self::ClockMedia => "Time & Media",
             Self::NetSpeed => "Net Speed",
             Self::Telemetry => "CPU / GPU / RAM",
-            Self::Weather => "Weather",
+            Self::Weather => "Time & Weather",
             Self::Battery => "Battery",
         }
     }
@@ -275,7 +275,7 @@ impl CollapsedPillMode {
 
 pub const SCALE_PRESETS: [u32; 4] = [85, 100, 115, 130];
 pub const TOP_GAP_PRESETS: [i32; 4] = [10, 14, 18, 24];
-pub const CURRENT_UI_VERSION: u32 = 4;
+pub const CURRENT_UI_VERSION: u32 = 5;
 
 pub fn next_scale_percent(current: u32) -> u32 {
     for &step in &SCALE_PRESETS {
@@ -505,19 +505,18 @@ impl Settings {
         }
         if self.ui_version < 4 {
             self.animation_style = AnimationStyle::Fluid;
-            // Upgrade previous built-in palette hexes cleanly to the refreshed v4 palettes.
             let mapped = match self.theme.background {
-                0x0C1322 => Some("liquid"),
-                0x090C14 => Some("obsidian"),
-                0x061316 => Some("aurora"),
-                0x0A0A16 => Some("cyber"),
-                0x0C091A => Some("nebula"),
+                0x0C1322 => Some("liquid-glass"),
+                0x090C14 => Some("midnight-obsidian"),
+                0x061316 => Some("tokyo-night"),
+                0x0A0A16 => Some("dracula"),
+                0x0C091A => Some("rose-pine"),
                 0x1A202B => Some("nord"),
                 0x151521 => Some("catppuccin"),
-                0x111317 => Some("carbon"),
-                0x151109 => Some("amber"),
-                0xECEFF5 => Some("porcelain"),
-                _ if self.theme.preset_name().is_none() => Some("liquid"),
+                0x111317 => Some("midnight-slate"),
+                0x151109 => Some("obsidian-gold"),
+                0xECEFF5 => Some("obsidian-interface"),
+                _ if self.theme.preset_name().is_none() => Some("liquid-glass"),
                 _ => None,
             };
             if let Some(name) = mapped
@@ -525,6 +524,38 @@ impl Settings {
             {
                 self.theme = fresh;
             }
+        }
+        if self.ui_version < 5 {
+            // Upgrade previous preview palettes and opaque v4 Liquid Glass to the 18 CSS palettes.
+            let mapped = match self.theme.background {
+                0x0B0F19 => Some("liquid-glass"),
+                0x04070D => Some("midnight-obsidian"),
+                0x1A1B26 => Some("tokyo-night"),
+                0x282A36 => Some("dracula"),
+                0x191724 => Some("rose-pine"),
+                0x2E3440 => Some("nord"),
+                0x1E1E2E => Some("catppuccin"),
+                0x0F172A => Some("midnight-slate"),
+                0x090909 => Some("obsidian-gold"),
+                0x050607 => Some("obsidian-interface"),
+                _ if self.theme.preset_name().is_none() => Some("liquid-glass"),
+                _ => None,
+            };
+            if let Some(name) = mapped
+                && let Some(fresh) = Theme::named(name)
+            {
+                self.theme = fresh;
+            }
+            if self.accent_mode == AccentMode::AutoMedia {
+                self.accent_mode = AccentMode::Theme;
+            }
+            // Restore the smoother Fluid + Time & Weather + translucent Glass defaults after v4.
+            if self.pill_mode == CollapsedPillMode::Telemetry {
+                self.pill_mode = CollapsedPillMode::ClockMedia;
+            }
+            self.game_overlay_enabled = false;
+            self.backdrop_material = BackdropMaterial::None;
+            self.animation_style = AnimationStyle::Fluid;
         }
         self.ui_version = CURRENT_UI_VERSION;
         true
@@ -670,10 +701,10 @@ mod tests {
         assert_eq!(migrated_settings.top_gap_dip, 14);
         assert_eq!(migrated_settings.ui_version, super::CURRENT_UI_VERSION);
 
-        let explicit_v4 = br#"{"hover_open":false,"click_through_collapsed":true,"ui_version":4}"#;
-        let (v4_settings, migrated_again) = Settings::from_bytes_with_migration(explicit_v4);
+        let explicit_v5 = br#"{"hover_open":false,"click_through_collapsed":true,"ui_version":5}"#;
+        let (v5_settings, migrated_again) = Settings::from_bytes_with_migration(explicit_v5);
         assert!(!migrated_again);
-        assert!(!v4_settings.hover_open);
-        assert!(v4_settings.click_through_collapsed);
+        assert!(!v5_settings.hover_open);
+        assert!(v5_settings.click_through_collapsed);
     }
 }
