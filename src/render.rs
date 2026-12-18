@@ -156,21 +156,19 @@ impl DWriteBundle {
             let micro_format =
                 create_text_format(&dwrite, 9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
 
-            let mut coll: Option<IDWriteFontCollection> = None;
-            let has_fluent = dwrite.GetSystemFontCollection(&mut coll, false).is_ok()
-                && coll.as_ref().is_some_and(|c| {
-                    let mut idx = 0u32;
-                    let mut exists = BOOL(0);
-                    c.FindFamilyName(w!("Segoe Fluent Icons"), &mut idx, &mut exists)
-                        .is_ok()
-                        && exists.as_bool()
-                });
-            let (fluent_sm, fluent_md, fluent_lg, fluent_xl) = if has_fluent {
+            let icon_family = if font_family_exists(&dwrite, w!("Segoe Fluent Icons")) {
+                Some(w!("Segoe Fluent Icons"))
+            } else if font_family_exists(&dwrite, w!("Segoe MDL2 Assets")) {
+                Some(w!("Segoe MDL2 Assets"))
+            } else {
+                None
+            };
+            let (fluent_sm, fluent_md, fluent_lg, fluent_xl) = if let Some(family) = icon_family {
                 (
-                    create_fluent_format(&dwrite, 12.5),
-                    create_fluent_format(&dwrite, 15.0),
-                    create_fluent_format(&dwrite, 18.0),
-                    create_fluent_format(&dwrite, 21.0),
+                    create_fluent_format(&dwrite, family, 12.5),
+                    create_fluent_format(&dwrite, family, 15.0),
+                    create_fluent_format(&dwrite, family, 18.0),
+                    create_fluent_format(&dwrite, family, 21.0),
                 )
             } else {
                 (None, None, None, None)
@@ -192,13 +190,24 @@ impl DWriteBundle {
     }
 }
 
+unsafe fn font_family_exists(dwrite: &IDWriteFactory, family: windows::core::PCWSTR) -> bool {
+    let mut coll: Option<IDWriteFontCollection> = None;
+    unsafe { dwrite.GetSystemFontCollection(&mut coll, false) }.is_ok()
+        && coll.as_ref().is_some_and(|c| {
+            let mut idx = 0u32;
+            let mut exists = BOOL(0);
+            unsafe { c.FindFamilyName(family, &mut idx, &mut exists) }.is_ok() && exists.as_bool()
+        })
+}
+
 unsafe fn create_fluent_format(
     dwrite: &IDWriteFactory,
+    family: windows::core::PCWSTR,
     size_dip: f32,
 ) -> Option<IDWriteTextFormat> {
     let format = unsafe {
         dwrite.CreateTextFormat(
-            w!("Segoe Fluent Icons"),
+            family,
             None,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
