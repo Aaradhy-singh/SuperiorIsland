@@ -5184,28 +5184,31 @@ fn paint_collapsed_overlay(
                 let cpu = snaps.system.cpu_percent.unwrap_or(0);
                 let gpu = snaps.system.gpu_percent.unwrap_or(0);
                 let ram = snaps.system.memory_percent.unwrap_or(0);
-                surface.fill_circle_alpha(20.0, 21.0, 11.0, theme.accent, 0.14);
-                surface.draw_icon(VectorIcon::ModeCpu, 20.0, 21.0, 14.0, theme.accent, 0.95);
+                surface.fill_circle_alpha(22.0, 21.0, 11.0, theme.accent, 0.14);
+                surface.draw_icon(VectorIcon::ModeCpu, 22.0, 21.0, 14.0, theme.accent, 0.95);
+                let avail_w = (width_dip - 54).max(160);
+                let stride = avail_w / 3;
+                let bar_w = (stride - 10).max(46) as f32;
                 let meter_specs = [
-                    ("CPU", cpu, theme.accent, 38),
-                    ("GPU", gpu, theme.secondary, 116),
-                    ("RAM", ram, theme.success, 194),
+                    ("CPU", cpu, theme.accent, 39),
+                    ("GPU", gpu, theme.secondary, 39 + stride),
+                    ("RAM", ram, theme.success, 39 + stride * 2),
                 ];
                 for (lbl, pct, col, mx) in meter_specs {
-                    if mx + 68 > width_dip - 10 {
+                    if mx + bar_w as i32 > width_dip - 12 {
                         continue;
                     }
-                    surface.draw_caption(&format!("{lbl} {pct}%"), mx, 7, 68, theme.text);
+                    surface.draw_caption(&format!("{lbl} {pct}%"), mx, 6, stride - 4, theme.text);
                     surface.fill_rounded_rect_f(
                         mx as f32,
                         26.0,
-                        62.0,
+                        bar_w,
                         5.0,
                         2.5,
                         theme.card_rgb(),
                         0.75,
                     );
-                    let fw = (62.0 * (pct.min(100) as f32 / 100.0)).max(5.0);
+                    let fw = (bar_w * (pct.min(100) as f32 / 100.0)).max(5.0);
                     surface.fill_rounded_rect_f(mx as f32, 26.0, fw, 5.0, 2.5, col, 0.92);
                 }
                 if snaps.privacy.camera_active || snaps.privacy.microphone_active {
@@ -5226,37 +5229,33 @@ fn paint_collapsed_overlay(
                     ),
                     _ => ("--".to_owned(), "--".to_owned(), 0.0, 0.0),
                 };
-                surface.fill_circle_alpha(20.0, 21.0, 11.0, theme.accent, 0.14);
-                surface.draw_icon(VectorIcon::ModeNet, 20.0, 21.0, 14.0, theme.accent, 0.95);
-                let col_w = ((width_dip - 54) / 2).max(74);
-                surface.draw_caption(&format!("DN {down_str}"), 38, 7, col_w, theme.text);
-                surface.fill_rounded_rect_f(
-                    38.0,
-                    26.0,
-                    (col_w - 8) as f32,
-                    4.5,
-                    2.2,
-                    theme.card_rgb(),
-                    0.75,
-                );
+                surface.fill_circle_alpha(22.0, 21.0, 11.0, theme.accent, 0.14);
+                surface.draw_icon(VectorIcon::ModeNet, 22.0, 21.0, 14.0, theme.accent, 0.95);
+                let avail_w = (width_dip - 56).max(140);
+                let half_w = avail_w / 2;
+                let bar_w = (half_w - 12).max(52) as f32;
+                surface.draw_caption(&format!("DN {down_str}"), 39, 6, half_w - 6, theme.text);
+                surface.fill_rounded_rect_f(39.0, 26.0, bar_w, 5.0, 2.5, theme.card_rgb(), 0.75);
                 let d_frac = (down_bps / 2_000_000.0).clamp(0.08, 1.0);
                 surface.fill_rounded_rect_f(
-                    38.0,
+                    39.0,
                     26.0,
-                    ((col_w - 8) as f32 * d_frac).max(5.0),
-                    4.5,
-                    2.2,
+                    (bar_w * d_frac).max(5.0),
+                    5.0,
+                    2.5,
                     theme.accent,
                     0.92,
                 );
-                let ux = 38 + col_w;
-                surface.draw_caption(&format!("UP {up_str}"), ux, 7, col_w, theme.muted);
+                let div_x = (39 + half_w - 4) as f32;
+                surface.draw_line_alpha(div_x, 11.0, div_x, 31.0, 1.0, theme.border_rgb(), 0.36);
+                let ux = 39 + half_w + 4;
+                surface.draw_caption(&format!("UP {up_str}"), ux, 6, half_w - 6, theme.muted);
                 surface.fill_rounded_rect_f(
                     ux as f32,
                     26.0,
-                    (col_w - 8) as f32,
-                    4.5,
-                    2.2,
+                    bar_w,
+                    5.0,
+                    2.5,
                     theme.card_rgb(),
                     0.75,
                 );
@@ -5264,9 +5263,9 @@ fn paint_collapsed_overlay(
                 surface.fill_rounded_rect_f(
                     ux as f32,
                     26.0,
-                    ((col_w - 8) as f32 * u_frac).max(5.0),
-                    4.5,
-                    2.2,
+                    (bar_w * u_frac).max(5.0),
+                    5.0,
+                    2.5,
                     theme.secondary,
                     0.85,
                 );
@@ -5276,10 +5275,10 @@ fn paint_collapsed_overlay(
                 let now_local = calendar::current_local_datetime();
                 let clock = calendar::format_clock(now_local, settings.clock_24h, false);
                 let short_date = calendar::format_short_date(now_local);
-                surface.fill_circle_alpha(20.0, 21.0, 11.0, theme.accent, 0.14);
+                surface.fill_circle_alpha(22.0, 21.0, 11.0, theme.accent, 0.14);
                 surface.draw_icon(
                     VectorIcon::ModeWeather,
-                    20.0,
+                    22.0,
                     21.0,
                     14.5,
                     theme.accent,
@@ -5290,34 +5289,34 @@ fn paint_collapsed_overlay(
                         snaps.weather.temp_c,
                         settings.weather_fahrenheit,
                     );
-                    let split_x = (width_dip - 84).max(116);
-                    surface.draw_text(&clock, 38, 4, split_x - 42, theme.text, true);
+                    let split_x = (width_dip - 88).max(122);
+                    surface.draw_text(&clock, 39, 5, split_x - 45, theme.text, true);
                     surface.draw_caption(
                         &truncate_text(&short_date, 12),
-                        38,
+                        39,
                         22,
-                        split_x - 42,
+                        split_x - 45,
                         theme.muted,
                     );
                     surface.draw_line_alpha(
                         split_x as f32,
-                        10.0,
+                        11.0,
                         split_x as f32,
-                        32.0,
+                        31.0,
                         1.0,
                         theme.border_rgb(),
-                        0.45,
+                        0.42,
                     );
-                    surface.draw_text(&temp, split_x + 8, 4, 68, theme.accent, true);
+                    surface.draw_text(&temp, split_x + 10, 5, 68, theme.accent, true);
                     surface.draw_caption(
                         &truncate_text(&snaps.weather.condition, 11),
-                        split_x + 8,
+                        split_x + 10,
                         22,
                         68,
                         theme.muted,
                     );
                 } else {
-                    surface.draw_text(&clock, 38, 4, width_dip - 52, theme.text, true);
+                    surface.draw_text(&clock, 39, 5, width_dip - 54, theme.text, true);
                     let sub = if !settings.weather_enabled {
                         format!("{short_date} · Weather Off")
                     } else if settings.weather_city.trim().is_empty() {
@@ -5327,9 +5326,9 @@ fn paint_collapsed_overlay(
                     };
                     surface.draw_caption(
                         &truncate_text(&sub, 20),
-                        38,
+                        39,
                         22,
-                        width_dip - 52,
+                        width_dip - 54,
                         theme.muted,
                     );
                 }
@@ -5349,27 +5348,14 @@ fn paint_collapsed_overlay(
                     BatteryStatus::NoBattery => (100, "AC".to_owned(), theme.accent),
                     BatteryStatus::Unavailable => (0, "--".to_owned(), theme.muted),
                 };
-                surface.fill_circle_alpha(20.0, 21.0, 11.0, col, 0.16);
-                surface.draw_icon(VectorIcon::ModeBattery, 20.0, 21.0, 14.5, col, 0.96);
-                surface.draw_text(
-                    &format!("Power · {label}"),
-                    38,
-                    5,
-                    width_dip - 52,
-                    theme.text,
-                    true,
-                );
-                surface.fill_rounded_rect_f(
-                    38.0,
-                    26.0,
-                    (width_dip - 56).max(40) as f32,
-                    5.0,
-                    2.5,
-                    theme.card_rgb(),
-                    0.78,
-                );
-                let bw = ((width_dip - 56).max(40) as f32 * (pct.min(100) as f32 / 100.0)).max(6.0);
-                surface.fill_rounded_rect_f(38.0, 26.0, bw, 5.0, 2.5, col, 0.92);
+                surface.fill_circle_alpha(22.0, 21.0, 11.0, col, 0.16);
+                surface.draw_icon(VectorIcon::ModeBattery, 22.0, 21.0, 14.5, col, 0.96);
+                surface.draw_text("Battery", 39, 5, 90, theme.text, true);
+                surface.draw_caption_centered(&label, width_dip - 56, 4, 42, 18, col);
+                let bar_w = (width_dip - 56).max(40) as f32;
+                surface.fill_rounded_rect_f(39.0, 26.0, bar_w, 5.0, 2.5, theme.card_rgb(), 0.78);
+                let bw = (bar_w * (pct.min(100) as f32 / 100.0)).max(6.0);
+                surface.fill_rounded_rect_f(39.0, 26.0, bw, 5.0, 2.5, col, 0.92);
                 return;
             }
             CollapsedPillMode::ClockMedia => {}
@@ -5536,16 +5522,22 @@ fn paint_collapsed_overlay(
     let left_x = if media_playing_pill && snaps.media.art.is_some() {
         42
     } else {
-        36
+        39
     };
     let weather_ready = settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready;
     let bat_ready = matches!(snaps.system.battery, BatteryStatus::Percent(_));
-    let right_reserve = if weather_ready || bat_ready { 64 } else { 42 };
+    let right_reserve = if weather_ready {
+        104
+    } else if bat_ready {
+        72
+    } else {
+        42
+    };
     let text_w = (width_dip - left_x - right_reserve).max(86);
     surface.draw_text(
         &truncate_text(&title, 18),
         left_x,
-        4,
+        5,
         text_w,
         theme.text,
         true,
@@ -5559,20 +5551,32 @@ fn paint_collapsed_overlay(
     );
 
     if weather_ready {
-        let div_x = (width_dip - 62) as f32;
+        let div_x = (width_dip - 96).max(left_x + 76) as f32;
         surface.draw_line_alpha(div_x, 11.0, div_x, 31.0, 1.0, theme.border_rgb(), 0.42);
         let temp = weather::format_temperature(snaps.weather.temp_c, settings.weather_fahrenheit);
         surface.draw_icon(
             VectorIcon::ModeWeather,
-            div_x + 12.0,
-            14.0,
-            12.5,
+            div_x + 17.0,
+            13.0,
+            13.5,
             theme.accent,
-            0.90,
+            0.94,
         );
-        surface.draw_caption_centered(&temp, (div_x + 4.0) as i32, 18, 48, 18, theme.accent);
+        surface.draw_text(&temp, (div_x + 28.0) as i32, 5, 56, theme.accent, true);
+        let cond = if !snaps.weather.condition.trim().is_empty() {
+            snaps.weather.condition.trim()
+        } else {
+            settings.weather_city.trim()
+        };
+        surface.draw_caption(
+            &truncate_text(cond, 12),
+            (div_x + 10.0) as i32,
+            22,
+            72,
+            theme.muted,
+        );
     } else if let BatteryStatus::Percent(bat) = snaps.system.battery {
-        let div_x = (width_dip - 60) as f32;
+        let div_x = (width_dip - 68).max(left_x + 76) as f32;
         let bat_col = if bat <= 20 {
             theme.warning
         } else {
@@ -5581,26 +5585,29 @@ fn paint_collapsed_overlay(
         surface.draw_line_alpha(div_x, 11.0, div_x, 31.0, 1.0, theme.border_rgb(), 0.36);
         surface.draw_icon(
             VectorIcon::ModeBattery,
-            div_x + 12.0,
-            14.5,
-            12.5,
+            div_x + 14.0,
+            13.0,
+            13.0,
             bat_col,
-            0.90,
+            0.92,
         );
-        surface.draw_caption_centered(
+        surface.draw_text(
             &format!("{bat}%"),
-            (div_x + 4.0) as i32,
-            18,
-            46,
-            18,
+            (div_x + 24.0) as i32,
+            5,
+            40,
             bat_col,
+            true,
         );
+        surface.fill_rounded_rect_f(div_x + 9.0, 26.5, 40.0, 4.0, 2.0, theme.card_rgb(), 0.78);
+        let fw = (40.0 * (bat.min(100) as f32 / 100.0)).max(5.0);
+        surface.fill_rounded_rect_f(div_x + 9.0, 26.5, fw, 4.0, 2.0, bat_col, 0.90);
     } else if !(snaps.privacy.camera_active || snaps.privacy.microphone_active) {
         // Calm balanced visual accent pill on the right when idle with no external badge
         surface.fill_rounded_rect_f(
             (width_dip - 32) as f32,
             19.0,
-            18.0,
+            16.0,
             4.0,
             2.0,
             theme.accent,
@@ -8248,6 +8255,18 @@ fn render_preview_bmp(
     settings: &Settings,
 ) -> std::result::Result<&'static str, String> {
     let snaps = build_snapshots_now();
+    render_preview_bmp_with_snaps(path, width_dip, height_dip, dpi, expanded, settings, &snaps)
+}
+
+fn render_preview_bmp_with_snaps(
+    path: &std::path::Path,
+    width_dip: i32,
+    height_dip: i32,
+    dpi: u32,
+    expanded: bool,
+    settings: &Settings,
+    snaps: &ExpandedSnapshots,
+) -> std::result::Result<&'static str, String> {
     let spec = ShaderBmpSpec {
         path,
         width_dip,
@@ -8260,7 +8279,7 @@ fn render_preview_bmp(
     };
     if let Ok(backend) = render_shader_bmp(spec, |s| {
         s.set_origin(SHADOW_PAD as f32, SHADOW_PAD as f32);
-        paint_overlay_surface_with_snaps(s, width_dip, height_dip, expanded, settings, &snaps);
+        paint_overlay_surface_with_snaps(s, width_dip, height_dip, expanded, settings, snaps);
     }) {
         return Ok(backend);
     }
@@ -8268,7 +8287,7 @@ fn render_preview_bmp(
     let th = height_dip + SHADOW_PAD * 2;
     render_to_bmp(path, tw, th, dpi, |s| {
         paint_layered_overlay_with_snaps(
-            s, width_dip, height_dip, SHADOW_PAD, expanded, settings, &snaps,
+            s, width_dip, height_dip, SHADOW_PAD, expanded, settings, snaps,
         );
     })
     .map_err(|e| e.to_string())
@@ -8341,18 +8360,105 @@ fn screenshot_selftest(out_dir: &str) {
         &snowfall,
     );
 
+    let mut weather_snaps = build_snapshots_now();
+    weather_snaps.weather = WeatherSnapshot {
+        status: WeatherStatus::Ready,
+        city: "Delhi".to_owned(),
+        temp_c: 15.0,
+        feels_like_c: 14.0,
+        humidity_pct: 58,
+        wind_kmh: 9.0,
+        weather_code: 2,
+        condition: "Clear".to_owned(),
+    };
+    weather_snaps.system.cpu_percent = Some(34);
+    weather_snaps.system.gpu_percent = Some(18);
+    weather_snaps.system.memory_percent = Some(62);
+    weather_snaps.system.battery = BatteryStatus::Percent(79);
+    weather_snaps.system.download_bytes_per_second = Some(420_000);
+    weather_snaps.system.upload_bytes_per_second = Some(85_000);
+
     let mut weather_pill = settings.clone();
     weather_pill.accent_mode = AccentMode::Theme;
     weather_pill.pill_mode = CollapsedPillMode::Weather;
     weather_pill.weather_enabled = true;
     weather_pill.weather_city = "Delhi".to_owned();
-    let b7 = render_preview_bmp(
+    let b7 = render_preview_bmp_with_snaps(
         &dir.join("collapsed-weather.bmp"),
         224,
         COLLAPSED_HEIGHT,
         96,
         false,
         &weather_pill,
+        &weather_snaps,
+    );
+
+    let mut clock_weather_pill = settings.clone();
+    clock_weather_pill.accent_mode = AccentMode::Theme;
+    clock_weather_pill.pill_mode = CollapsedPillMode::ClockMedia;
+    clock_weather_pill.weather_enabled = true;
+    clock_weather_pill.weather_city = "Delhi".to_owned();
+    let _ = render_preview_bmp_with_snaps(
+        &dir.join("collapsed-clock-weather.bmp"),
+        COLLAPSED_WIDTH + 48,
+        COLLAPSED_HEIGHT,
+        96,
+        false,
+        &clock_weather_pill,
+        &weather_snaps,
+    );
+    clock_weather_pill.shape = OverlayShape::Notch;
+    let _ = render_preview_bmp_with_snaps(
+        &dir.join("collapsed-notch.bmp"),
+        COLLAPSED_WIDTH + 48,
+        COLLAPSED_HEIGHT,
+        96,
+        false,
+        &clock_weather_pill,
+        &weather_snaps,
+    );
+    clock_weather_pill.shape = OverlayShape::Square;
+    let _ = render_preview_bmp_with_snaps(
+        &dir.join("collapsed-square.bmp"),
+        COLLAPSED_WIDTH + 48,
+        COLLAPSED_HEIGHT,
+        96,
+        false,
+        &clock_weather_pill,
+        &weather_snaps,
+    );
+    let mut tel_pill = settings.clone();
+    tel_pill.pill_mode = CollapsedPillMode::Telemetry;
+    let _ = render_preview_bmp_with_snaps(
+        &dir.join("collapsed-telemetry.bmp"),
+        GAME_HUD_WIDTH,
+        COLLAPSED_HEIGHT,
+        96,
+        false,
+        &tel_pill,
+        &weather_snaps,
+    );
+    let mut net_pill = settings.clone();
+    net_pill.pill_mode = CollapsedPillMode::NetSpeed;
+    let _ = render_preview_bmp_with_snaps(
+        &dir.join("collapsed-netspeed.bmp"),
+        228,
+        COLLAPSED_HEIGHT,
+        96,
+        false,
+        &net_pill,
+        &weather_snaps,
+    );
+    let mut bat_pill = settings.clone();
+    bat_pill.pill_mode = CollapsedPillMode::Battery;
+    let _ = render_preview_bmp_with_snaps(
+        &dir.join("collapsed-battery.bmp"),
+        208,
+        COLLAPSED_HEIGHT,
+        96,
+        false,
+        &bat_pill,
+        &weather_snaps,
     );
 
     let mut obsidian = settings.clone();
