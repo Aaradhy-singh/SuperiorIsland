@@ -1,0 +1,59 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - main
+      - aaradhy-singh-superior-island-mvp
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  check-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Run headless self-test
+        run: cargo run -- --selftest
+
+      - name: Run screenshot diagnostic self-test
+        run: cargo run -- --screenshot "${{ runner.temp }}\screenshots"
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Stage portable executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\dist" | Out-Null
+          Copy-Item "target\release\superior-island.exe" "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe" -Force
+          $hash = (Get-FileHash "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  SuperiorIsland-windows-x64.exe" | Set-Content -Encoding ascii "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe.sha256"
+
+      - name: Upload portable executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuperiorIsland-windows-x64
+          path: |
+            ${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe
+            ${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe.sha256

@@ -1,10 +1,175 @@
 use crate::settings::Settings;
+use std::collections::BTreeMap;
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+pub const MAX_WATCHDOG_RESTARTS: u32 = 3;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderHealthState {
+    Healthy,
+    Recovered,
+    Isolated,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderHealth {
+    pub id: &'static str,
+    pub state: ProviderHealthState,
+    pub restarts: u32,
+    pub note: String,
+}
+
+#[derive(Default)]
+pub struct WatchdogRegistry {
+    entries: BTreeMap<&'static str, ProviderHealth>,
+}
+
+impl WatchdogRegistry {
+    pub fn record_healthy(&mut self, id: &'static str) {
+        let entry = self.entries.entry(id).or_insert_with(|| ProviderHealth {
+            id,
+            state: ProviderHealthState::Healthy,
+            restarts: 0,
+            note: String::new(),
+        });
+        entry.state = if entry.restarts > 0 {
+            ProviderHealthState::Recovered
+        } else {
+            ProviderHealthState::Healthy
+        };
+        entry.note.clear();
+    }
+
+    pub fn record_isolated(&mut self, id: &'static str, note: String) {
+        let entry = self.entries.entry(id).or_insert_with(|| ProviderHealth {
+            id,
+            state: ProviderHealthState::Isolated,
+            restarts: 0,
+            note: String::new(),
+        });
+        entry.state = ProviderHealthState::Isolated;
+        entry.note = note;
+    }
+
+    pub fn can_restart(&self, id: &'static str) -> bool {
+        self.entries
+            .get(id)
+            .is_none_or(|entry| entry.restarts < MAX_WATCHDOG_RESTARTS)
+    }
+
+    pub fn record_restart(&mut self, id: &'static str) -> u32 {
+        let entry = self.entries.entry(id).or_insert_with(|| ProviderHealth {
+            id,
+            state: ProviderHealthState::Recovered,
+            restarts: 0,
+            note: String::new(),
+        });
+        entry.restarts = entry.restarts.saturating_add(1);
+        entry.state = ProviderHealthState::Recovered;
+        entry.restarts
+    }
+
+    pub fn snapshot(&self) -> Vec<ProviderHealth> {
+        self.entries.values().cloned().collect()
+    }
+}
+
+static WATCHDOG: OnceLock<Mutex<WatchdogRegistry>> = OnceLock::new();
+
+pub fn with_watchdog<T>(update: impl FnOnce(&mut WatchdogRegistry) -> T) -> T {
+    let watchdog = WATCHDOG.get_or_init(|| Mutex::new(WatchdogRegistry::default()));
+    let mut guard = watchdog
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(&mut guard)
+}
+
+pub fn spawn_isolated_worker<F>(
+    id: &'static str,
+    thread_name: &str,
+    notify_hwnd: isize,
+    notify_message: u32,
+    mut body: F,
+) -> JoinHandle<()>
+where
+    F: FnMut() + Send + 'static,
+{
+    with_watchdog(|watchdog| watchdog.record_healthy(id));
+    let builder = thread::Builder::new().name(thread_name.to_owned());
+    let run = move || {
+        loop {
+            match catch_unwind(AssertUnwindSafe(&mut body)) {
+                Ok(()) => break,
+                Err(payload) => {
+                    let reason = if let Some(text) = payload.downcast_ref::<&str>() {
+                        (*text).to_owned()
+                    } else if let Some(text) = payload.downcast_ref::<String>() {
+                        text.clone()
+                    } else {
+                        "worker panicked".to_owned()
+                    };
+                    eprintln!("Provider '{id}' failed and was isolated: {reason}");
+                    let should_retry = with_watchdog(|watchdog| {
+                        watchdog.record_isolated(id, reason);
+                        if watchdog.can_restart(id) {
+                            let _ = watchdog.record_restart(id);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    notify_window(notify_hwnd, notify_message);
+                    if !should_retry {
+                        break;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+    };
+    builder.spawn(run).unwrap_or_else(|_| thread::spawn(|| {}))
+}
+
+pub fn notify_window(notify_hwnd: isize, notify_message: u32) {
+    if notify_hwnd != 0 && notify_message != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                HWND(notify_hwnd as *mut c_void),
+                notify_message,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+pub fn publish_if_changed<T: PartialEq>(
+    snapshot: &Mutex<T>,
+    next: T,
+    notify_hwnd: isize,
+    notify_message: u32,
+) -> bool {
+    let mut guard = snapshot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let changed = *guard != next;
+    *guard = next;
+    drop(guard);
+    if changed {
+        notify_window(notify_hwnd, notify_message);
+    }
+    changed
+}
 
 pub trait Module: Send {
     fn id(&self) -> &'static str;
     fn title(&self) -> &'static str;
     fn on_enable(&mut self, _settings: &Settings) {}
-    fn on_disable(&mut self) {}
 }
 
 macro_rules! module {
@@ -22,19 +187,119 @@ macro_rules! module {
 }
 
 module!(MediaModule, "media", "Media");
+module!(LyricsModule, "lyrics", "Lyrics");
+module!(VolumeModule, "volume", "Volume & Spectrum");
+module!(BrightnessModule, "brightness", "Brightness");
 module!(ClipboardModule, "clipboard", "Clipboard");
-module!(SystemModule, "system", "System");
+module!(SystemModule, "system", "System & GPU");
+module!(BluetoothModule, "bluetooth", "Bluetooth");
+module!(PrivacyModule, "privacy", "Privacy & Keys");
 module!(TimerModule, "timer", "Timer");
+module!(CalendarModule, "calendar", "Calendar & Weather");
+module!(LookupModule, "lookup", "Quick Lookup");
+module!(GameOverlayModule, "game-overlay", "Game Overlay");
 module!(ShelfModule, "shelf", "Shelf");
-module!(NotificationModule, "notifications", "Notifications");
+module!(TasksModule, "tasks", "Calendar & Quick Tasks");
+module!(TaskReminderModule, "task-reminders", "Task Reminders");
+module!(NotificationModule, "notifications", "Notifications & DND");
+module!(ControlsModule, "controls", "Controls & Night Tint");
+module!(ToolsModule, "tools", "Color, Shot, OCR & QR");
+module!(OcrModule, "capture-ocr", "Color Picker, Shot & OCR");
+module!(LauncherModule, "launcher", "App & Settings Launcher");
+module!(AgentsModule, "agents", "Local Agent Watcher");
 
 pub fn defaults() -> Vec<Box<dyn Module>> {
     vec![
         Box::new(MediaModule),
+        Box::new(LyricsModule),
+        Box::new(VolumeModule),
+        Box::new(BrightnessModule),
         Box::new(ClipboardModule),
         Box::new(SystemModule),
+        Box::new(BluetoothModule),
+        Box::new(PrivacyModule),
         Box::new(TimerModule),
+        Box::new(CalendarModule),
+        Box::new(LookupModule),
+        Box::new(GameOverlayModule),
         Box::new(ShelfModule),
+        Box::new(TasksModule),
+        Box::new(TaskReminderModule),
         Box::new(NotificationModule),
+        Box::new(ControlsModule),
+        Box::new(ToolsModule),
+        Box::new(OcrModule),
+        Box::new(LauncherModule),
+        Box::new(AgentsModule),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_WATCHDOG_RESTARTS, ProviderHealthState, WatchdogRegistry, spawn_isolated_worker,
+        with_watchdog,
+    };
+
+    #[test]
+    fn watchdog_caps_restarts_and_tracks_isolation() {
+        let mut watchdog = WatchdogRegistry::default();
+        watchdog.record_healthy("audio");
+        assert!(watchdog.can_restart("audio"));
+        for _ in 0..MAX_WATCHDOG_RESTARTS {
+            let _ = watchdog.record_restart("audio");
+        }
+        assert!(!watchdog.can_restart("audio"));
+        watchdog.record_isolated("audio", "test fault".to_owned());
+        let entry = watchdog
+            .snapshot()
+            .into_iter()
+            .find(|item| item.id == "audio")
+            .unwrap();
+        assert_eq!(entry.state, ProviderHealthState::Isolated);
+        assert_eq!(entry.note, "test fault");
+    }
+
+    #[test]
+    fn isolated_worker_catches_panic_without_crashing_caller() {
+        let handle = spawn_isolated_worker("test-panic-worker", "test-panic", 0, 0, || {
+            panic!("simulated provider failure");
+        });
+        handle.join().unwrap();
+        let entry = with_watchdog(|watchdog| {
+            watchdog
+                .snapshot()
+                .into_iter()
+                .find(|item| item.id == "test-panic-worker")
+                .unwrap()
+        });
+        assert_eq!(entry.state, ProviderHealthState::Isolated);
+        assert_eq!(entry.restarts, MAX_WATCHDOG_RESTARTS);
+        assert!(entry.note.contains("simulated provider failure"));
+    }
+
+    #[test]
+    fn isolated_worker_recovers_within_restart_budget() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let attempts = Arc::new(AtomicU32::new(0));
+        let worker_attempts = Arc::clone(&attempts);
+        let handle =
+            spawn_isolated_worker("test-recover-worker", "test-recover", 0, 0, move || {
+                if worker_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("transient fault");
+                }
+            });
+        handle.join().unwrap();
+        let entry = with_watchdog(|watchdog| {
+            watchdog
+                .snapshot()
+                .into_iter()
+                .find(|item| item.id == "test-recover-worker")
+                .unwrap()
+        });
+        assert_eq!(entry.state, ProviderHealthState::Recovered);
+        assert_eq!(entry.restarts, 1);
+    }
 }

@@ -9,6 +9,7 @@ design.
 - WinUltra
 - WindyLand
 - Tomte
+- Dynamic Island for Windows (devcode90 / Windhawk `dynamic-island-for-windows` v1.4.0)
 
 MIT source may be reused with its copyright notice and license included.
 This repository only uses MIT projects for architectural and UX inspiration;
@@ -31,6 +32,12 @@ but source code and assets must not be copied.
 
 ## Current status
 
-The initial Rust files contain no copied implementation blocks from the
-reviewed projects. Their integration points are original module, settings,
-event and window skeletons.
+All Rust source files are original implementations written for SuperiorIsland using
+Windows Win32, COM, WinRT, PDH, WIC, WASAPI, OLE Drag-and-Drop, Windows.Media.Ocr,
+Windows.Devices.Radios, SetDeviceGammaRamp, WinHTTP, and Direct2D/DirectWrite APIs.
+Architecture and UX concepts (such as dynamic idle sizing, DWM companion backdrop,
+contrast-safe media accent extraction, gated WASAPI spectrum analysis, synced LRC
+lyrics, calendar task highlighting, Game HUD, per-app mixer, microphone mute toggle,
+radio/night-tint/focus controls, offline calculator/converter/color-picker/OCR/QR tools,
+session LAN Drop, OLE drag-out, and on-demand Command & Lookup palette) draw
+inspiration from the MIT-licensed projects above without copying GPL sources or assets.

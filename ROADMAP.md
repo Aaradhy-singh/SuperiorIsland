@@ -2,65 +2,115 @@
 
 ## Phase 1: stable native shell
 
-- [ ] Direct2D/DirectWrite rendering
-- [ ] layered click-through window
-- [x] foreground-monitor positioning and per-monitor DPI scaling
+- [x] Direct3D 11 + DirectComposition + HLSL pixel shader glass compositor with Direct2D/DirectWrite UI overlay, DXGI frame-latency waitable swapchain VSync pacing, and automatic `UpdateLayeredWindow` + GDI fallback
+- [x] layered/composited click-through window (collapsed click-through toggle & switchable Collapsed Pill modes: Time & Media, Telemetry HUD, Net Speed, Weather, Battery)
+- [x] foreground-monitor positioning, dynamic idle sizing, `14` DIP default top-edge spacing (`10/14/18/24` presets), and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
-- [ ] VSYNC/adaptive frame pacing
+- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only while animating/active, 0% CPU when idle)
 - [x] settings persistence
-- [ ] tray menu and single-instance IPC
+- [x] per-user startup toggle
+- [x] notification-area tray menu and Explorer restart recovery
+- [x] single-instance mutex (checked prior to GPU/window creation) with existing-window activation on relaunch
 
-The shell now includes a rounded expandable panel, persisted color presets,
-privacy-safe clipboard/notification defaults, and a headless self-test. The
-Media panel uses Windows GSMTC for current track metadata and playback controls,
-refreshing on a 1.5-second timer only while expanded and visible. It runs on a
-background COM worker; live media-player integration has not been verified.
-Master volume/mute state and 5% adjustment/mute controls use the default Core
-Audio render endpoint on a separate worker; default endpoint lookup repeats
-during active-panel refreshes. Physical audio-device behavior is unverified.
-The window follows the foreground app's monitor, scales layout dimensions on
-`WM_DPICHANGED`, and suppresses itself when foreground window bounds cover the
-monitor. Those monitor/fullscreen behaviors have geometry unit tests but still
-need physical multi-monitor and fullscreen integration testing. Lock/unlock
-notifications also suppress and restore the overlay; a locked-desktop test
-remains outstanding. Clipboard is now an explicit opt-in, text-only, bounded
-in-memory history with delete/clear controls; capture is disabled by default,
-clipboard contents are never persisted or logged, and live clipboard
-interaction remains unverified. System remains an explicitly planned
-placeholder.
+The shell now includes a `204x42` logical-pixel collapsed pill (expanding dynamically up to `280x42` for weather/DND, switchable across `Time & Media`, `Net Speed`, `CPU / GPU / RAM`, `Time & Weather`, and `Battery` modes, or shrinking to `144x30` in optional Slim-on-Maximized mode) and a `496x304` icon-first expanded panel (live scalable `85%`–`130%`, morphing smoothly with cross-fade and hover tooltips) across nine tabs (`Media`, `Volume`, `Clipboard`, `Timer`, `System`, `Plan`, `Shelf`, overflow `Tools`, `Style`), 16 scrollable theme presets across 9 HLSL pixel shaders (including `Liquid Glass`, `Snowfall`, and `Pitch Dark`), privacy-safe opt-in defaults, hover-to-expand by default, custom embedded app/tray branding (`assets/superior-island.ico`), direct island right-click/header Hide, Pin, & Power Quit controls, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
+Launching the executable again signals the existing instance and reveals its
+overlay instead of silently starting another copy.
+Master volume/mute, per-app WASAPI audio session mixing, microphone mute, and 5% adjustment/mute controls use Core Audio on a separate worker.
+The window follows the foreground app's or cursor's monitor, docks cleanly on Top/Bottom/Left/Right edges, scales layout dimensions on
+`WM_DPICHANGED`, and suppresses itself when the foreground client area covers the
+monitor. Explorer desktop and shell windows are excluded from fullscreen
+detection, and fullscreen comparison uses the foreground client area, so the
+overlay remains visible on the desktop. Those monitor/fullscreen behaviors
+have geometry unit tests but still need physical multi-monitor and
+fullscreen integration testing. Lock/unlock notifications also suppress and
+restore the overlay; a locked-desktop test remains outstanding. Clipboard is an explicit opt-in bounded
+in-memory history in its own tab with delete/clear/search/pin controls, password-manager exclusion filters, and separate opt-in DIB image thumbnails; capture is disabled
+by default, clipboard contents are never persisted or logged, and live interactive desktop verification remains open. CPU, GPU, disk, network throughput, and battery
+status are available in the System tab with live sparklines. Sampling runs on a worker and
+is requested once per second only while that tab is visible; CPU and network counters require two samples.
+Battery status has not been verified on physical battery hardware.
+The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped paths, pasted text snippets, desktop/Start Menu apps, and Store/UWP (`shell:AppsFolder\...`) apps with live Windows shell icons (`src/icons.rs`), opens or drags items via native OLE drag-out (`DoDragDrop`), and defaults to memory-only (with optional `shelf.json` persistence).
 
 ## Phase 2: core utility
 
-- [x] Windows media sessions, track metadata, and transport controls
+- [x] Windows media sessions, WIC album artwork, dynamic contrast accenting, timeline scrubber seek, multi-source dock, and transport controls
+- [x] gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, zero idle CPU)
+- [x] opt-in synced LRC & plain lyrics (`lrclib.net`) with bounded local cache and offset tuning
 - [x] Core Audio master volume/mute state and user controls
-- [ ] immediate volume/device event notifications
-- [ ] brightness controls
-- [ ] battery and network events
+- [x] Bluetooth connected device & PnP battery watcher with connect/disconnect alerts
+- [x] CPU, memory, GPU 3D engine %, Disk %, battery, and aggregate network throughput panel + compact `Ctrl+Alt+G` Game HUD strip
+- [x] Focus Assist / Do Not Disturb awareness (`SHQueryUserNotificationState`)
+- [x] interactive monthly calendar with scheduled task highlights & opt-in Open-Meteo weather
+- [x] explicit `Ctrl+Alt+Space` Quick Lookup card (Dictionary + Wikipedia REST summary)
+- [x] countdown timer with presets, pause/resume, adjustment, and restart
+- [x] stopwatch with pause/resume and reset
+- [x] Pomodoro focus and break cycles
+- [x] opt-in system sound on countdown completion and focus/break transitions
+- [x] opt-in session-only hourly water reminder with tray notification
+- [x] immediate volume/device event notifications (Core Audio `IAudioEndpointVolumeCallback` & `IMMNotificationClient`)
+- [x] refresh active volume/brightness providers on device-change messages
+- [x] monitor brightness controls where supported by Windows
+- [x] device events (audio endpoint connect/disconnect/default-change alerts)
 - [x] opt-in clipboard text history (bounded and memory-only)
-- [ ] clipboard image history
-- [ ] file shelf drag-in and drag-out
-- [ ] notification opt-in listener
-- [ ] privacy camera/microphone indicators
+- [x] clipboard image history (separate opt-in, bounded DIB thumbnails, memory-only)
+- [x] bounded local file shelf with drag-in and click-to-open
+- [x] notification opt-in listener (requires signed sparse/full MSIX package identity at runtime)
+- [x] privacy camera/microphone indicators (event-driven CapabilityAccessManager watcher) and Caps/Num Lock state in System tab
 
 ## Phase 3: polish
 
-- [x] theme presets
-- [ ] custom accent
-- [ ] pill, notch and floating-window shapes
-- [ ] spring/settle animation curve
-- [ ] reduced-motion setting
-- [ ] multi-monitor follow cursor and per-monitor memory
-- [ ] keyboard navigation
-- [ ] localization
-- [ ] screenshot/diagnostic self-test
+- [x] in-app scrollable palette picker with 16 themes across 9 HLSL pixel shaders (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`)
+- [x] custom accent color picker
+- [x] colors/options/prefs/shell subpages in Style settings + live scaling (`85%`/`100%`/`115%`/`130%`), top-edge gap presets (`10/14/18/24` px), collapsed pill mode switching, and right-click/header Hide, Pin, & Power Quit controls
+- [x] selectable pill, rounded-rectangle, square, notch, and floating overlay shapes
+- [x] 2nd-order physics spring animations (`Fluid`, `Bouncy`, `Snappy`, `Minimal`) with morphing cross-fade, directional tab slides & sliding tab indicator
+- [x] reduced-motion setting
+- [x] multi-monitor follow cursor and per-monitor memory
+- [x] hover-to-expand (`85` ms dwell / `240` ms leave collapse) enabled by default with legacy settings migration
+- [x] keyboard navigation (tray Focus command, mouse-wheel tab cycling, hotkeys, and arrow/digit/Space/Escape keys)
+- [x] localization (`en`, `es`, `fr`, `de`)
+- [x] screenshot/diagnostic self-test (`--screenshot`, `--selftest`, `--probe`)
+- [x] enhanced file shelf (clipboard paste, text snippets, per-item remove, and opt-in `shelf.json` persistence)
 
 ## Phase 4: reliability
 
-- [ ] provider watchdogs
-- [ ] device-loss recovery
-- [ ] high-DPI screenshot tests
-- [ ] fullscreen integration tests
-- [ ] unplugged monitor tests
-- [ ] sleep/resume tests
-- [ ] crash and module-failure isolation
+- [x] provider watchdogs (bounded automatic restart budget & isolation)
+- [x] device-loss recovery (Direct2D `D2DERR_RECREATE_TARGET` + GDI fallback + Core Audio endpoint rebind)
+- [x] high-DPI screenshot tests (automated 144-DPI BMP render test + `--screenshot`)
+- [ ] fullscreen integration tests (requires physical interactive desktop session)
+- [ ] unplugged monitor tests (requires physical multi-display hardware)
+- [x] sleep/resume handler (`WM_POWERBROADCAST` suspend/resume recovery; physical hardware check pending)
+- [x] crash and module-failure isolation (`catch_unwind` worker boundary)
+
+## Phase 5: feature suite
+
+The reference projects combine many distinct utilities. Add them as focused,
+opt-in modules while keeping the island compact and the shared shell responsive:
+
+- [x] session-only hourly water reminder
+- [x] bounded local notes and plain-text checklist editor
+- [x] explicit UTC due-time task reminders through the notification-area icon
+- [x] device status/events
+- [x] event-driven volume/device alerts
+- [x] lock-key status (Caps/Num Lock in System tab)
+- [x] Windows notification listener with explicit privacy controls (sparse MSIX kit in `packaging/`)
+- [x] clipboard images/snippets with explicit opt-in, limits, and clear controls
+- [x] onboarding, comprehensive settings center, and keyboard navigation
+- [x] reduced-motion option and per-monitor placement
+- [x] per-app WASAPI audio session mixer, mic mute hotkey (`Ctrl+Alt+M`), Wi-Fi/Bluetooth radio toggles, reversible `SetDeviceGammaRamp` Night Tint, and Focus Mode alert queue
+- [x] password-manager clipboard filter, search, and pinned clips (`CLIP`)
+- [x] offline power tools (`TLS`): `11x11` loupe color picker, lossless PNG region capture, `Windows.Media.Ocr`, and ISO 18004 QR generator
+- [x] unified `Ctrl+Alt+Space` command/launcher palette (`=`, `>`, `@city`, Dictionary/Wiki)
+- [x] File Shelf OLE drag-out and pinned desktop/Store app shortcuts with live Windows shell icons (`src/icons.rs`)
+- [x] hover-open dwell/leave, Slim-on-Maximized mode, multi-edge docking, post-collapse RAM trim, telemetry sparklines, and stopwatch laps
+- [ ] full interactive physical desktop verification (live media players, multi-monitor unplugging, fullscreen games, physical Wi-Fi/BT hardware toggles, OCR language packs)
+
+The Windows notification listener is intentionally not exposed in the current
+portable executable: Microsoft's API requires a manifest capability and user
+permission, and the standalone binary has no package identity. See
+[PACKAGING_SPIKE.md](PACKAGING_SPIKE.md) for the evaluated sparse/full MSIX path
+and signing requirements; do not silently scrape notification contents from other applications.
+
+Do not copy source code or assets from reference projects. Preserve the MIT
+license of SuperiorIsland and review third-party licenses before any reuse.
