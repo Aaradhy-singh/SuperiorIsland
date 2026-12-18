@@ -49,7 +49,7 @@ pub struct Strings {
     pub got_it: &'static str,
     pub color_label: &'static str,
     pub qr_label: &'static str,
-    pub lan_drop_label: &'static str,
+    pub add_file_label: &'static str,
     pub focus_mode_label: &'static str,
 }
 
@@ -60,19 +60,19 @@ const EN: Strings = Strings {
     media_unavailable: "Media controls unavailable",
     output_unavailable: "Output unavailable",
     clear: "CLEAR",
-    colors: "COLORS",
+    colors: "THEMES",
     options: "OPTIONS",
     prefs: "PREFS",
     capture_on: "CAPTURE ON",
     capture_off: "CAPTURE OFF",
     clipboard_off_msg: "Capture is off; clipboard is not read.",
     clipboard_empty: "No copied items yet.",
-    shelf_drop_hint: "Drop files or paste snippets here.",
+    shelf_drop_hint: "Drop files or apps here (.docx, .pdf, .pptx, .mp3, .mp4, .exe, .lnk).",
     onboarding_msg: "Ctrl+Alt+D toggle · Space lookup · G HUD",
     got_it: "GOT IT",
     color_label: "COLOR",
     qr_label: "QR",
-    lan_drop_label: "LAN DROP",
+    add_file_label: "ADD FILE / APP",
     focus_mode_label: "FOCUS",
 };
 
@@ -83,19 +83,19 @@ const ES: Strings = Strings {
     media_unavailable: "Controles no disponibles",
     output_unavailable: "Salida no disponible",
     clear: "LIMPIAR",
-    colors: "COLORES",
+    colors: "TEMAS",
     options: "OPCIONES",
     prefs: "AJUSTES",
     capture_on: "CAPTURA ON",
     capture_off: "CAPTURA OFF",
     clipboard_off_msg: "Captura desactivada; sin lectura.",
     clipboard_empty: "Sin elementos copiados.",
-    shelf_drop_hint: "Suelta archivos o pega texto aqui.",
+    shelf_drop_hint: "Suelta archivos o apps aqui (.docx, .pdf, .pptx, .mp3, .exe, .lnk).",
     onboarding_msg: "Ctrl+Alt+D oculta · Espacio busca · G HUD",
     got_it: "LISTO",
     color_label: "COLOR",
     qr_label: "QR",
-    lan_drop_label: "RED LAN",
+    add_file_label: "AGREGAR ARCHIVO",
     focus_mode_label: "ENFOQUE",
 };
 
@@ -106,19 +106,19 @@ const FR: Strings = Strings {
     media_unavailable: "Controles indisponibles",
     output_unavailable: "Sortie indisponible",
     clear: "VIDER",
-    colors: "COULEURS",
+    colors: "THEMES",
     options: "OPTIONS",
     prefs: "PREFS",
     capture_on: "CAPTURE ON",
     capture_off: "CAPTURE OFF",
     clipboard_off_msg: "Capture inactive; presse-papiers ignore.",
     clipboard_empty: "Aucun element copie.",
-    shelf_drop_hint: "Deposez des fichiers ou collez du texte.",
+    shelf_drop_hint: "Deposez fichiers ou apps ici (.docx, .pdf, .pptx, .mp4, .exe).",
     onboarding_msg: "Ctrl+Alt+D bascule · Espace cherche · G HUD",
     got_it: "COMPRIS",
     color_label: "COUL",
     qr_label: "QR",
-    lan_drop_label: "PARTAGE",
+    add_file_label: "AJOUTER FICHIER",
     focus_mode_label: "FOCUS",
 };
 
@@ -129,19 +129,19 @@ const DE: Strings = Strings {
     media_unavailable: "Steuerung nicht verfuegbar",
     output_unavailable: "Ausgang nicht verfuegbar",
     clear: "LEEREN",
-    colors: "FARBEN",
+    colors: "THEMES",
     options: "OPTIONEN",
     prefs: "EINST.",
     capture_on: "ERFASSUNG AN",
     capture_off: "ERFASSUNG AUS",
     clipboard_off_msg: "Erfassung aus; Zwischenablage geschuetzt.",
     clipboard_empty: "Noch keine Eintraege.",
-    shelf_drop_hint: "Dateien ablegen oder Text einfuegen.",
+    shelf_drop_hint: "Dateien oder Apps hier ablegen (.docx, .pdf, .mp3, .mp4, .exe).",
     onboarding_msg: "Ctrl+Alt+D umschalten · Space Suche · G HUD",
     got_it: "OK",
     color_label: "FARBE",
     qr_label: "QR",
-    lan_drop_label: "LAN-BOX",
+    add_file_label: "DATEI / APP",
     focus_mode_label: "FOKUS",
 };
 
@@ -164,7 +164,7 @@ mod tests {
         for _ in 0..4 {
             let s = strings(lang);
             assert!(!s.hide.is_empty());
-            assert!(!s.lan_drop_label.is_empty());
+            assert!(!s.add_file_label.is_empty());
             assert!(!s.color_label.is_empty());
             assert!(!lang.label().is_empty());
             lang = lang.next();

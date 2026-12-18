@@ -12,6 +12,7 @@ pub enum ShaderEffect {
     Caustics,
     SolarGlow,
     MicaFrost,
+    Snowfall,
 }
 
 impl ShaderEffect {
@@ -25,6 +26,7 @@ impl ShaderEffect {
             Self::Caustics => 5.0,
             Self::SolarGlow => 6.0,
             Self::MicaFrost => 7.0,
+            Self::Snowfall => 8.0,
         }
     }
 
@@ -38,6 +40,7 @@ impl ShaderEffect {
                 | Self::Prism
                 | Self::Caustics
                 | Self::SolarGlow
+                | Self::Snowfall
         )
     }
 
@@ -51,6 +54,7 @@ impl ShaderEffect {
             Self::Caustics => "Caustics",
             Self::SolarGlow => "Solar",
             Self::MicaFrost => "Frosted",
+            Self::Snowfall => "Snowfall",
         }
     }
 }
@@ -90,14 +94,13 @@ impl Default for Theme {
 }
 
 impl Theme {
-    pub const PRESET_NAMES: [&'static str; 18] = [
+    pub const PRESET_NAMES: [&'static str; 16] = [
         "liquid-glass",
+        "snowfall",
+        "pitch-dark",
         "midnight-obsidian",
         "tokyo-night",
-        "dracula",
-        "rose-pine",
         "nord",
-        "catppuccin",
         "midnight-slate",
         "obsidian-gold",
         "obsidian-interface",
@@ -108,12 +111,38 @@ impl Theme {
         "monokai",
         "one-dark",
         "solarized-dark",
-        "carbon",
     ];
 
     pub fn named(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "liquid-glass" | "liquid" => Some(Self::default()),
+            "snowfall" | "rose-pine" | "rosepine" | "catppuccin" | "catppuccin-mocha" | "mocha"
+            | "nebula" => Some(Self {
+                background: 0x0A1322,
+                surface: 0x132036,
+                border: 0x2B4469,
+                text: 0xF0F7FF,
+                muted: 0x9BB4D4,
+                accent: 0x7DD3FC,
+                secondary: 0xE0F2FE,
+                success: 0x34D399,
+                warning: 0xFBBF24,
+                effect: ShaderEffect::Snowfall,
+                glass_alpha_pct: 78,
+            }),
+            "pitch-dark" | "pitch" | "carbon" => Some(Self {
+                background: 0x000000,
+                surface: 0x08080A,
+                border: 0x1F1F26,
+                text: 0xF8FAFC,
+                muted: 0x8F95A3,
+                accent: 0xE2E8F0,
+                secondary: 0x94A3B8,
+                success: 0x34D399,
+                warning: 0xFBBF24,
+                effect: ShaderEffect::MicaFrost,
+                glass_alpha_pct: 96,
+            }),
             "midnight-obsidian" | "obsidian" | "midnight" => Some(Self {
                 background: 0x04070D,
                 surface: 0x0A1320,
@@ -127,7 +156,7 @@ impl Theme {
                 effect: ShaderEffect::LiquidGlass,
                 glass_alpha_pct: 76,
             }),
-            "tokyo-night" | "aurora" => Some(Self {
+            "tokyo-night" | "aurora" | "tokyo" => Some(Self {
                 background: 0x1A1B26,
                 surface: 0x24283B,
                 border: 0x2F3549,
@@ -138,32 +167,6 @@ impl Theme {
                 success: 0x9ECE6A,
                 warning: 0xE0AF68,
                 effect: ShaderEffect::Aurora,
-                glass_alpha_pct: 84,
-            }),
-            "dracula" | "cyber" | "tokyo" => Some(Self {
-                background: 0x282A36,
-                surface: 0x343746,
-                border: 0x44475A,
-                text: 0xF8F8F2,
-                muted: 0x6272A4,
-                accent: 0xBD93F9,
-                secondary: 0xFF79C6,
-                success: 0x50FA7B,
-                warning: 0xF1FA8C,
-                effect: ShaderEffect::CyberGrid,
-                glass_alpha_pct: 86,
-            }),
-            "rose-pine" | "nebula" | "rosepine" => Some(Self {
-                background: 0x191724,
-                surface: 0x1F1D2E,
-                border: 0x26233A,
-                text: 0xE0DEF4,
-                muted: 0x908CAA,
-                accent: 0xC4A7E7,
-                secondary: 0xEBBCBA,
-                success: 0x9CCFD8,
-                warning: 0xF6C177,
-                effect: ShaderEffect::Nebula,
                 glass_alpha_pct: 84,
             }),
             "nord" => Some(Self {
@@ -178,19 +181,6 @@ impl Theme {
                 warning: 0xEBCB8B,
                 effect: ShaderEffect::Aurora,
                 glass_alpha_pct: 86,
-            }),
-            "catppuccin" | "catppuccin-mocha" | "mocha" => Some(Self {
-                background: 0x1E1E2E,
-                surface: 0x313244,
-                border: 0x45475A,
-                text: 0xCDD6F4,
-                muted: 0xA6ADC8,
-                accent: 0xCBA6F7,
-                secondary: 0xF5C2E7,
-                success: 0xA6E3A1,
-                warning: 0xF9E2AF,
-                effect: ShaderEffect::Nebula,
-                glass_alpha_pct: 85,
             }),
             "midnight-slate" | "graphite" => Some(Self {
                 background: 0x0F172A,
@@ -283,7 +273,7 @@ impl Theme {
                 effect: ShaderEffect::SolarGlow,
                 glass_alpha_pct: 88,
             }),
-            "monokai" => Some(Self {
+            "monokai" | "dracula" | "cyber" => Some(Self {
                 background: 0x272822,
                 surface: 0x3E3D32,
                 border: 0x49483E,
@@ -321,19 +311,6 @@ impl Theme {
                 warning: 0xB58900,
                 effect: ShaderEffect::Caustics,
                 glass_alpha_pct: 86,
-            }),
-            "carbon" => Some(Self {
-                background: 0x0C0C0E,
-                surface: 0x18181B,
-                border: 0x27272A,
-                text: 0xFAFAFA,
-                muted: 0xA1A1AA,
-                accent: 0xF59E0B,
-                secondary: 0xFBBF24,
-                success: 0x34D399,
-                warning: 0xFBBF24,
-                effect: ShaderEffect::SolarGlow,
-                glass_alpha_pct: 88,
             }),
             // Retained compatibility aliases for tests / older CLI flags
             "prism" => Some(Self {
@@ -376,12 +353,11 @@ impl Theme {
     pub fn display_label(name: &str) -> &'static str {
         match name {
             "liquid-glass" | "liquid" => "Liquid Glass",
+            "snowfall" | "rose-pine" | "catppuccin" | "nebula" => "Snowfall",
+            "pitch-dark" | "pitch" | "carbon" => "Pitch Dark",
             "midnight-obsidian" | "obsidian" => "Midnight Obsidian",
             "tokyo-night" | "aurora" => "Tokyo Night",
-            "dracula" | "cyber" => "Dracula",
-            "rose-pine" | "nebula" => "Rose Pine",
             "nord" => "Nord",
-            "catppuccin" => "Catppuccin Mocha",
             "midnight-slate" => "Midnight Slate",
             "obsidian-gold" | "amber" => "Obsidian Gold",
             "obsidian-interface" | "porcelain" => "Obsidian Interface",
@@ -389,10 +365,9 @@ impl Theme {
             "night-owl" => "Night Owl",
             "everforest" => "Everforest",
             "gruvbox" => "Gruvbox",
-            "monokai" => "Monokai",
+            "monokai" | "dracula" | "cyber" => "Monokai",
             "one-dark" => "One Dark",
             "solarized-dark" => "Solarized Dark",
-            "carbon" => "Carbon",
             "prism" => "Prism",
             "frosted" => "Frosted Ice",
             _ => "Custom",
@@ -468,7 +443,7 @@ mod tests {
 
     #[test]
     fn named_themes_are_available_case_insensitively_and_unknown_names_are_rejected() {
-        assert_eq!(Theme::PRESET_NAMES.len(), 18);
+        assert_eq!(Theme::PRESET_NAMES.len(), 16);
         for name in Theme::PRESET_NAMES {
             let theme = Theme::named(name).unwrap();
             assert_eq!(theme.preset_name(), Some(name));
@@ -477,6 +452,10 @@ mod tests {
         assert_eq!(Theme::named("midnight"), Theme::named("midnight-obsidian"));
         assert_eq!(Theme::named("liquid"), Theme::named("liquid-glass"));
         assert_eq!(Theme::named("graphite"), Theme::named("midnight-slate"));
+        assert_eq!(Theme::named("rose-pine"), Theme::named("snowfall"));
+        assert_eq!(Theme::named("catppuccin"), Theme::named("snowfall"));
+        assert_eq!(Theme::named("dracula"), Theme::named("monokai"));
+        assert_eq!(Theme::named("carbon"), Theme::named("pitch-dark"));
         assert!(Theme::named("frosted").unwrap().is_light());
         assert!(!Theme::named("obsidian-interface").unwrap().is_light());
         let liquid = Theme::named("liquid-glass").unwrap();
@@ -485,12 +464,14 @@ mod tests {
         assert_eq!(liquid.secondary, 0xF472B6);
         assert_eq!(liquid.effect, ShaderEffect::LiquidGlass);
         assert!(liquid.glass_alpha() < 0.65);
+        let snowfall = Theme::named("snowfall").unwrap();
+        assert_eq!(snowfall.effect, ShaderEffect::Snowfall);
+        assert!(snowfall.effect.is_animated());
+        let pitch = Theme::named("pitch-dark").unwrap();
+        assert_eq!(pitch.background, 0x000000);
         assert_eq!(Theme::named("midnight-obsidian").unwrap().accent, 0x4DD4F0);
         assert_eq!(Theme::named("tokyo-night").unwrap().background, 0x1A1B26);
-        assert_eq!(Theme::named("dracula").unwrap().background, 0x282A36);
-        assert_eq!(Theme::named("rose-pine").unwrap().background, 0x191724);
         assert_eq!(Theme::named("nord").unwrap().background, 0x2E3440);
-        assert_eq!(Theme::named("catppuccin").unwrap().background, 0x1E1E2E);
         assert_eq!(Theme::named("midnight-slate").unwrap().background, 0x0F172A);
         assert_eq!(Theme::named("obsidian-gold").unwrap().accent, 0xB08D57);
         assert_eq!(
@@ -504,7 +485,6 @@ mod tests {
         assert_eq!(Theme::named("monokai").unwrap().accent, 0xF92672);
         assert_eq!(Theme::named("one-dark").unwrap().accent, 0xC678DD);
         assert_eq!(Theme::named("solarized-dark").unwrap().background, 0x002B36);
-        assert_eq!(Theme::named("carbon").unwrap().accent, 0xF59E0B);
         assert_eq!(
             Theme::named("tokyo-night").unwrap().effect,
             ShaderEffect::Aurora

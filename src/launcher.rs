@@ -4,9 +4,13 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+    SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{PCWSTR, w};
+use windows::core::PCWSTR;
 
 const MAX_INDEXED_ENTRIES: usize = 250;
 
@@ -105,7 +109,76 @@ pub fn build_launch_index() -> Vec<LaunchTarget> {
             break;
         }
     }
+    if items.len() < MAX_INDEXED_ENTRIES {
+        scan_apps_folder(&mut items);
+    }
     items
+}
+
+fn desktop_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let base = PathBuf::from(profile);
+        roots.push(base.join("Desktop"));
+        roots.push(base.join("OneDrive").join("Desktop"));
+    }
+    if let Some(public_dir) = std::env::var_os("PUBLIC") {
+        roots.push(PathBuf::from(public_dir).join("Desktop"));
+    }
+    roots
+}
+
+fn scan_apps_folder(out: &mut Vec<LaunchTarget>) {
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let did_init = hr.is_ok();
+        if let Ok(folder) = SHGetKnownFolderItem::<_, IShellItem>(
+            &FOLDERID_AppsFolder,
+            KF_FLAG_DEFAULT,
+            windows::Win32::Foundation::HANDLE::default(),
+        ) && let Ok(enumerator) =
+            folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems)
+        {
+            let mut fetched = 0u32;
+            let mut item: [Option<IShellItem>; 1] = [None];
+            while out.len() < MAX_INDEXED_ENTRIES
+                && enumerator.Next(&mut item, Some(&mut fetched)).is_ok()
+                && fetched > 0
+            {
+                if let Some(si) = item[0].take()
+                    && let Ok(name_pwstr) = si.GetDisplayName(SIGDN_NORMALDISPLAY)
+                    && let Ok(parse_pwstr) = si.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)
+                {
+                    let name = name_pwstr.to_string().unwrap_or_default();
+                    let parsing = parse_pwstr.to_string().unwrap_or_default();
+                    windows::Win32::System::Com::CoTaskMemFree(Some(name_pwstr.0.cast()));
+                    windows::Win32::System::Com::CoTaskMemFree(Some(parse_pwstr.0.cast()));
+                    let trimmed = name.trim();
+                    let lower = trimmed.to_ascii_lowercase();
+                    if !trimmed.is_empty()
+                        && !parsing.is_empty()
+                        && !lower.contains("uninstall")
+                        && !out.iter().any(|e| e.title.eq_ignore_ascii_case(trimmed))
+                    {
+                        let target = if parsing.starts_with("shell:") {
+                            parsing
+                        } else {
+                            format!("shell:AppsFolder\\{parsing}")
+                        };
+                        out.push(LaunchTarget {
+                            title: trimmed.to_owned(),
+                            subtitle: "Installed App".to_owned(),
+                            target,
+                            kind_badge: "APP",
+                        });
+                    }
+                }
+            }
+        }
+        if did_init {
+            CoUninitialize();
+        }
+    }
 }
 
 fn start_menu_roots() -> Vec<PathBuf> {
@@ -128,6 +201,7 @@ fn start_menu_roots() -> Vec<PathBuf> {
                 .join("Programs"),
         );
     }
+    roots.extend(desktop_roots());
     roots
 }
 
@@ -150,7 +224,11 @@ fn scan_start_menu(dir: &Path, depth: u8, out: &mut Vec<LaunchTarget>) {
         let Some(ext) = path.extension().and_then(OsStr::to_str) else {
             continue;
         };
-        if !ext.eq_ignore_ascii_case("lnk") && !ext.eq_ignore_ascii_case("url") {
+        let is_app_ext = ext.eq_ignore_ascii_case("lnk")
+            || ext.eq_ignore_ascii_case("url")
+            || ext.eq_ignore_ascii_case("appref-ms")
+            || ext.eq_ignore_ascii_case("exe");
+        if !is_app_ext {
             continue;
         }
         let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
@@ -213,7 +291,7 @@ pub fn execute_target(target: &str) -> bool {
     let res = unsafe {
         ShellExecuteW(
             None,
-            w!("open"),
+            PCWSTR::null(),
             PCWSTR(wide.as_ptr()),
             None,
             None,

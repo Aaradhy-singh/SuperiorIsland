@@ -3,16 +3,16 @@ use std::io::Write;
 use std::mem::{ManuallyDrop, size_of};
 use std::path::Path;
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{COLORREF, POINT, RECT};
+use windows::Win32::Foundation::{BOOL, COLORREF, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
-    D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_GAMMA_2_2, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Brush, ID2D1DCRenderTarget,
@@ -23,7 +23,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+    IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -135,6 +136,10 @@ pub struct DWriteBundle {
     pub caption_format: IDWriteTextFormat,
     pub button_format: IDWriteTextFormat,
     pub micro_format: IDWriteTextFormat,
+    pub fluent_sm: Option<IDWriteTextFormat>,
+    pub fluent_md: Option<IDWriteTextFormat>,
+    pub fluent_lg: Option<IDWriteTextFormat>,
+    pub fluent_xl: Option<IDWriteTextFormat>,
 }
 
 impl DWriteBundle {
@@ -150,6 +155,27 @@ impl DWriteBundle {
                 create_text_format(&dwrite, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
             let micro_format =
                 create_text_format(&dwrite, 9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
+
+            let mut coll: Option<IDWriteFontCollection> = None;
+            let has_fluent = dwrite.GetSystemFontCollection(&mut coll, false).is_ok()
+                && coll.as_ref().is_some_and(|c| {
+                    let mut idx = 0u32;
+                    let mut exists = BOOL(0);
+                    c.FindFamilyName(w!("Segoe Fluent Icons"), &mut idx, &mut exists)
+                        .is_ok()
+                        && exists.as_bool()
+                });
+            let (fluent_sm, fluent_md, fluent_lg, fluent_xl) = if has_fluent {
+                (
+                    create_fluent_format(&dwrite, 12.5),
+                    create_fluent_format(&dwrite, 15.0),
+                    create_fluent_format(&dwrite, 18.0),
+                    create_fluent_format(&dwrite, 21.0),
+                )
+            } else {
+                (None, None, None, None)
+            };
+
             Some(Self {
                 _dwrite: dwrite,
                 body_format,
@@ -157,8 +183,85 @@ impl DWriteBundle {
                 caption_format,
                 button_format,
                 micro_format,
+                fluent_sm,
+                fluent_md,
+                fluent_lg,
+                fluent_xl,
             })
         }
+    }
+}
+
+unsafe fn create_fluent_format(
+    dwrite: &IDWriteFactory,
+    size_dip: f32,
+) -> Option<IDWriteTextFormat> {
+    let format = unsafe {
+        dwrite.CreateTextFormat(
+            w!("Segoe Fluent Icons"),
+            None,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size_dip,
+            w!("en-us"),
+        )
+    }
+    .ok()?;
+    let _ = unsafe { format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP) };
+    let _ = unsafe { format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER) };
+    let _ = unsafe { format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER) };
+    Some(format)
+}
+
+const fn fluent_glyph_for(icon: VectorIcon) -> Option<u16> {
+    match icon {
+        VectorIcon::Prev => Some(0xE892),
+        VectorIcon::Play => Some(0xE768),
+        VectorIcon::Pause => Some(0xE769),
+        VectorIcon::Next => Some(0xE893),
+        VectorIcon::Pin | VectorIcon::PinSmall => Some(0xE718),
+        VectorIcon::Hide => Some(0xE70E),
+        VectorIcon::Close => Some(0xE711),
+        VectorIcon::Palette | VectorIcon::TabStyle => Some(0xE790),
+        VectorIcon::Resize => Some(0xE740),
+        VectorIcon::ModeClock => Some(0xE823),
+        VectorIcon::ModeNet => Some(0xE968),
+        VectorIcon::ModeCpu => Some(0xE950),
+        VectorIcon::ModeWeather => Some(0xE753),
+        VectorIcon::ModeBattery => Some(0xE850),
+        VectorIcon::VolDown | VectorIcon::Minus => Some(0xE738),
+        VectorIcon::VolUp | VectorIcon::Plus => Some(0xE710),
+        VectorIcon::VolMute => Some(0xE74F),
+        VectorIcon::Mic => Some(0xE720),
+        VectorIcon::MicOff => Some(0xEC54),
+        VectorIcon::BrightDown => Some(0xEC8A),
+        VectorIcon::BrightUp => Some(0xE706),
+        VectorIcon::Wifi => Some(0xE701),
+        VectorIcon::Bluetooth => Some(0xE702),
+        VectorIcon::NightTint => Some(0xE708),
+        VectorIcon::LockScreen => Some(0xE72E),
+        VectorIcon::OcrScan => Some(0xEE6F),
+        VectorIcon::Search => Some(0xE721),
+        VectorIcon::Trash => Some(0xE74D),
+        VectorIcon::Copy => Some(0xE8C8),
+        VectorIcon::ImageIcon => Some(0xEB9F),
+        VectorIcon::Reset | VectorIcon::Refresh => Some(0xE72C),
+        VectorIcon::PowerExit => Some(0xE7E8),
+        VectorIcon::QrCode => Some(0xED14),
+        VectorIcon::CameraShot => Some(0xE722),
+        VectorIcon::ColorPicker => Some(0xEF3C),
+        VectorIcon::ChevronLeft => Some(0xE76B),
+        VectorIcon::ChevronRight => Some(0xE76C),
+        VectorIcon::TabTools => Some(0xE9E9),
+        VectorIcon::TabMedia => Some(0xE8D6),
+        VectorIcon::TabVolume => Some(0xE995),
+        VectorIcon::TabClip => Some(0xE77F),
+        VectorIcon::TabTimer => Some(0xE916),
+        VectorIcon::TabSystem => Some(0xE9D9),
+        VectorIcon::TabPlan => Some(0xE787),
+        VectorIcon::TabShelf => Some(0xE8B7),
+        VectorIcon::LapFlag | VectorIcon::Startup => None,
     }
 }
 
@@ -403,7 +506,6 @@ pub enum VectorIcon {
     Refresh,
     PowerExit,
     Startup,
-    WifiDrop,
     QrCode,
     CameraShot,
     ColorPicker,
@@ -1663,6 +1765,47 @@ impl DrawSurface<'_> {
         rgb: u32,
         alpha: f32,
     ) {
+        if let Some(glyph) = fluent_glyph_for(icon)
+            && let Self::D2d {
+                target,
+                solid_brush,
+                fonts,
+                ..
+            } = self
+        {
+            let fmt = if size <= 13.2 {
+                fonts.fluent_sm.as_ref()
+            } else if size <= 16.2 {
+                fonts.fluent_md.as_ref()
+            } else if size <= 19.5 {
+                fonts.fluent_lg.as_ref()
+            } else {
+                fonts.fluent_xl.as_ref()
+            };
+            if let Some(fmt) = fmt {
+                unsafe {
+                    solid_brush.SetColor(&color_f_alpha(rgb, alpha));
+                    let box_r = (size * 1.15).max(14.0);
+                    let rect = D2D_RECT_F {
+                        left: cx - box_r,
+                        top: cy - box_r,
+                        right: cx + box_r,
+                        bottom: cy + box_r,
+                    };
+                    let brush_base: ID2D1Brush = solid_brush.cast().unwrap();
+                    let units = [glyph];
+                    target.DrawText(
+                        &units,
+                        fmt,
+                        &rect,
+                        &brush_base,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                return;
+            }
+        }
         let r = size * 0.5;
         let s = (size * 0.088).clamp(1.25, 1.85);
         match icon {
@@ -1992,7 +2135,7 @@ impl DrawSurface<'_> {
                     );
                 }
             }
-            VectorIcon::Wifi | VectorIcon::WifiDrop => {
+            VectorIcon::Wifi => {
                 self.fill_circle_alpha(cx, cy + r * 0.42, r * 0.16, rgb, alpha);
                 self.draw_line_alpha(
                     cx - r * 0.36,
@@ -2071,31 +2214,9 @@ impl DrawSurface<'_> {
                 );
             }
             VectorIcon::NightTint => {
-                // Warm blue-light filter sun/horizon eye-comfort icon: half-sun + monitor stand
-                self.draw_circle_alpha(cx, cy - r * 0.10, r * 0.36, s, rgb, alpha);
-                for i in 0..6 {
-                    let angle = i as f32 * std::f32::consts::FRAC_PI_3;
-                    let dx = angle.cos();
-                    let dy = angle.sin();
-                    self.draw_line_alpha(
-                        cx + dx * r * 0.52,
-                        cy - r * 0.10 + dy * r * 0.52,
-                        cx + dx * r * 0.70,
-                        cy - r * 0.10 + dy * r * 0.70,
-                        s,
-                        rgb,
-                        alpha,
-                    );
-                }
-                self.draw_line_alpha(
-                    cx - r * 0.52,
-                    cy + r * 0.62,
-                    cx + r * 0.52,
-                    cy + r * 0.62,
-                    s,
-                    rgb,
-                    alpha,
-                );
+                // Crisp crescent moon fallback
+                self.draw_circle_alpha(cx, cy, r * 0.52, s * 1.05, rgb, alpha);
+                self.fill_circle_alpha(cx + r * 0.24, cy - r * 0.24, r * 0.36, 0x090C14, alpha);
             }
             VectorIcon::LockScreen => {
                 // Shackle arch + rounded lock body + center keyhole
@@ -2359,16 +2480,26 @@ impl DrawSurface<'_> {
                 );
             }
             VectorIcon::ColorPicker => {
+                // Pipette dropper fallback
                 self.draw_line_alpha(
-                    cx - r * 0.48,
-                    cy + r * 0.48,
-                    cx + r * 0.48,
-                    cy - r * 0.48,
-                    s * 1.2,
+                    cx - r * 0.54,
+                    cy + r * 0.54,
+                    cx + r * 0.18,
+                    cy - r * 0.18,
+                    s * 1.15,
                     rgb,
                     alpha,
                 );
-                self.fill_circle_alpha(cx + r * 0.42, cy - r * 0.42, r * 0.22, rgb, alpha);
+                self.draw_line_alpha(
+                    cx - r * 0.04,
+                    cy - r * 0.34,
+                    cx + r * 0.34,
+                    cy + r * 0.04,
+                    s * 1.25,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx + r * 0.38, cy - r * 0.38, r * 0.24, rgb, alpha);
             }
             VectorIcon::ChevronLeft => {
                 self.draw_line_alpha(

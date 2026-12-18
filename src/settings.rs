@@ -224,7 +224,7 @@ impl AnimationStyle {
     pub fn spring_params(self) -> (f32, f32) {
         match self {
             // Critically damped silky spring for crisp, tear-free open/close morphs.
-            Self::Fluid => (320.0, 35.2),
+            Self::Fluid => (400.0, 39.5),
             Self::Bouncy => (360.0, 22.0),
             Self::Snappy => (540.0, 46.5),
             Self::Minimal => (680.0, 56.0),
@@ -275,7 +275,7 @@ impl CollapsedPillMode {
 
 pub const SCALE_PRESETS: [u32; 4] = [85, 100, 115, 130];
 pub const TOP_GAP_PRESETS: [i32; 4] = [10, 14, 18, 24];
-pub const CURRENT_UI_VERSION: u32 = 5;
+pub const CURRENT_UI_VERSION: u32 = 6;
 
 pub fn next_scale_percent(current: u32) -> u32 {
     for &step in &SCALE_PRESETS {
@@ -557,6 +557,22 @@ impl Settings {
             self.backdrop_material = BackdropMaterial::None;
             self.animation_style = AnimationStyle::Fluid;
         }
+        if self.ui_version < 6 {
+            let remap_removed = match self.theme.background {
+                0x282A36 => Some("monokai"),
+                0x191724 | 0x1E1E2E => Some("snowfall"),
+                0x0C0C0E => Some("pitch-dark"),
+                _ => None,
+            };
+            if let Some(name) = remap_removed
+                && let Some(fresh) = Theme::named(name)
+            {
+                self.theme = fresh;
+            }
+            if self.clipboard_enabled {
+                self.clipboard_images_enabled = true;
+            }
+        }
         self.ui_version = CURRENT_UI_VERSION;
         true
     }
@@ -701,10 +717,14 @@ mod tests {
         assert_eq!(migrated_settings.top_gap_dip, 14);
         assert_eq!(migrated_settings.ui_version, super::CURRENT_UI_VERSION);
 
-        let explicit_v5 = br#"{"hover_open":false,"click_through_collapsed":true,"ui_version":5}"#;
-        let (v5_settings, migrated_again) = Settings::from_bytes_with_migration(explicit_v5);
+        let explicit_current = format!(
+            r#"{{"hover_open":false,"click_through_collapsed":true,"ui_version":{}}}"#,
+            super::CURRENT_UI_VERSION
+        );
+        let (current_settings, migrated_again) =
+            Settings::from_bytes_with_migration(explicit_current.as_bytes());
         assert!(!migrated_again);
-        assert!(!v5_settings.hover_open);
-        assert!(v5_settings.click_through_collapsed);
+        assert!(!current_settings.hover_open);
+        assert!(current_settings.click_through_collapsed);
     }
 }

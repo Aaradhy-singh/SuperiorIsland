@@ -1,11 +1,25 @@
 use std::collections::VecDeque;
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
-use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+use windows::Win32::Graphics::Gdi::{
+    BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, GetDIBits,
+    GetObjectW, HBITMAP, HDC,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut,
+    WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
@@ -13,18 +27,23 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::core::w;
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+use windows::core::{Interface, w};
 
+const CF_BITMAP: u32 = 2;
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
+const CF_DIBV5: u32 = 17;
 const MAX_HISTORY_ITEMS: usize = 4;
 const MAX_PINNED_ITEMS: usize = 2;
 const MAX_IMAGE_ITEMS: usize = 2;
 const MAX_ITEM_BYTES: usize = 2_048;
 const MAX_CLIPBOARD_UNITS: usize = MAX_ITEM_BYTES / 2;
-const MAX_DIB_BYTES: usize = 8 * 1024 * 1024;
-const THUMB_MAX_W: u32 = 48;
-const THUMB_MAX_H: u32 = 32;
+const MAX_DIB_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ENCODED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const THUMB_MAX_W: u32 = 96;
+const THUMB_MAX_H: u32 = 60;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClipboardImage {
@@ -47,6 +66,7 @@ pub struct ClipboardSnapshot {
 enum WorkerCommand {
     Capture,
     CopyText(String),
+    CopyImage(ClipboardImage),
     Shutdown,
 }
 
@@ -95,6 +115,7 @@ impl ClipboardClient {
             notify_hwnd,
             notify_message,
             move || {
+                let _com = ComGuard::enter();
                 while let Ok(command) = receiver.recv() {
                     match command {
                         WorkerCommand::Capture => {
@@ -118,6 +139,9 @@ impl ClipboardClient {
                         }
                         WorkerCommand::CopyText(text) => unsafe {
                             let _ = write_clipboard_text(&text);
+                        },
+                        WorkerCommand::CopyImage(img) => unsafe {
+                            let _ = write_clipboard_image(&img);
                         },
                         WorkerCommand::Shutdown => break,
                     }
@@ -213,6 +237,18 @@ impl ClipboardClient {
             .cloned();
         if let Some(text) = item {
             let _ = self.sender.send(WorkerCommand::CopyText(text));
+        }
+    }
+
+    pub fn copy_image(&self, index: usize) {
+        let item = self
+            .images
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(index)
+            .cloned();
+        if let Some(img) = item {
+            let _ = self.sender.send(WorkerCommand::CopyImage(img));
         }
     }
 
@@ -406,6 +442,30 @@ fn bound_text(text: &str) -> String {
     text[..end].to_owned()
 }
 
+fn fit_thumb_dims(src_w: u32, src_h: u32) -> (u32, u32) {
+    if src_w <= THUMB_MAX_W && src_h <= THUMB_MAX_H {
+        return (src_w.max(1), src_h.max(1));
+    }
+    let scale = (THUMB_MAX_W as f32 / src_w as f32).min(THUMB_MAX_H as f32 / src_h as f32);
+    let w = ((src_w as f32 * scale).round() as u32).clamp(1, THUMB_MAX_W);
+    let h = ((src_h as f32 * scale).round() as u32).clamp(1, THUMB_MAX_H);
+    (w, h)
+}
+
+fn extract_masked_channel(pixel: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let norm = mask >> shift;
+    let bits = norm.count_ones().min(8);
+    if bits == 0 || norm == 0 {
+        return 0;
+    }
+    let raw = ((pixel & mask) >> shift).min(norm);
+    ((raw * 255 + norm / 2) / norm).min(255) as u8
+}
+
 pub fn parse_dib_to_thumbnail(dib_bytes: &[u8]) -> Option<ClipboardImage> {
     if dib_bytes.len() < size_of::<BITMAPINFOHEADER>() || dib_bytes.len() > MAX_DIB_BYTES {
         return None;
@@ -419,8 +479,14 @@ pub fn parse_dib_to_thumbnail(dib_bytes: &[u8]) -> Option<ClipboardImage> {
     let planes = u16::from_le_bytes(dib_bytes[12..14].try_into().ok()?);
     let bpp = u16::from_le_bytes(dib_bytes[14..16].try_into().ok()?);
     let compression = u32::from_le_bytes(dib_bytes[16..20].try_into().ok()?);
+    let clr_used = u32::from_le_bytes(dib_bytes[32..36].try_into().ok()?) as usize;
 
-    if width <= 0 || height_raw == 0 || planes != 1 || (bpp != 24 && bpp != 32) || compression != 0
+    // Accept BI_RGB (0) and BI_BITFIELDS (3) at 16, 24, or 32 bpp (covers DIB and DIBV5/Snipping Tool).
+    if width <= 0
+        || height_raw == 0
+        || planes != 1
+        || !matches!(bpp, 16 | 24 | 32)
+        || !matches!(compression, 0 | 3)
     {
         return None;
     }
@@ -431,16 +497,34 @@ pub fn parse_dib_to_thumbnail(dib_bytes: &[u8]) -> Option<ClipboardImage> {
         return None;
     }
 
+    let extra_masks = if compression == 3 && header_size == 40 {
+        12usize
+    } else {
+        0
+    };
+    let (r_mask, g_mask, b_mask) = if compression == 3 && dib_bytes.len() >= 52 {
+        (
+            u32::from_le_bytes(dib_bytes[40..44].try_into().ok()?),
+            u32::from_le_bytes(dib_bytes[44..48].try_into().ok()?),
+            u32::from_le_bytes(dib_bytes[48..52].try_into().ok()?),
+        )
+    } else if bpp == 16 {
+        (0x7C00, 0x03E0, 0x001F)
+    } else {
+        (0x00FF_0000, 0x0000_FF00, 0x0000_00FF)
+    };
+
     let stride = (src_w as usize * bpp as usize).div_ceil(32) * 4;
-    let pixel_offset = header_size;
+    let pixel_offset = header_size
+        .checked_add(extra_masks)?
+        .checked_add(clr_used.checked_mul(4)?)?;
     let required = stride.checked_mul(src_h as usize)?;
     if dib_bytes.len().saturating_sub(pixel_offset) < required {
         return None;
     }
     let pixels = &dib_bytes[pixel_offset..pixel_offset + required];
 
-    let thumb_w = src_w.clamp(1, THUMB_MAX_W);
-    let thumb_h = src_h.clamp(1, THUMB_MAX_H);
+    let (thumb_w, thumb_h) = fit_thumb_dims(src_w, src_h);
     let mut thumb_bgra = vec![0u8; thumb_w as usize * thumb_h as usize * 4];
     let bytes_per_px = (bpp / 8) as usize;
 
@@ -456,10 +540,26 @@ pub fn parse_dib_to_thumbnail(dib_bytes: &[u8]) -> Option<ClipboardImage> {
             let sx = (tx as u64 * src_w as u64 / thumb_w as u64) as usize;
             let src_idx = row_start + sx * bytes_per_px;
             let dst_idx = (ty as usize * thumb_w as usize + tx as usize) * 4;
-            thumb_bgra[dst_idx] = pixels[src_idx];
-            thumb_bgra[dst_idx + 1] = pixels[src_idx + 1];
-            thumb_bgra[dst_idx + 2] = pixels[src_idx + 2];
-            thumb_bgra[dst_idx + 3] = 255;
+            if compression == 3 || bpp == 16 {
+                let raw = match bpp {
+                    32 => u32::from_le_bytes(pixels[src_idx..src_idx + 4].try_into().ok()?),
+                    24 => {
+                        (pixels[src_idx] as u32)
+                            | ((pixels[src_idx + 1] as u32) << 8)
+                            | ((pixels[src_idx + 2] as u32) << 16)
+                    }
+                    _ => u16::from_le_bytes(pixels[src_idx..src_idx + 2].try_into().ok()?) as u32,
+                };
+                thumb_bgra[dst_idx] = extract_masked_channel(raw, b_mask);
+                thumb_bgra[dst_idx + 1] = extract_masked_channel(raw, g_mask);
+                thumb_bgra[dst_idx + 2] = extract_masked_channel(raw, r_mask);
+                thumb_bgra[dst_idx + 3] = 255;
+            } else {
+                thumb_bgra[dst_idx] = pixels[src_idx];
+                thumb_bgra[dst_idx + 1] = pixels[src_idx + 1];
+                thumb_bgra[dst_idx + 2] = pixels[src_idx + 2];
+                thumb_bgra[dst_idx + 3] = 255;
+            }
         }
     }
 
@@ -537,9 +637,26 @@ unsafe fn is_clipboard_sensitive() -> bool {
     should_skip_clipboard_capture(has_exclude, can_history)
 }
 
+unsafe fn open_clipboard_with_retry() -> bool {
+    for attempt in 0..5 {
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            return true;
+        }
+        if attempt < 4 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    false
+}
+
+fn png_clipboard_format() -> u32 {
+    static PNG_FMT: OnceLock<u32> = OnceLock::new();
+    *PNG_FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("PNG")) })
+}
+
 unsafe fn read_clipboard_text() -> Option<String> {
     unsafe {
-        if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() || OpenClipboard(None).is_err() {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() || !open_clipboard_with_retry() {
             return None;
         }
         let _clipboard = ClipboardGuard;
@@ -571,16 +688,68 @@ unsafe fn read_clipboard_text() -> Option<String> {
     }
 }
 
-unsafe fn read_clipboard_image() -> Option<ClipboardImage> {
+fn decode_encoded_image_to_thumbnail(encoded: &[u8]) -> Option<ClipboardImage> {
+    if encoded.is_empty() || encoded.len() > MAX_ENCODED_IMAGE_BYTES {
+        return None;
+    }
     unsafe {
-        if IsClipboardFormatAvailable(CF_DIB).is_err() || OpenClipboard(None).is_err() {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = factory.CreateStream().ok()?;
+        stream.InitializeFromMemory(encoded).ok()?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let mut src_w = 0u32;
+        let mut src_h = 0u32;
+        frame.GetSize(&mut src_w, &mut src_h).ok()?;
+        if src_w == 0 || src_h == 0 || src_w > 16_384 || src_h > 16_384 {
             return None;
         }
-        let _clipboard = ClipboardGuard;
-        if is_clipboard_sensitive() {
+        let (thumb_w, thumb_h) = fit_thumb_dims(src_w, src_h);
+        let source: IWICBitmapSource = if thumb_w != src_w || thumb_h != src_h {
+            let scaler = factory.CreateBitmapScaler().ok()?;
+            scaler
+                .Initialize(&frame, thumb_w, thumb_h, WICBitmapInterpolationModeFant)
+                .ok()?;
+            scaler.cast().ok()?
+        } else {
+            frame.cast().ok()?
+        };
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &source,
+                &GUID_WICPixelFormat32bppBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )
+            .ok()?;
+        let stride = thumb_w.checked_mul(4)?;
+        let len = (stride as usize).checked_mul(thumb_h as usize)?;
+        let mut thumb_bgra = vec![0u8; len];
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut thumb_bgra)
+            .ok()?;
+        Some(ClipboardImage {
+            width: src_w,
+            height: src_h,
+            thumb_w,
+            thumb_h,
+            thumb_bgra,
+        })
+    }
+}
+
+unsafe fn read_hglobal_dib(format: u32) -> Option<ClipboardImage> {
+    unsafe {
+        if IsClipboardFormatAvailable(format).is_err() {
             return None;
         }
-        let handle = GetClipboardData(CF_DIB).ok()?;
+        let handle = GetClipboardData(format).ok()?;
         if handle == HANDLE::default() {
             return None;
         }
@@ -596,6 +765,217 @@ unsafe fn read_clipboard_image() -> Option<ClipboardImage> {
         let _memory = GlobalMemoryGuard(memory);
         let bytes = std::slice::from_raw_parts(pointer, size);
         parse_dib_to_thumbnail(bytes)
+    }
+}
+
+unsafe fn read_hbitmap_to_thumbnail(hbmp: HBITMAP) -> Option<ClipboardImage> {
+    unsafe {
+        if hbmp.0.is_null() {
+            return None;
+        }
+        let mut bm = BITMAP::default();
+        if GetObjectW(
+            hbmp,
+            size_of::<BITMAP>() as i32,
+            Some((&mut bm as *mut BITMAP).cast()),
+        ) == 0
+            || bm.bmWidth <= 0
+            || bm.bmHeight <= 0
+            || bm.bmWidth > 16_384
+            || bm.bmHeight > 16_384
+        {
+            return None;
+        }
+        let dc = CreateCompatibleDC(HDC::default());
+        if dc.0.is_null() {
+            return None;
+        }
+        struct DcGuard(HDC);
+        impl Drop for DcGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DeleteDC(self.0);
+                }
+            }
+        }
+        let _dc = DcGuard(dc);
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: bm.bmWidth,
+                biHeight: -bm.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let row_bytes = (bm.bmWidth as usize).checked_mul(4)?;
+        let total_bytes = row_bytes.checked_mul(bm.bmHeight as usize)?;
+        if total_bytes > MAX_DIB_BYTES {
+            return None;
+        }
+        let mut full = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + total_bytes);
+        full.extend_from_slice(std::slice::from_raw_parts(
+            (&bi.bmiHeader as *const BITMAPINFOHEADER).cast::<u8>(),
+            size_of::<BITMAPINFOHEADER>(),
+        ));
+        full.resize(size_of::<BITMAPINFOHEADER>() + total_bytes, 0);
+        let copied = GetDIBits(
+            dc,
+            hbmp,
+            0,
+            bm.bmHeight as u32,
+            Some(full[size_of::<BITMAPINFOHEADER>()..].as_mut_ptr().cast()),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+        if copied == 0 {
+            return None;
+        }
+        parse_dib_to_thumbnail(&full)
+    }
+}
+
+fn is_supported_image_ext(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif"
+            )
+        })
+}
+
+unsafe fn read_clipboard_image() -> Option<ClipboardImage> {
+    unsafe {
+        if !open_clipboard_with_retry() {
+            return None;
+        }
+        let _clipboard = ClipboardGuard;
+        if is_clipboard_sensitive() {
+            return None;
+        }
+        let png_fmt = png_clipboard_format();
+        if png_fmt != 0
+            && IsClipboardFormatAvailable(png_fmt).is_ok()
+            && let Ok(handle) = GetClipboardData(png_fmt)
+            && handle != HANDLE::default()
+        {
+            let memory = HGLOBAL(handle.0);
+            let size = GlobalSize(memory);
+            if size > 8 && size <= MAX_ENCODED_IMAGE_BYTES {
+                let pointer = GlobalLock(memory).cast::<u8>();
+                if !pointer.is_null() {
+                    let bytes = std::slice::from_raw_parts(pointer, size).to_vec();
+                    let _ = GlobalUnlock(memory);
+                    if let Some(img) = decode_encoded_image_to_thumbnail(&bytes) {
+                        return Some(img);
+                    }
+                }
+            }
+        }
+        if let Some(img) = read_hglobal_dib(CF_DIBV5) {
+            return Some(img);
+        }
+        if let Some(img) = read_hglobal_dib(CF_DIB) {
+            return Some(img);
+        }
+        if IsClipboardFormatAvailable(CF_BITMAP).is_ok()
+            && let Ok(handle) = GetClipboardData(CF_BITMAP)
+            && let Some(img) = read_hbitmap_to_thumbnail(HBITMAP(handle.0))
+        {
+            return Some(img);
+        }
+        if IsClipboardFormatAvailable(CF_HDROP).is_ok()
+            && let Ok(hdrop_handle) = GetClipboardData(CF_HDROP)
+            && !hdrop_handle.0.is_null()
+        {
+            let hdrop = HDROP(hdrop_handle.0);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            if count >= 1 {
+                let len = DragQueryFileW(hdrop, 0, None) as usize;
+                if len > 0 && len < 1024 {
+                    let mut buf = vec![0u16; len + 1];
+                    let copied = DragQueryFileW(hdrop, 0, Some(&mut buf)) as usize;
+                    if copied > 0 && copied <= len {
+                        let path = PathBuf::from(String::from_utf16_lossy(&buf[..copied]));
+                        if is_supported_image_ext(&path)
+                            && let Ok(file_bytes) = std::fs::read(&path)
+                            && let Some(img) = decode_encoded_image_to_thumbnail(&file_bytes)
+                        {
+                            return Some(img);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+unsafe fn write_clipboard_image(img: &ClipboardImage) -> bool {
+    if img.thumb_w == 0 || img.thumb_h == 0 || img.thumb_bgra.is_empty() {
+        return false;
+    }
+    let header_len = size_of::<BITMAPINFOHEADER>();
+    let byte_len = header_len + img.thumb_bgra.len();
+    unsafe {
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            return false;
+        };
+        let ptr = GlobalLock(mem).cast::<u8>();
+        if ptr.is_null() {
+            return false;
+        }
+        let header = BITMAPINFOHEADER {
+            biSize: header_len as u32,
+            biWidth: img.thumb_w as i32,
+            biHeight: -(img.thumb_h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0,
+            biSizeImage: img.thumb_bgra.len() as u32,
+            ..Default::default()
+        };
+        std::ptr::copy_nonoverlapping(
+            (&header as *const BITMAPINFOHEADER).cast::<u8>(),
+            ptr,
+            header_len,
+        );
+        std::ptr::copy_nonoverlapping(
+            img.thumb_bgra.as_ptr(),
+            ptr.add(header_len),
+            img.thumb_bgra.len(),
+        );
+        let _ = GlobalUnlock(mem);
+        if !open_clipboard_with_retry() {
+            return false;
+        }
+        let _clipboard = ClipboardGuard;
+        if EmptyClipboard().is_err() {
+            return false;
+        }
+        SetClipboardData(CF_DIB, HANDLE(mem.0)).is_ok()
+    }
+}
+
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn enter() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
@@ -616,7 +996,7 @@ unsafe fn write_clipboard_text(text: &str) -> bool {
         std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
         let _ = GlobalUnlock(mem);
 
-        if OpenClipboard(None).is_err() {
+        if !open_clipboard_with_retry() {
             return false;
         }
         let _clipboard = ClipboardGuard;
@@ -740,6 +1120,27 @@ mod tests {
         assert_eq!(parsed.width, 4);
         assert_eq!(parsed.height, 2);
         assert_eq!(parsed.thumb_bgra[0..4], [10, 20, 30, 255]);
+
+        // Verify BI_BITFIELDS (DIBV5 / Snipping Tool 32-bit RGBA masks) parses cleanly too
+        let mut dib5 = Vec::new();
+        dib5.extend_from_slice(&124u32.to_le_bytes()); // BITMAPV5HEADER
+        dib5.extend_from_slice(&2i32.to_le_bytes()); // width
+        dib5.extend_from_slice(&(-2i32).to_le_bytes()); // top-down height
+        dib5.extend_from_slice(&1u16.to_le_bytes()); // planes
+        dib5.extend_from_slice(&32u16.to_le_bytes()); // 32 bpp
+        dib5.extend_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        dib5.extend_from_slice(&[0u8; 20]); // bytes 20..40
+        dib5.extend_from_slice(&0x0000_00FFu32.to_le_bytes()); // red mask (RGBA byte0)
+        dib5.extend_from_slice(&0x0000_FF00u32.to_le_bytes()); // green mask
+        dib5.extend_from_slice(&0x00FF_0000u32.to_le_bytes()); // blue mask
+        dib5.extend_from_slice(&[0u8; 72]); // bytes 52..124
+        for _ in 0..4 {
+            // R=220, G=140, B=40 in RGBA order
+            dib5.extend_from_slice(&[220, 140, 40, 255]);
+        }
+        let parsed5 = parse_dib_to_thumbnail(&dib5).unwrap();
+        assert_eq!(parsed5.width, 2);
+        assert_eq!(parsed5.thumb_bgra[0..4], [40, 140, 220, 255]);
 
         let enabled = AtomicBool::new(true);
         let images_enabled = AtomicBool::new(false);

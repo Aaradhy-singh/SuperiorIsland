@@ -187,18 +187,50 @@ float4 ps_main(VSOut input) : SV_Target
         col += accent * ember * (0.36 + 0.16 * hover + 0.20 * pulse);
         col += secondary * halo * 0.24;
     }
+    else if (mode == 8)
+    {
+        // Mode 8: Animated Winter Snowfall — multi-layer parallax snow crystals with soft wind sway
+        col += secondary * (0.04 + 0.06 * (1.0 - uv.y));
+        float snow = 0.0;
+        for (int layer = 0; layer < 3; layer++)
+        {
+            float scale = (layer == 0) ? 18.0 : ((layer == 1) ? 26.0 : 38.0);
+            float speed = (layer == 0) ? 26.0 : ((layer == 1) ? 18.0 : 12.0);
+            float drift = sin(t * (0.65 + layer * 0.22) + (float)layer * 2.1) * (6.0 + layer * 3.0);
+            float2 sp = (px - u_body.xy) + float2(drift + (float)layer * 17.0, -t * speed);
+            float2 cell = floor(sp / scale);
+            float rnd = hash12(cell + float2((float)layer * 13.7, 3.1));
+            if (rnd > 0.72)
+            {
+                float2 jitter = float2(hash12(cell * 1.9 + 5.0), hash12(cell * 2.7 + 11.0)) * 0.56 + 0.22;
+                float2 local_p = frac(sp / scale) - jitter;
+                float d_flake = length(local_p * scale);
+                float r_flake = (layer == 0) ? 2.1 : ((layer == 1) ? 1.5 : 1.05);
+                float crystal = smoothstep(r_flake + 1.1, r_flake * 0.35, d_flake);
+                float gleam = 0.72 + 0.28 * sin(t * 2.5 + rnd * 30.0);
+                float layer_w = (layer == 0) ? 0.65 : ((layer == 1) ? 0.45 : 0.28);
+                snow += crystal * gleam * layer_w;
+            }
+        }
+        col += lerp(accent, float3(0.96, 0.99, 1.0), 0.75) * snow;
+    }
     else
     {
-        // Mode 7: Mica Frosted / Brushed Satin — subtle anisotropic streak & crisp bevel sheen
-        float satin = exp(-pow((uv.x * 0.75 + uv.y * 0.45) - 0.48, 2.0) * 16.0);
-        float frost = (hash12(px + floor(t * 0.0)) - 0.5) * (light ? 0.025 : 0.032);
-        col += (light ? float3(1.0, 1.0, 1.0) : accent) * satin * (light ? 0.18 : 0.12);
-        col += frost;
+        // Mode 7: Mica Frosted / Pitch Dark — pure black pitch-dark stays dead black with crisp edge
+        bool pitch_black = (dot(u_bottom_color.rgb, float3(1.0, 1.0, 1.0)) < 0.01 && !light);
+        if (!pitch_black)
+        {
+            float satin = exp(-pow((uv.x * 0.75 + uv.y * 0.45) - 0.48, 2.0) * 16.0);
+            float frost = (hash12(px + floor(t * 0.0)) - 0.5) * (light ? 0.025 : 0.032);
+            col += (light ? float3(1.0, 1.0, 1.0) : accent) * satin * (light ? 0.18 : 0.12);
+            col += frost;
+        }
     }
 
-    // Subtle interactive accent wash (restrained on Liquid Glass so clarity stays crisp)
+    // Subtle interactive accent wash (restrained on Liquid Glass and Pitch Dark so blacks stay pure)
+    bool is_pitch = (mode == 7 && dot(u_bottom_color.rgb, float3(1.0, 1.0, 1.0)) < 0.01 && !light);
     float radial_bloom = exp(-length((uv - float2(0.18, 0.20)) * float2(1.1, 1.6)) * 2.2);
-    float wash_strength = (mode == 0) ? (0.02 + 0.07 * hover + 0.06 * pulse) : (0.10 + 0.14 * hover + 0.12 * pulse);
+    float wash_strength = is_pitch ? (0.01 + 0.03 * hover) : ((mode == 0) ? (0.02 + 0.07 * hover + 0.06 * pulse) : (0.10 + 0.14 * hover + 0.12 * pulse));
     col += accent * radial_bloom * wash_strength;
 
     // Top-edge inset highlight: inset 0 1px 0 rgba(255,255,255,.25)

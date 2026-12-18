@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HRESULT, PCWSTR, implement};
 
-pub const MAX_SHELF_ITEMS: usize = 4;
+pub const MAX_SHELF_ITEMS: usize = 6;
 const MAX_SNIPPET_BYTES: usize = 2_048;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -24,6 +24,37 @@ pub enum ShelfItem {
 }
 
 impl ShelfItem {
+    pub fn kind_badge(&self) -> &'static str {
+        match self {
+            Self::Snippet(_) => "TXT",
+            Self::Shortcut { .. } => "APP",
+            Self::File(path) => {
+                if path.is_dir() {
+                    return "DIR";
+                }
+                match path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("doc" | "docx" | "rtf" | "odt" | "txt" | "md") => "DOC",
+                    Some("pdf") => "PDF",
+                    Some("ppt" | "pptx" | "odp") => "PPT",
+                    Some("xls" | "xlsx" | "csv") => "XLS",
+                    Some("png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "svg" | "ico") => "IMG",
+                    Some("mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg") => "AUD",
+                    Some("mp4" | "mkv" | "mov" | "avi" | "webm") => "VID",
+                    Some("zip" | "7z" | "rar" | "tar" | "gz") => "ZIP",
+                    Some("exe" | "lnk" | "appref-ms" | "msi" | "bat" | "cmd" | "url" | "ps1") => {
+                        "APP"
+                    }
+                    _ => "FILE",
+                }
+            }
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::File(path) => path
@@ -234,9 +265,11 @@ mod tests {
             a.clone(),
             a.clone(),
             b.clone(),
-            PathBuf::from(r"C:\files\c.txt"),
-            PathBuf::from(r"C:\files\d.txt"),
-            PathBuf::from(r"C:\files\e.txt"),
+            PathBuf::from(r"C:\files\c.pdf"),
+            PathBuf::from(r"C:\files\d.pptx"),
+            PathBuf::from(r"C:\files\e.mp4"),
+            PathBuf::from(r"C:\files\f.exe"),
+            PathBuf::from(r"C:\files\g.docx"),
         ]);
 
         assert_eq!(added, MAX_SHELF_ITEMS);

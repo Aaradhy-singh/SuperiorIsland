@@ -12,7 +12,6 @@ mod controls;
 mod dnd;
 mod gpu;
 mod i18n;
-mod landrop;
 mod launcher;
 mod lookup;
 #[cfg(test)]
@@ -47,7 +46,6 @@ use capture::{
 use clipboard::ClipboardClient;
 use controls::{ControlsAction, ControlsClient, ControlsSnapshot, FocusQueue};
 use gpu::{GpuCompositor, ShaderBmpSpec, ShaderFrameParams, render_shader_bmp};
-use landrop::{LanDropServer, LanDropSnapshot};
 use launcher::{LaunchTarget, build_launch_index, execute_target, search_targets};
 use lookup::{LookupClient, LookupStatus};
 use media::{
@@ -97,9 +95,14 @@ use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT, OleInitialize, OleUn
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Shutdown::LockWorkStation;
-use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, INFINITE};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, INFINITE, WaitForSingleObjectEx,
+};
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Controls::Dialogs::{CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+use windows::Win32::UI::Controls::Dialogs::{
+    CC_RGBINIT, CHOOSECOLORW, ChooseColorW, GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER,
+    OFN_FILEMUSTEXIST, OFN_NODEREFERENCELINKS, OPENFILENAMEW,
+};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{
@@ -155,7 +158,7 @@ const WM_TRAY_CALLBACK: u32 = WM_APP + 3;
 const WM_ACTIVATE_EXISTING: u32 = WM_APP + 5;
 const WM_PROVIDER_UPDATED: u32 = WM_APP + 6;
 const WM_CAPTURE_FINISHED: u32 = WM_APP + 7;
-const WM_LANDROP_UPDATED: u32 = WM_APP + 8;
+const WM_SHELF_PICKED_PATHS: u32 = WM_APP + 8;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TRAY_ICON_ID: u32 = 1;
 const TRAY_SHOW_COMMAND: usize = 1001;
@@ -225,8 +228,9 @@ const ONBOARDING_GOT_IT_BUTTON: ButtonRect = ButtonRect::new(408, 266, 68, 24);
 const CLIP_CAPTURE_BUTTON: ButtonRect = ButtonRect::new(20, 92, 184, 26);
 const CLIP_IMAGES_BUTTON: ButtonRect = ButtonRect::new(212, 92, 220, 26);
 const CLIP_CLEAR_BUTTON: ButtonRect = ButtonRect::new(440, 92, 36, 26);
-const SHELF_PASTE_BUTTON: ButtonRect = ButtonRect::new(20, 92, 202, 30);
-const SHELF_LANDROP_BUTTON: ButtonRect = ButtonRect::new(230, 92, 202, 30);
+const SHELF_ADD_FILE_BUTTON: ButtonRect = ButtonRect::new(20, 92, 134, 30);
+const SHELF_ADD_APP_BUTTON: ButtonRect = ButtonRect::new(160, 92, 128, 30);
+const SHELF_PASTE_BUTTON: ButtonRect = ButtonRect::new(294, 92, 140, 30);
 const SHELF_CLEAR_BUTTON: ButtonRect = ButtonRect::new(440, 92, 36, 30);
 const CAL_PREV_BUTTON: ButtonRect = ButtonRect::new(20, 92, 28, 22);
 const CAL_NEXT_BUTTON: ButtonRect = ButtonRect::new(198, 92, 28, 22);
@@ -297,8 +301,26 @@ static BACKDROP: OnceLock<Mutex<Option<BackdropManager>>> = OnceLock::new();
 static AUDIO: OnceLock<AudioClient> = OnceLock::new();
 static CONTROLS: OnceLock<ControlsClient> = OnceLock::new();
 static FOCUS_QUEUE: OnceLock<Mutex<FocusQueue>> = OnceLock::new();
-static LAN_DROP: OnceLock<Mutex<Option<LanDropServer>>> = OnceLock::new();
 static LAUNCH_INDEX: OnceLock<Vec<LaunchTarget>> = OnceLock::new();
+static STYLE_THEME_SCROLL_PX: AtomicI32 = AtomicI32::new(0);
+static SHELF_APP_PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+static SHELF_APP_SCROLL: AtomicI32 = AtomicI32::new(0);
+static MODAL_FILE_PICKER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PENDING_SHELF_PATHS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+static NEEDS_PRESENT: AtomicBool = AtomicBool::new(false);
+static HAS_GPU_COMPOSITOR: AtomicBool = AtomicBool::new(false);
+static LAST_BODY_ORIGIN_OFFSET: OnceLock<Mutex<(i32, i32)>> = OnceLock::new();
+static LAST_BODY_SCREEN_RECT: OnceLock<Mutex<RECT>> = OnceLock::new();
+static MONITOR_CACHE: OnceLock<Mutex<Option<CachedMonitorInfo>>> = OnceLock::new();
+
+#[derive(Clone)]
+struct CachedMonitorInfo {
+    hmon: isize,
+    work: RECT,
+    device: String,
+    hz: u32,
+    captured_at: Instant,
+}
 static BRIGHTNESS: OnceLock<BrightnessClient> = OnceLock::new();
 static CLIPBOARD: OnceLock<ClipboardClient> = OnceLock::new();
 static FILE_SHELF: OnceLock<Mutex<FileShelf>> = OnceLock::new();
@@ -502,39 +524,70 @@ fn launch_index() -> &'static [LaunchTarget] {
     LAUNCH_INDEX.get_or_init(build_launch_index)
 }
 
-fn lan_drop_snapshot() -> LanDropSnapshot {
-    LAN_DROP
-        .get()
-        .and_then(|m| {
-            m.lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .as_ref()
-                .map(LanDropServer::snapshot)
-        })
-        .unwrap_or_default()
-}
-
-fn toggle_lan_drop(hwnd: HWND) {
-    let slot = LAN_DROP.get_or_init(|| Mutex::new(None));
-    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(server) = guard.take() {
-        server.stop();
+fn open_shelf_file_picker(hwnd: HWND) {
+    if MODAL_FILE_PICKER_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
-    let files: Vec<PathBuf> = with_file_shelf(|shelf| {
-        shelf
-            .items()
-            .iter()
-            .filter_map(|item| match item {
-                ShelfItem::File(p) => Some(p.clone()),
-                ShelfItem::Snippet(_) | ShelfItem::Shortcut { .. } => None,
-            })
-            .collect()
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let filter: Vec<u16> = "All Files & Apps (*.*)\0*.*\0Documents\0*.docx;*.doc;*.pdf;*.pptx;*.ppt;*.xlsx;*.txt\0Media & Images\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.mp3;*.wav;*.mp4;*.mkv\0Apps & Shortcuts\0*.exe;*.lnk;*.appref-ms;*.bat;*.cmd;*.url\0\0"
+            .encode_utf16()
+            .collect();
+        let mut buf = vec![0u16; 8192];
+        let title = wstr("Select Files or Apps for Shelf");
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: HWND::default(),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(buf.as_mut_ptr()),
+            nMaxFile: buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NODEREFERENCELINKS,
+            ..Default::default()
+        };
+        let picked = if unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+            parse_ofn_multiselect_paths(&buf)
+        } else {
+            Vec::new()
+        };
+        MODAL_FILE_PICKER_ACTIVE.store(false, Ordering::SeqCst);
+        if !picked.is_empty() {
+            PENDING_SHELF_PATHS
+                .get_or_init(|| Mutex::new(Vec::new()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .extend(picked);
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut c_void),
+                    WM_SHELF_PICKED_PATHS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
     });
-    match LanDropServer::start(files, hwnd.0 as isize, WM_LANDROP_UPDATED) {
-        Ok(server) => *guard = Some(server),
-        Err(err) => eprintln!("Could not start LAN Drop: {err}"),
+}
+
+fn parse_ofn_multiselect_paths(buf: &[u16]) -> Vec<PathBuf> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    while start < buf.len() {
+        let len = buf[start..].iter().position(|&c| c == 0).unwrap_or(0);
+        if len == 0 {
+            break;
+        }
+        parts.push(String::from_utf16_lossy(&buf[start..start + len]));
+        start += len + 1;
     }
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    if parts.len() == 1 {
+        return vec![PathBuf::from(&parts[0])];
+    }
+    let dir = PathBuf::from(&parts[0]);
+    parts[1..].iter().map(|name| dir.join(name)).collect()
 }
 
 fn dnd_suppresses_alerts() -> bool {
@@ -766,6 +819,14 @@ fn compute_overlay_origin(
     )
 }
 
+fn invalidate_monitor_cache() {
+    if let Some(slot) = MONITOR_CACHE.get()
+        && let Ok(mut guard) = slot.lock()
+    {
+        *guard = None;
+    }
+}
+
 unsafe fn target_monitor_info(
     overlay: HWND,
     follow_mode: MonitorFollowMode,
@@ -792,6 +853,16 @@ unsafe fn target_monitor_info(
         if monitor.0.is_null() {
             return None;
         }
+        let hmon = monitor.0 as isize;
+        let cache_slot = MONITOR_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache_slot.lock()
+            && let Some(ref cached) = *guard
+            && cached.hmon == hmon
+            && cached.captured_at.elapsed() < Duration::from_secs(1)
+        {
+            return Some((cached.work, cached.device.clone(), cached.hz));
+        }
+
         let mut info = MONITORINFOEXW {
             monitorInfo: MONITORINFO {
                 cbSize: size_of::<MONITORINFOEXW>() as u32,
@@ -824,6 +895,15 @@ unsafe fn target_monitor_info(
         } else {
             60
         };
+        if let Ok(mut guard) = cache_slot.lock() {
+            *guard = Some(CachedMonitorInfo {
+                hmon,
+                work: info.monitorInfo.rcWork,
+                device: device_name.clone(),
+                hz,
+                captured_at: Instant::now(),
+            });
+        }
         Some((info.monitorInfo.rcWork, device_name, hz))
     }
 }
@@ -864,46 +944,86 @@ fn should_drive_vsync_frames(settings: &Settings) -> bool {
         && (!expanded || ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA)
 }
 
-unsafe fn body_origin_px(hwnd: HWND, body_w_px: i32, body_h_px: i32) -> (i32, i32) {
-    unsafe {
-        let settings = settings_snapshot().unwrap_or_default();
-        let top_offset = dip(settings.effective_top_gap_dip());
-        target_monitor_info(hwnd, settings.follow_mode)
-            .map(|(work, device, _)| {
-                let offset_px = dip(settings.monitor_offset_dip(&device));
-                compute_overlay_origin_for_edge(
-                    work,
-                    body_w_px,
-                    body_h_px,
-                    settings.edge,
-                    top_offset,
-                    offset_px,
-                )
-            })
-            .unwrap_or_else(|| ((GetSystemMetrics(SM_CXSCREEN) - body_w_px) / 2, top_offset))
-    }
+unsafe fn origin_from_monitor(
+    monitor_info: Option<&(RECT, String, u32)>,
+    settings: &Settings,
+    w_px: i32,
+    h_px: i32,
+) -> (i32, i32) {
+    let top_offset = dip(settings.effective_top_gap_dip());
+    monitor_info
+        .map(|(work, device, _)| {
+            let offset_px = dip(settings.monitor_offset_dip(device));
+            compute_overlay_origin_for_edge(*work, w_px, h_px, settings.edge, top_offset, offset_px)
+        })
+        .unwrap_or_else(|| unsafe { ((GetSystemMetrics(SM_CXSCREEN) - w_px) / 2, top_offset) })
 }
 
 unsafe fn present_overlay(hwnd: HWND) {
+    let settings = settings_snapshot().unwrap_or_default();
+    let snaps = cached_snapshots();
+    let expanded = EXPANDED.load(Ordering::SeqCst);
+    let anim_active = ANIM_ACTIVE.load(Ordering::SeqCst);
     let (body_w_f, body_h_f) = current_dimensions_dip_f();
     let body_w_dip = body_w_f.round() as i32;
     let body_h_dip = body_h_f.round() as i32;
-    let total_w_dip = body_w_dip + SHADOW_PAD * 2;
-    let total_h_dip = body_h_dip + SHADOW_PAD * 2;
+
+    // Keep HWND + DComp canvas constant-sized across morphs (ZERO per-frame SetWindowPos stalls).
+    let use_fixed_canvas = HAS_GPU_COMPOSITOR.load(Ordering::Acquire)
+        && (anim_active || expanded || LOOKUP_UI_OPEN.load(Ordering::SeqCst));
+    let (coll_w_dip, coll_h_dip) = active_collapsed_dims_from_snaps(&settings, &snaps);
+    let (canvas_w_dip, canvas_h_dip) = if use_fixed_canvas {
+        (
+            EXPANDED_WIDTH.max(coll_w_dip).max(body_w_dip),
+            EXPANDED_HEIGHT.max(coll_h_dip).max(body_h_dip),
+        )
+    } else {
+        (body_w_dip, body_h_dip)
+    };
+
+    let total_w_dip = canvas_w_dip + SHADOW_PAD * 2;
+    let total_h_dip = canvas_h_dip + SHADOW_PAD * 2;
     let eff = eff_dpi();
+    let scale = eff as f32 / 96.0;
     let win_w = scale_for_dpi(total_w_dip, eff).max(1);
     let win_h = scale_for_dpi(total_h_dip, eff).max(1);
     let pad_px = scale_for_dpi(SHADOW_PAD, eff);
-    let body_w_px = (body_w_f * (eff as f32 / 96.0)).max(1.0);
-    let body_h_px = (body_h_f * (eff as f32 / 96.0)).max(1.0);
-    let (body_x, body_y) =
-        unsafe { body_origin_px(hwnd, body_w_px.round() as i32, body_h_px.round() as i32) };
-    let win_x = body_x - pad_px;
-    let win_y = body_y - pad_px;
+    let canvas_w_px = scale_for_dpi(canvas_w_dip, eff).max(1);
+    let canvas_h_px = scale_for_dpi(canvas_h_dip, eff).max(1);
+    let body_w_px = (body_w_f * scale).max(1.0);
+    let body_h_px = (body_h_f * scale).max(1.0);
 
-    let expanded = EXPANDED.load(Ordering::SeqCst);
-    let settings = settings_snapshot().unwrap_or_default();
-    let snaps = cached_snapshots();
+    let mon_info = unsafe { target_monitor_info(hwnd, settings.follow_mode) };
+    let (canvas_body_x, canvas_body_y) =
+        unsafe { origin_from_monitor(mon_info.as_ref(), &settings, canvas_w_px, canvas_h_px) };
+    let win_x = canvas_body_x - pad_px;
+    let win_y = canvas_body_y - pad_px;
+    let (body_x, body_y) = unsafe {
+        origin_from_monitor(
+            mon_info.as_ref(),
+            &settings,
+            body_w_px.round() as i32,
+            body_h_px.round() as i32,
+        )
+    };
+    let rel_body_x_px = (body_x - win_x) as f32;
+    let rel_body_y_px = (body_y - win_y) as f32;
+    let delta_dip_x = unscale(body_x - canvas_body_x);
+    let delta_dip_y = unscale(body_y - canvas_body_y);
+
+    *LAST_BODY_ORIGIN_OFFSET
+        .get_or_init(|| Mutex::new((0, 0)))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = (delta_dip_x, delta_dip_y);
+    *LAST_BODY_SCREEN_RECT
+        .get_or_init(|| Mutex::new(RECT::default()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = RECT {
+        left: body_x,
+        top: body_y,
+        right: body_x + body_w_px.round() as i32,
+        bottom: body_y + body_h_px.round() as i32,
+    };
 
     let mut gpu_rendered = false;
     if let Some(gpu_slot) = GPU_COMPOSITOR.get()
@@ -925,7 +1045,7 @@ unsafe fn present_overlay(hwnd: HWND) {
             .unwrap_or((if expanded { 1.0 } else { 0.0 }, 0.0));
         let theme = effective_theme(&settings, &snaps.media);
         let radius_dip = (settings.shape.corner_radius_dip() as f32).min(body_h_f * 0.5);
-        let radius_px = radius_dip * (eff as f32 / 96.0);
+        let radius_px = radius_dip * scale;
         let glass_alpha = if settings.backdrop_material == BackdropMaterial::None {
             theme.glass_alpha()
         } else {
@@ -936,8 +1056,8 @@ unsafe fn present_overlay(hwnd: HWND) {
             cap_h,
             win_w,
             win_h,
-            pad_px as f32,
-            pad_px as f32,
+            rel_body_x_px,
+            rel_body_y_px,
             body_w_px,
             body_h_px,
             radius_px,
@@ -958,21 +1078,20 @@ unsafe fn present_overlay(hwnd: HWND) {
             *prev = (win_x, win_y, win_w, win_h);
             (changed, grow)
         };
-        let z_flags = if ANIM_ACTIVE.load(Ordering::SeqCst) {
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW
-        } else {
-            SWP_NOACTIVATE | SWP_NOREDRAW
-        };
+        let swp_flags =
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS | SWP_NOSENDCHANGING;
 
         // Grow window bounds BEFORE presenting so expanding edges are never clipped.
         if rect_changed && growing {
             unsafe {
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, win_x, win_y, win_w, win_h, z_flags);
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, win_x, win_y, win_w, win_h, swp_flags);
             }
         }
+        let origin_x_dip = (SHADOW_PAD + delta_dip_x) as f32;
+        let origin_y_dip = (SHADOW_PAD + delta_dip_y) as f32;
         let ok = gpu
             .render_and_present(eff, &params, |surface| {
-                surface.set_origin(SHADOW_PAD as f32, SHADOW_PAD as f32);
+                surface.set_origin(origin_x_dip, origin_y_dip);
                 paint_morph_overlay(
                     surface, body_w_dip, body_h_dip, expand_mix, &settings, &snaps, theme,
                 );
@@ -981,7 +1100,7 @@ unsafe fn present_overlay(hwnd: HWND) {
         // Shrink window bounds AFTER presenting so the old wide buffer is never cropped first.
         if ok && rect_changed && !growing {
             unsafe {
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, win_x, win_y, win_w, win_h, z_flags);
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, win_x, win_y, win_w, win_h, swp_flags);
             }
         }
         gpu_rendered = ok;
@@ -1074,7 +1193,11 @@ unsafe fn present_overlay(hwnd: HWND) {
 
 unsafe fn repaint_overlay(hwnd: HWND) {
     if unsafe { IsWindowVisible(hwnd).as_bool() } {
-        unsafe { present_overlay(hwnd) };
+        if HAS_GPU_COMPOSITOR.load(Ordering::Acquire) {
+            NEEDS_PRESENT.store(true, Ordering::Release);
+        } else {
+            unsafe { present_overlay(hwnd) };
+        }
     }
 }
 
@@ -1231,15 +1354,26 @@ unsafe fn trigger_subpage_slide(hwnd: HWND, dir: i32) {
 unsafe fn cursor_inside_overlay_body(hwnd: HWND, margin_dip: i32) -> bool {
     unsafe {
         let mut pt = POINT::default();
-        let mut wr = RECT::default();
-        if GetCursorPos(&mut pt).is_err() || GetWindowRect(hwnd, &mut wr).is_err() {
+        if GetCursorPos(&mut pt).is_err() {
             return false;
         }
-        let pad = dip(SHADOW_PAD).saturating_sub(dip(margin_dip));
-        pt.x >= wr.left + pad
-            && pt.x < wr.right - pad
-            && pt.y >= wr.top + pad
-            && pt.y < wr.bottom - pad
+        let pad = dip(margin_dip);
+        if let Some(slot) = LAST_BODY_SCREEN_RECT.get()
+            && let Ok(guard) = slot.lock()
+            && guard.right > guard.left
+            && guard.bottom > guard.top
+        {
+            return pt.x >= guard.left - pad
+                && pt.x < guard.right + pad
+                && pt.y >= guard.top - pad
+                && pt.y < guard.bottom + pad;
+        }
+        let mut wr = RECT::default();
+        if GetWindowRect(hwnd, &mut wr).is_err() {
+            return false;
+        }
+        let sp = dip(SHADOW_PAD).saturating_sub(pad);
+        pt.x >= wr.left + sp && pt.x < wr.right - sp && pt.y >= wr.top + sp && pt.y < wr.bottom - sp
     }
 }
 
@@ -1744,7 +1878,7 @@ fn draw_icon_pill(
     } else {
         theme.text
     };
-    let icon_sz = (rect.height.min(rect.width) as f32 * 0.62).clamp(15.0, 22.0);
+    let icon_sz = (rect.height.min(rect.width) as f32 * 0.62).clamp(16.0, 22.0);
     surface.draw_icon(
         icon,
         rect.x as f32 + rect.width as f32 * 0.5,
@@ -1934,6 +2068,7 @@ fn is_modal_edit_active() -> bool {
     LOOKUP_UI_OPEN.load(Ordering::SeqCst)
         || IS_SCRUBBING.load(Ordering::SeqCst)
         || MENU_OPEN.load(Ordering::SeqCst)
+        || MODAL_FILE_PICKER_ACTIVE.load(Ordering::SeqCst)
 }
 
 fn media_title(snapshot: &MediaSnapshot, strings: &i18n::Strings) -> String {
@@ -1955,23 +2090,48 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
     text
 }
 
+const THEME_GRID_COLS: i32 = 3;
+const THEME_CARD_W: i32 = 144;
+const THEME_CARD_H: i32 = 34;
+const THEME_CARD_GAP_X: i32 = 6;
+const THEME_CARD_STRIDE_X: i32 = THEME_CARD_W + THEME_CARD_GAP_X;
+const THEME_CARD_GAP_Y: i32 = 6;
+const THEME_CARD_STRIDE_Y: i32 = THEME_CARD_H + THEME_CARD_GAP_Y;
+const THEME_VIEWPORT_TOP: i32 = 126;
+const THEME_VIEWPORT_BOTTOM: i32 = 240;
+
+fn max_theme_scroll_px() -> i32 {
+    let rows = (theme::Theme::PRESET_NAMES.len() as i32 + THEME_GRID_COLS - 1) / THEME_GRID_COLS;
+    let content_h = rows * THEME_CARD_STRIDE_Y - THEME_CARD_GAP_Y;
+    let viewport_h = THEME_VIEWPORT_BOTTOM - THEME_VIEWPORT_TOP;
+    (content_h - viewport_h).max(0)
+}
+
+fn settings_palette_index_at(x: i32, y: i32, scroll_px: i32) -> Option<usize> {
+    if !(20..=20 + THEME_CARD_STRIDE_X * THEME_GRID_COLS - THEME_CARD_GAP_X).contains(&x)
+        || !(THEME_VIEWPORT_TOP..=THEME_VIEWPORT_BOTTOM).contains(&y)
+    {
+        return None;
+    }
+    let rel_x = x - 20;
+    let col = rel_x / THEME_CARD_STRIDE_X;
+    if rel_x % THEME_CARD_STRIDE_X >= THEME_CARD_W || col >= THEME_GRID_COLS {
+        return None;
+    }
+    let rel_y = y - THEME_VIEWPORT_TOP + scroll_px.max(0);
+    if rel_y < 0 {
+        return None;
+    }
+    let row = rel_y / THEME_CARD_STRIDE_Y;
+    if rel_y % THEME_CARD_STRIDE_Y >= THEME_CARD_H {
+        return None;
+    }
+    let idx = (row * THEME_GRID_COLS + col) as usize;
+    (idx < theme::Theme::PRESET_NAMES.len()).then_some(idx)
+}
+
 fn settings_palette_index(x: i32, y: i32) -> Option<usize> {
-    let row = match y {
-        128..=157 => 0,
-        164..=193 => 1,
-        200..=229 => 2,
-        _ => return None,
-    };
-    let column = match x {
-        20..=91 => 0,
-        97..=168 => 1,
-        174..=245 => 2,
-        251..=322 => 3,
-        328..=399 => 4,
-        405..=476 => 5,
-        _ => return None,
-    };
-    Some(row * 6 + column)
+    settings_palette_index_at(x, y, STYLE_THEME_SCROLL_PX.load(Ordering::SeqCst))
 }
 
 fn with_countdown<T>(update: impl FnOnce(&mut CountdownTimer) -> T) -> T {
@@ -2093,16 +2253,16 @@ fn open_shelf_item(hwnd: HWND, index: usize) {
         Some(ShelfItem::File(path)) => {
             let hwnd = hwnd.0 as isize;
             std::thread::spawn(move || {
-                let operation = wstr("open");
                 let file = path
                     .as_os_str()
                     .encode_wide()
                     .chain(std::iter::once(0))
                     .collect::<Vec<_>>();
+                // Null verb invokes the OS default shell handler across all docs, media, folders, .exe, .lnk, .appref-ms, .url.
                 let instance = unsafe {
                     ShellExecuteW(
                         HWND::default(),
-                        PCWSTR(operation.as_ptr()),
+                        PCWSTR::null(),
                         PCWSTR(file.as_ptr()),
                         PCWSTR::null(),
                         PCWSTR::null(),
@@ -2694,11 +2854,19 @@ fn save_clipboard_setting(enabled: bool) -> bool {
         CLIPBOARD_SETTING_ERROR.store(true, Ordering::SeqCst);
         return false;
     };
-    if !update_saved_settings(|settings| settings.clipboard_enabled = enabled) {
+    if !update_saved_settings(|settings| {
+        settings.clipboard_enabled = enabled;
+        if enabled {
+            settings.clipboard_images_enabled = true;
+        }
+    }) {
         CLIPBOARD_SETTING_ERROR.store(true, Ordering::SeqCst);
         return false;
     }
     clipboard.set_enabled(enabled);
+    if enabled {
+        clipboard.set_images_enabled(true);
+    }
     CLIPBOARD_SETTING_ERROR.store(false, Ordering::SeqCst);
     true
 }
@@ -2872,22 +3040,6 @@ unsafe fn sync_provider_driven_ui(hwnd: HWND) {
         let s = sys.snapshot();
         update_system_sparklines(&s);
     }
-    if let Some(guard) = LAN_DROP.get()
-        && let Ok(slot) = guard.lock()
-        && let Some(ref server) = *slot
-    {
-        let files: Vec<PathBuf> = with_file_shelf(|shelf| {
-            shelf
-                .items()
-                .iter()
-                .filter_map(|item| match item {
-                    ShelfItem::File(p) => Some(p.clone()),
-                    ShelfItem::Snippet(_) | ShelfItem::Shortcut { .. } => None,
-                })
-                .collect()
-        });
-        server.update_shared_files(files);
-    }
     let expanded = EXPANDED.load(Ordering::SeqCst);
     unsafe {
         sync_spectrum_gate(hwnd, expanded);
@@ -2896,6 +3048,16 @@ unsafe fn sync_provider_driven_ui(hwnd: HWND) {
             position_overlay(hwnd);
         }
     }
+}
+
+fn client_to_body_dip(lparam: LPARAM) -> (i32, i32) {
+    let (dx, dy) = LAST_BODY_ORIGIN_OFFSET
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| *g))
+        .unwrap_or((0, 0));
+    let x = unscale(((lparam.0 as u16) as i16) as i32) - SHADOW_PAD - dx;
+    let y = unscale(((lparam.0 >> 16) as i16) as i32) - SHADOW_PAD - dy;
+    (x, y)
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -2973,19 +3135,21 @@ unsafe extern "system" fn wnd_proc(
                 }
                 LRESULT(0)
             }
-            message if message == WM_LANDROP_UPDATED => {
-                if let Some(guard) = LAN_DROP.get()
-                    && let Ok(slot) = guard.lock()
-                    && let Some(ref server) = *slot
-                {
-                    let new_files = server.take_uploaded_paths();
-                    if !new_files.is_empty() {
-                        with_file_shelf(|shelf| {
-                            shelf.add(new_files);
-                        });
-                        save_shelf_state();
-                    }
+            message if message == WM_SHELF_PICKED_PATHS => {
+                let picked = {
+                    let slot = PENDING_SHELF_PATHS.get_or_init(|| Mutex::new(Vec::new()));
+                    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+                    std::mem::take(&mut *guard)
+                };
+                if !picked.is_empty() {
+                    with_file_shelf(|shelf| {
+                        shelf.add(picked);
+                    });
+                    save_shelf_state();
+                    SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
+                    SHELF_APP_PICKER_OPEN.store(false, Ordering::SeqCst);
                 }
+                refresh_cached_snapshots();
                 repaint_overlay(hwnd);
                 LRESULT(0)
             }
@@ -3044,15 +3208,7 @@ unsafe extern "system" fn wnd_proc(
                 if settings_snapshot().is_some_and(|s| s.hover_open && !s.click_through_collapsed)
                     && !EXPANDED.load(Ordering::SeqCst)
                 {
-                    let mut pt = POINT::default();
-                    let mut wr = RECT::default();
-                    let pad = dip(SHADOW_PAD);
-                    let still_on_pill = GetCursorPos(&mut pt).is_ok()
-                        && GetWindowRect(hwnd, &mut wr).is_ok()
-                        && pt.x >= wr.left + pad
-                        && pt.x < wr.right - pad
-                        && pt.y >= wr.top + pad
-                        && pt.y < wr.bottom - pad;
+                    let still_on_pill = cursor_inside_overlay_body(hwnd, 0);
                     if still_on_pill {
                         OPENED_BY_HOVER.store(true, Ordering::SeqCst);
                         begin_expand_transition(hwnd, true);
@@ -3346,6 +3502,7 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
             WM_FOREGROUND_CHANGED | WM_DISPLAYCHANGE => {
+                invalidate_monitor_cache();
                 update_fullscreen_state(hwnd);
                 LRESULT(0)
             }
@@ -3404,6 +3561,7 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
             WM_DPICHANGED => {
+                invalidate_monitor_cache();
                 let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
                 if new_dpi > 0 {
                     DPI.store(new_dpi, Ordering::SeqCst);
@@ -3500,18 +3658,44 @@ unsafe extern "system" fn wnd_proc(
             {
                 let delta = ((wparam.0 >> 16) as u16) as i16;
                 if delta != 0 {
-                    let prev = ACTIVE_TAB.load(Ordering::SeqCst);
-                    let next = cycle_tab(if delta < 0 { 1 } else { -1 });
-                    trigger_tab_transition(hwnd, prev, next);
-                    update_active_provider_timer(hwnd, true);
-                    update_countdown_timer(hwnd);
+                    let tab = ACTIVE_TAB.load(Ordering::SeqCst);
+                    let hy = HOVER_POS
+                        .get()
+                        .and_then(|m| m.lock().ok().and_then(|g| *g))
+                        .map(|(_, y)| y)
+                        .unwrap_or(0);
+                    let step_notches = if delta < 0 { 1 } else { -1 };
+                    if tab == TAB_SETTINGS
+                        && STYLE_PAGE.load(Ordering::SeqCst) == STYLE_PAGE_COLORS
+                        && (118..=246).contains(&hy)
+                    {
+                        let cur = STYLE_THEME_SCROLL_PX.load(Ordering::SeqCst);
+                        let next = (cur + step_notches * 34).clamp(0, max_theme_scroll_px());
+                        STYLE_THEME_SCROLL_PX.store(next, Ordering::SeqCst);
+                        repaint_overlay(hwnd);
+                    } else if tab == TAB_SHELF
+                        && SHELF_APP_PICKER_OPEN.load(Ordering::SeqCst)
+                        && hy >= 120
+                    {
+                        let total = launch_index().len() as i32;
+                        let max_off = (total - 6).max(0);
+                        let cur = SHELF_APP_SCROLL.load(Ordering::SeqCst);
+                        let next = (cur + step_notches * 2).clamp(0, max_off);
+                        SHELF_APP_SCROLL.store(next, Ordering::SeqCst);
+                        repaint_overlay(hwnd);
+                    } else {
+                        let prev = tab;
+                        let next = cycle_tab(step_notches);
+                        trigger_tab_transition(hwnd, prev, next);
+                        update_active_provider_timer(hwnd, true);
+                        update_countdown_timer(hwnd);
+                    }
                 }
                 LRESULT(0)
             }
             WM_NCHITTEST => LRESULT(HTCLIENT as isize),
             WM_LBUTTONDOWN => {
-                let x = unscale(((lparam.0 as u16) as i16) as i32) - SHADOW_PAD;
-                let y = unscale(((lparam.0 >> 16) as i16) as i32) - SHADOW_PAD;
+                let (x, y) = client_to_body_dip(lparam);
                 let active_tab = ACTIVE_TAB.load(Ordering::SeqCst);
                 if EXPANDED.load(Ordering::SeqCst)
                     && !LOOKUP_UI_OPEN.load(Ordering::SeqCst)
@@ -3528,10 +3712,11 @@ unsafe extern "system" fn wnd_proc(
                 } else if EXPANDED.load(Ordering::SeqCst)
                     && !LOOKUP_UI_OPEN.load(Ordering::SeqCst)
                     && active_tab == TAB_SHELF
-                    && (128..=236).contains(&y)
-                    && (20..=430).contains(&x)
+                    && !SHELF_APP_PICKER_OPEN.load(Ordering::SeqCst)
+                    && (128..=260).contains(&y)
+                    && (20..=436).contains(&x)
                 {
-                    let row = ((y - 128) / 26) as usize;
+                    let row = ((y - 128) / 22) as usize;
                     *SHELF_DRAG_CANDIDATE
                         .get_or_init(|| Mutex::new(None))
                         .lock()
@@ -3540,8 +3725,7 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
-                let x = unscale(((lparam.0 as u16) as i16) as i32) - SHADOW_PAD;
-                let y = unscale(((lparam.0 >> 16) as i16) as i32) - SHADOW_PAD;
+                let (x, y) = client_to_body_dip(lparam);
                 let (cur_w, cur_h) = current_dimensions_dip();
                 let in_body = (0..cur_w).contains(&x) && (0..cur_h).contains(&y);
                 let _ = SetCursor(
@@ -3646,8 +3830,7 @@ unsafe extern "system" fn wnd_proc(
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                let x = unscale(((lparam.0 as u16) as i16) as i32) - SHADOW_PAD;
-                let y = unscale(((lparam.0 >> 16) as i16) as i32) - SHADOW_PAD;
+                let (x, y) = client_to_body_dip(lparam);
                 *SHELF_DRAG_CANDIDATE
                     .get_or_init(|| Mutex::new(None))
                     .lock()
@@ -4070,11 +4253,13 @@ fn handle_clipboard_click(x: i32, y: i32) {
         return;
     }
     let list_top = if has_pinned { 156 } else { 128 };
-    if (list_top..=264).contains(&y) {
+    if (list_top..=268).contains(&y) {
         let image_rows = snap.images.len().min(1);
-        if image_rows > 0 && y >= 212 {
+        if image_rows > 0 && y >= 210 {
             if x >= 440 {
                 clipboard.delete_image(0);
+            } else {
+                clipboard.copy_image(0);
             }
             return;
         }
@@ -4262,32 +4447,64 @@ fn handle_tools_click(hwnd: HWND, x: i32, y: i32) {
 }
 
 fn handle_shelf_click(hwnd: HWND, x: i32, y: i32) {
+    if SHELF_ADD_FILE_BUTTON.contains(x, y) {
+        SHELF_APP_PICKER_OPEN.store(false, Ordering::SeqCst);
+        open_shelf_file_picker(hwnd);
+        return;
+    }
+    if SHELF_ADD_APP_BUTTON.contains(x, y) {
+        let next = !SHELF_APP_PICKER_OPEN.load(Ordering::SeqCst);
+        SHELF_APP_PICKER_OPEN.store(next, Ordering::SeqCst);
+        SHELF_APP_SCROLL.store(0, Ordering::SeqCst);
+        return;
+    }
     if SHELF_PASTE_BUTTON.contains(x, y) {
+        SHELF_APP_PICKER_OPEN.store(false, Ordering::SeqCst);
         paste_into_shelf(hwnd);
         SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
-    } else if SHELF_LANDROP_BUTTON.contains(x, y) {
-        toggle_lan_drop(hwnd);
-    } else if SHELF_CLEAR_BUTTON.contains(x, y) {
+        return;
+    }
+    if SHELF_CLEAR_BUTTON.contains(x, y) {
+        SHELF_APP_PICKER_OPEN.store(false, Ordering::SeqCst);
         with_file_shelf(FileShelf::clear);
         save_shelf_state();
         SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
-    } else {
-        let drop_snap = lan_drop_snapshot();
-        if drop_snap.active && (230..=258).contains(&y) && (326..=476).contains(&x) {
-            let _ = copy_unicode_text_to_clipboard(hwnd, &drop_snap.url);
-            return;
-        }
-        if (128..=236).contains(&y) {
-            let row = ((y - 128) / 26) as usize;
-            let right_limit = if drop_snap.active { 320 } else { 440 };
-            if x >= right_limit {
-                with_file_shelf(|shelf| {
-                    let _ = shelf.remove(row);
+        return;
+    }
+    if SHELF_APP_PICKER_OPEN.load(Ordering::SeqCst) {
+        if (128..=260).contains(&y) && (20..=476).contains(&x) {
+            let row = ((y - 128) / 22) as usize;
+            let offset = SHELF_APP_SCROLL.load(Ordering::SeqCst).max(0) as usize;
+            if let Some(app) = launch_index().get(offset + row) {
+                let added = with_file_shelf(|shelf| {
+                    let path = PathBuf::from(&app.target);
+                    if !app.target.starts_with("ms-settings:")
+                        && !app.target.starts_with("shell:")
+                        && path.exists()
+                    {
+                        shelf.add([path]) > 0
+                    } else {
+                        shelf.add_shortcut(&app.title, &app.target)
+                    }
                 });
-                save_shelf_state();
-            } else {
-                open_shelf_item(hwnd, row);
+                if added {
+                    save_shelf_state();
+                    SHELF_OPEN_ERROR.store(false, Ordering::SeqCst);
+                }
+                SHELF_APP_PICKER_OPEN.store(false, Ordering::SeqCst);
             }
+        }
+        return;
+    }
+    if (128..=260).contains(&y) {
+        let row = ((y - 128) / 22) as usize;
+        if x >= 440 {
+            with_file_shelf(|shelf| {
+                let _ = shelf.remove(row);
+            });
+            save_shelf_state();
+        } else {
+            open_shelf_item(hwnd, row);
         }
     }
 }
@@ -4322,7 +4539,15 @@ fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
     }
     match STYLE_PAGE.load(Ordering::SeqCst) {
         STYLE_PAGE_COLORS => {
-            if let Some(index) = settings_palette_index(x, y)
+            if (465..=482).contains(&x) && (THEME_VIEWPORT_TOP..=THEME_VIEWPORT_BOTTOM).contains(&y)
+            {
+                let max_scroll = max_theme_scroll_px();
+                let frac = ((y - THEME_VIEWPORT_TOP) as f32
+                    / (THEME_VIEWPORT_BOTTOM - THEME_VIEWPORT_TOP).max(1) as f32)
+                    .clamp(0.0, 1.0);
+                let target = (frac * max_scroll as f32).round() as i32;
+                STYLE_THEME_SCROLL_PX.store(target.clamp(0, max_scroll), Ordering::SeqCst);
+            } else if let Some(index) = settings_palette_index(x, y)
                 && let Some(name) = theme::Theme::PRESET_NAMES.get(index)
                 && let Some(next_theme) = theme::Theme::named(name)
             {
@@ -4578,7 +4803,6 @@ fn build_snapshots_now() -> ExpandedSnapshots {
             .unwrap_or_default(),
         dnd: dnd::query_dnd_status(),
         shelf_items: with_file_shelf(|shelf| shelf.items().to_vec()),
-        lan_drop: lan_drop_snapshot(),
     }
 }
 
@@ -4655,26 +4879,26 @@ fn paint_morph_overlay(
         return;
     }
 
-    if mix <= 0.01 && height_dip <= 70 {
+    if mix <= 0.02 && height_dip <= 70 {
         paint_collapsed_overlay(
             surface, width_dip, height_dip, settings, theme, snaps, strings,
         );
         return;
     }
-    if mix >= 0.99 && width_dip >= EXPANDED_WIDTH - 2 && height_dip >= EXPANDED_HEIGHT - 2 {
+    if mix >= 0.96 && width_dip >= EXPANDED_WIDTH - 2 && height_dip >= EXPANDED_HEIGHT - 2 {
         paint_overlay_surface_with_snaps(surface, width_dip, height_dip, true, settings, snaps);
         return;
     }
 
-    let base_ox = SHADOW_PAD as f32;
-    let base_oy = SHADOW_PAD as f32;
+    let base_ox = surface_origin_x_dip(surface);
+    let base_oy = surface_origin_y_dip(surface);
     surface.push_clip_translate(0.0, 0.0, width_dip as f32, height_dip as f32, 0.0);
 
-    let collapsed_alpha = 1.0 - smoothstep(0.0, 0.34, mix);
-    if collapsed_alpha > 0.02 {
+    let collapsed_alpha = (1.0 - mix / 0.34).clamp(0.0, 1.0);
+    if collapsed_alpha > 0.03 {
         let (cw, ch) = active_collapsed_dims_from_snaps(settings, snaps);
         let dx_c = (width_dip as f32 - cw as f32) * 0.5;
-        let dy_c = ((height_dip as f32 - ch as f32) * 0.16).clamp(0.0, 6.0);
+        let dy_c = ((height_dip as f32 - ch as f32) * 0.14).clamp(0.0, 6.0);
         surface.set_origin(base_ox + dx_c, base_oy + dy_c);
         surface.push_alpha_layer(collapsed_alpha, 0.0, 0.0, cw as f32, ch as f32);
         paint_collapsed_overlay(surface, cw, ch, settings, theme, snaps, strings);
@@ -4682,17 +4906,30 @@ fn paint_morph_overlay(
         surface.set_origin(base_ox, base_oy);
     }
 
-    let expanded_alpha = smoothstep(0.28, 0.96, mix);
-    if expanded_alpha > 0.02 {
+    let expanded_alpha = smoothstep(0.18, 0.90, mix);
+    if expanded_alpha > 0.03 {
+        let scale_e = 0.94 + 0.06 * smoothstep(0.18, 0.96, mix);
         let dx_e = (width_dip as f32 - EXPANDED_WIDTH as f32) * 0.5;
-        let dy_e = -6.0 * (1.0 - smoothstep(0.22, 0.96, mix));
+        let dy_e = -5.0 * (1.0 - smoothstep(0.18, 0.96, mix));
         surface.set_origin(base_ox + dx_e, base_oy + dy_e);
-        surface.push_alpha_layer(
-            expanded_alpha,
+        if expanded_alpha < 0.97 {
+            surface.push_alpha_layer(
+                expanded_alpha,
+                0.0,
+                0.0,
+                EXPANDED_WIDTH as f32,
+                EXPANDED_HEIGHT as f32,
+            );
+        }
+        surface.push_clip_scale_translate(
             0.0,
             0.0,
             EXPANDED_WIDTH as f32,
             EXPANDED_HEIGHT as f32,
+            EXPANDED_WIDTH as f32 * 0.5,
+            20.0,
+            scale_e,
+            0.0,
         );
         paint_overlay_surface_with_snaps(
             surface,
@@ -4702,11 +4939,30 @@ fn paint_morph_overlay(
             settings,
             snaps,
         );
-        surface.pop_alpha_layer();
+        surface.pop_clip_translate(0.0);
+        if expanded_alpha < 0.97 {
+            surface.pop_alpha_layer();
+        }
         surface.set_origin(base_ox, base_oy);
     }
 
     surface.pop_clip_translate(0.0);
+}
+
+fn surface_origin_x_dip(_surface: &DrawSurface<'_>) -> f32 {
+    let delta = LAST_BODY_ORIGIN_OFFSET
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.0))
+        .unwrap_or(0);
+    (SHADOW_PAD + delta) as f32
+}
+
+fn surface_origin_y_dip(_surface: &DrawSurface<'_>) -> f32 {
+    let delta = LAST_BODY_ORIGIN_OFFSET
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.1))
+        .unwrap_or(0);
+    (SHADOW_PAD + delta) as f32
 }
 
 fn paint_layered_overlay_with_snaps(
@@ -4769,7 +5025,6 @@ struct ExpandedSnapshots {
     weather: WeatherSnapshot,
     dnd: dnd::DndStatus,
     shelf_items: Vec<ShelfItem>,
-    lan_drop: LanDropSnapshot,
 }
 
 fn effective_theme(settings: &Settings, media: &MediaSnapshot) -> theme::Theme {
@@ -4926,89 +5181,139 @@ fn paint_collapsed_overlay(
     if !LOOKUP_UI_OPEN.load(Ordering::SeqCst) {
         match effective_pill_mode(settings) {
             CollapsedPillMode::Telemetry => {
-                let cpu = snaps
-                    .system
-                    .cpu_percent
-                    .map(|v| format!("CPU {v}%"))
-                    .unwrap_or_else(|| "CPU --".to_owned());
-                let gpu = snaps
-                    .system
-                    .gpu_percent
-                    .map(|v| format!("GPU {v}%"))
-                    .unwrap_or_else(|| "GPU --".to_owned());
-                let ram = snaps
-                    .system
-                    .memory_percent
-                    .map(|v| format!("RAM {v}%"))
-                    .unwrap_or_else(|| "RAM --".to_owned());
-                let disk = snaps
-                    .system
-                    .disk_used_percent
-                    .map(|v| format!("DSK {v}%"))
-                    .unwrap_or_else(|| "DSK --".to_owned());
-                surface.fill_circle_alpha(20.0, 21.0, 12.0, theme.accent, 0.16);
-                surface.draw_icon(VectorIcon::ModeCpu, 20.0, 21.0, 15.0, theme.accent, 1.0);
-                surface.draw_text(
-                    &format!("{cpu}  ·  {gpu}"),
-                    38,
-                    4,
-                    width_dip - 54,
-                    theme.text,
-                    true,
-                );
-                let line2 = if width_dip >= 250 {
-                    format!("{ram}  ·  {disk}")
-                } else {
-                    ram
-                };
-                surface.draw_caption(&line2, 38, 22, width_dip - 54, theme.muted);
+                let cpu = snaps.system.cpu_percent.unwrap_or(0);
+                let gpu = snaps.system.gpu_percent.unwrap_or(0);
+                let ram = snaps.system.memory_percent.unwrap_or(0);
+                surface.fill_circle_alpha(20.0, 21.0, 11.0, theme.accent, 0.14);
+                surface.draw_icon(VectorIcon::ModeCpu, 20.0, 21.0, 14.0, theme.accent, 0.95);
+                let meter_specs = [
+                    ("CPU", cpu, theme.accent, 38),
+                    ("GPU", gpu, theme.secondary, 116),
+                    ("RAM", ram, theme.success, 194),
+                ];
+                for (lbl, pct, col, mx) in meter_specs {
+                    if mx + 68 > width_dip - 10 {
+                        continue;
+                    }
+                    surface.draw_caption(&format!("{lbl} {pct}%"), mx, 7, 68, theme.text);
+                    surface.fill_rounded_rect_f(
+                        mx as f32,
+                        26.0,
+                        62.0,
+                        5.0,
+                        2.5,
+                        theme.card_rgb(),
+                        0.75,
+                    );
+                    let fw = (62.0 * (pct.min(100) as f32 / 100.0)).max(5.0);
+                    surface.fill_rounded_rect_f(mx as f32, 26.0, fw, 5.0, 2.5, col, 0.92);
+                }
                 if snaps.privacy.camera_active || snaps.privacy.microphone_active {
-                    surface.fill_circle((width_dip - 12) as f32, 21.0, 3.5, theme.warning);
+                    surface.fill_circle((width_dip - 11) as f32, 21.0, 3.2, theme.warning);
                 }
                 return;
             }
             CollapsedPillMode::NetSpeed => {
-                let (down, up) = match (
+                let (down_str, up_str, down_bps, up_bps) = match (
                     snaps.system.download_bytes_per_second,
                     snaps.system.upload_bytes_per_second,
                 ) {
                     (Some(d), Some(u)) => (
-                        format!("{} /s", format_network_rate(d).trim_end_matches("/s")),
-                        format!("{} /s", format_network_rate(u).trim_end_matches("/s")),
+                        format_network_rate(d),
+                        format_network_rate(u),
+                        d as f32,
+                        u as f32,
                     ),
-                    _ => ("--".to_owned(), "--".to_owned()),
+                    _ => ("--".to_owned(), "--".to_owned(), 0.0, 0.0),
                 };
-                surface.fill_circle_alpha(20.0, 21.0, 12.0, theme.accent, 0.16);
-                surface.draw_icon(VectorIcon::ModeNet, 20.0, 21.0, 15.0, theme.accent, 1.0);
-                surface.draw_text(
-                    &format!("DN {down}"),
-                    38,
-                    4,
-                    width_dip - 54,
-                    theme.text,
-                    true,
+                surface.fill_circle_alpha(20.0, 21.0, 11.0, theme.accent, 0.14);
+                surface.draw_icon(VectorIcon::ModeNet, 20.0, 21.0, 14.0, theme.accent, 0.95);
+                let col_w = ((width_dip - 54) / 2).max(74);
+                surface.draw_caption(&format!("DN {down_str}"), 38, 7, col_w, theme.text);
+                surface.fill_rounded_rect_f(
+                    38.0,
+                    26.0,
+                    (col_w - 8) as f32,
+                    4.5,
+                    2.2,
+                    theme.card_rgb(),
+                    0.75,
                 );
-                surface.draw_caption(&format!("UP {up}"), 38, 22, width_dip - 54, theme.muted);
+                let d_frac = (down_bps / 2_000_000.0).clamp(0.08, 1.0);
+                surface.fill_rounded_rect_f(
+                    38.0,
+                    26.0,
+                    ((col_w - 8) as f32 * d_frac).max(5.0),
+                    4.5,
+                    2.2,
+                    theme.accent,
+                    0.92,
+                );
+                let ux = 38 + col_w;
+                surface.draw_caption(&format!("UP {up_str}"), ux, 7, col_w, theme.muted);
+                surface.fill_rounded_rect_f(
+                    ux as f32,
+                    26.0,
+                    (col_w - 8) as f32,
+                    4.5,
+                    2.2,
+                    theme.card_rgb(),
+                    0.75,
+                );
+                let u_frac = (up_bps / 1_000_000.0).clamp(0.08, 1.0);
+                surface.fill_rounded_rect_f(
+                    ux as f32,
+                    26.0,
+                    ((col_w - 8) as f32 * u_frac).max(5.0),
+                    4.5,
+                    2.2,
+                    theme.secondary,
+                    0.85,
+                );
                 return;
             }
             CollapsedPillMode::Weather => {
                 let now_local = calendar::current_local_datetime();
                 let clock = calendar::format_clock(now_local, settings.clock_24h, false);
                 let short_date = calendar::format_short_date(now_local);
-                surface.fill_circle_alpha(20.0, 21.0, 12.0, theme.accent, 0.16);
-                surface.draw_icon(VectorIcon::ModeWeather, 20.0, 21.0, 15.0, theme.accent, 1.0);
+                surface.fill_circle_alpha(20.0, 21.0, 11.0, theme.accent, 0.14);
+                surface.draw_icon(
+                    VectorIcon::ModeWeather,
+                    20.0,
+                    21.0,
+                    14.5,
+                    theme.accent,
+                    0.95,
+                );
                 if settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready {
                     let temp = weather::format_temperature(
                         snaps.weather.temp_c,
                         settings.weather_fahrenheit,
                     );
-                    surface.draw_text(&clock, 38, 4, width_dip - 92, theme.text, true);
-                    surface.draw_text(&temp, width_dip - 54, 4, 44, theme.accent, true);
+                    let split_x = (width_dip - 84).max(116);
+                    surface.draw_text(&clock, 38, 4, split_x - 42, theme.text, true);
                     surface.draw_caption(
-                        &truncate_text(&format!("{short_date} · {}", snaps.weather.condition), 22),
+                        &truncate_text(&short_date, 12),
                         38,
                         22,
-                        width_dip - 50,
+                        split_x - 42,
+                        theme.muted,
+                    );
+                    surface.draw_line_alpha(
+                        split_x as f32,
+                        10.0,
+                        split_x as f32,
+                        32.0,
+                        1.0,
+                        theme.border_rgb(),
+                        0.45,
+                    );
+                    surface.draw_text(&temp, split_x + 8, 4, 68, theme.accent, true);
+                    surface.draw_caption(
+                        &truncate_text(&snaps.weather.condition, 11),
+                        split_x + 8,
+                        22,
+                        68,
                         theme.muted,
                     );
                 } else {
@@ -5021,7 +5326,7 @@ fn paint_collapsed_overlay(
                         format!("{short_date} · {}", settings.weather_city.trim())
                     };
                     surface.draw_caption(
-                        &truncate_text(&sub, 22),
+                        &truncate_text(&sub, 20),
                         38,
                         22,
                         width_dip - 52,
@@ -5031,31 +5336,40 @@ fn paint_collapsed_overlay(
                 return;
             }
             CollapsedPillMode::Battery => {
-                surface.fill_circle_alpha(20.0, 21.0, 12.0, theme.accent, 0.16);
-                surface.draw_icon(VectorIcon::ModeBattery, 20.0, 21.0, 15.0, theme.accent, 1.0);
-                let (head, sub) = match snaps.system.battery {
+                let (pct, label, col) = match snaps.system.battery {
                     BatteryStatus::Percent(v) => (
-                        format!("Battery {v}%"),
-                        snaps
-                            .system
-                            .disk_used_percent
-                            .map(|d| format!("Disk {d}% used"))
-                            .unwrap_or_else(|| "Healthy power".to_owned()),
+                        v,
+                        format!("{v}%"),
+                        if v <= 20 {
+                            theme.warning
+                        } else {
+                            theme.success
+                        },
                     ),
-                    BatteryStatus::NoBattery => (
-                        "AC Power".to_owned(),
-                        snaps
-                            .system
-                            .cpu_percent
-                            .map(|c| format!("CPU {c}% active"))
-                            .unwrap_or_else(|| "Desktop line".to_owned()),
-                    ),
-                    BatteryStatus::Unavailable => {
-                        ("Power".to_owned(), "Status unavailable".to_owned())
-                    }
+                    BatteryStatus::NoBattery => (100, "AC".to_owned(), theme.accent),
+                    BatteryStatus::Unavailable => (0, "--".to_owned(), theme.muted),
                 };
-                surface.draw_text(&head, 38, 4, width_dip - 52, theme.text, true);
-                surface.draw_caption(&sub, 38, 22, width_dip - 52, theme.muted);
+                surface.fill_circle_alpha(20.0, 21.0, 11.0, col, 0.16);
+                surface.draw_icon(VectorIcon::ModeBattery, 20.0, 21.0, 14.5, col, 0.96);
+                surface.draw_text(
+                    &format!("Power · {label}"),
+                    38,
+                    5,
+                    width_dip - 52,
+                    theme.text,
+                    true,
+                );
+                surface.fill_rounded_rect_f(
+                    38.0,
+                    26.0,
+                    (width_dip - 56).max(40) as f32,
+                    5.0,
+                    2.5,
+                    theme.card_rgb(),
+                    0.78,
+                );
+                let bw = ((width_dip - 56).max(40) as f32 * (pct.min(100) as f32 / 100.0)).max(6.0);
+                surface.fill_rounded_rect_f(38.0, 26.0, bw, 5.0, 2.5, col, 0.92);
                 return;
             }
             CollapsedPillMode::ClockMedia => {}
@@ -5224,13 +5538,10 @@ fn paint_collapsed_overlay(
     } else {
         36
     };
-    let right_reserve = if settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready
-    {
-        56
-    } else {
-        16
-    };
-    let text_w = (width_dip - left_x - right_reserve).max(90);
+    let weather_ready = settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready;
+    let bat_ready = matches!(snaps.system.battery, BatteryStatus::Percent(_));
+    let right_reserve = if weather_ready || bat_ready { 64 } else { 42 };
+    let text_w = (width_dip - left_x - right_reserve).max(86);
     surface.draw_text(
         &truncate_text(&title, 18),
         left_x,
@@ -5247,15 +5558,60 @@ fn paint_collapsed_overlay(
         if warn_sub { theme.warning } else { theme.muted },
     );
 
-    if settings.weather_enabled && snaps.weather.status == WeatherStatus::Ready {
+    if weather_ready {
+        let div_x = (width_dip - 62) as f32;
+        surface.draw_line_alpha(div_x, 11.0, div_x, 31.0, 1.0, theme.border_rgb(), 0.42);
         let temp = weather::format_temperature(snaps.weather.temp_c, settings.weather_fahrenheit);
-        surface.draw_text(&temp, width_dip - 52, 10, 40, theme.accent, true);
+        surface.draw_icon(
+            VectorIcon::ModeWeather,
+            div_x + 12.0,
+            14.0,
+            12.5,
+            theme.accent,
+            0.90,
+        );
+        surface.draw_caption_centered(&temp, (div_x + 4.0) as i32, 18, 48, 18, theme.accent);
+    } else if let BatteryStatus::Percent(bat) = snaps.system.battery {
+        let div_x = (width_dip - 60) as f32;
+        let bat_col = if bat <= 20 {
+            theme.warning
+        } else {
+            theme.muted
+        };
+        surface.draw_line_alpha(div_x, 11.0, div_x, 31.0, 1.0, theme.border_rgb(), 0.36);
+        surface.draw_icon(
+            VectorIcon::ModeBattery,
+            div_x + 12.0,
+            14.5,
+            12.5,
+            bat_col,
+            0.90,
+        );
+        surface.draw_caption_centered(
+            &format!("{bat}%"),
+            (div_x + 4.0) as i32,
+            18,
+            46,
+            18,
+            bat_col,
+        );
+    } else if !(snaps.privacy.camera_active || snaps.privacy.microphone_active) {
+        // Calm balanced visual accent pill on the right when idle with no external badge
+        surface.fill_rounded_rect_f(
+            (width_dip - 32) as f32,
+            19.0,
+            18.0,
+            4.0,
+            2.0,
+            theme.accent,
+            0.42,
+        );
     }
 
     if snaps.privacy.camera_active || snaps.privacy.microphone_active {
-        surface.fill_circle((width_dip - 12) as f32, 21.0, 3.8, theme.warning);
+        surface.fill_circle((width_dip - 10) as f32, 21.0, 3.4, theme.warning);
     } else if settings.respect_dnd && snaps.dnd.active {
-        surface.fill_circle((width_dip - 12) as f32, 21.0, 3.2, theme.accent);
+        surface.fill_circle((width_dip - 10) as f32, 21.0, 3.0, theme.accent);
     }
 }
 
@@ -6049,15 +6405,13 @@ fn paint_tools_tab(
             let use_url = QR_USE_CUSTOM.load(Ordering::SeqCst);
             let payload = if !use_url && let Some(clip) = snaps.clipboard.items.first() {
                 clip.clone()
-            } else if snaps.lan_drop.active {
-                snaps.lan_drop.url.clone()
             } else {
                 "https://github.com/Aaradhy-singh/SuperiorIsland".to_owned()
             };
             draw_button(
                 surface,
                 if use_url {
-                    "SOURCE: LAN / REPO"
+                    "SOURCE: REPO URL"
                 } else {
                     "SOURCE: CLIPBOARD"
                 },
@@ -6082,30 +6436,6 @@ fn paint_tools_tab(
             }
         }
         _ => {}
-    }
-}
-
-fn short_swatch_label(name: &str) -> &'static str {
-    match name {
-        "liquid-glass" | "liquid" => "L.Glass",
-        "midnight-obsidian" | "obsidian" => "MidObs",
-        "tokyo-night" | "aurora" => "Tokyo",
-        "dracula" | "cyber" => "Dracula",
-        "rose-pine" | "nebula" => "RosePn",
-        "nord" => "Nord",
-        "catppuccin" => "Mocha",
-        "midnight-slate" => "Slate",
-        "obsidian-gold" | "amber" => "Gold",
-        "obsidian-interface" | "porcelain" => "ObsInt",
-        "github-dark" => "GitHub",
-        "night-owl" => "NgtOwl",
-        "everforest" => "Evrfst",
-        "gruvbox" => "Gruvbox",
-        "monokai" => "Monokai",
-        "one-dark" => "OneDark",
-        "solarized-dark" => "Solrzd",
-        "carbon" => "Carbon",
-        _ => "Custom",
     }
 }
 
@@ -6146,12 +6476,26 @@ fn paint_settings_tab(
     );
 
     if page == STYLE_PAGE_COLORS {
+        let max_scroll = max_theme_scroll_px();
+        let scroll_px = STYLE_THEME_SCROLL_PX
+            .load(Ordering::SeqCst)
+            .clamp(0, max_scroll);
+        surface.push_clip_translate(
+            18.0,
+            THEME_VIEWPORT_TOP as f32 - 2.0,
+            448.0,
+            (THEME_VIEWPORT_BOTTOM - THEME_VIEWPORT_TOP + 4) as f32,
+            0.0,
+        );
         for (index, name) in theme::Theme::PRESET_NAMES.iter().enumerate() {
-            let column = (index % 6) as i32;
-            let row = (index / 6) as i32;
-            let x = 20 + column * 77;
-            let y = 128 + row * 36;
-            let rect = ButtonRect::new(x, y, 72, 30);
+            let column = (index % THEME_GRID_COLS as usize) as i32;
+            let row = (index / THEME_GRID_COLS as usize) as i32;
+            let x = 20 + column * THEME_CARD_STRIDE_X;
+            let y = THEME_VIEWPORT_TOP + row * THEME_CARD_STRIDE_Y - scroll_px;
+            if y + THEME_CARD_H < THEME_VIEWPORT_TOP - 2 || y > THEME_VIEWPORT_BOTTOM + 2 {
+                continue;
+            }
+            let rect = ButtonRect::new(x, y, THEME_CARD_W, THEME_CARD_H);
             let selected = settings.theme.preset_name() == Some(*name);
             let hovered = is_cursor_hovering(rect);
             let swatch = theme::Theme::named(name).unwrap_or_default();
@@ -6191,17 +6535,36 @@ fn paint_settings_tab(
                     0.38
                 },
             );
-            surface.fill_circle_alpha(x as f32 + 10.0, y as f32 + 15.0, 5.8, swatch.surface, 0.96);
-            surface.fill_circle(x as f32 + 10.0, y as f32 + 15.0, 3.6, swatch.accent);
-            surface.fill_circle(x as f32 + 12.2, y as f32 + 12.5, 1.4, swatch.secondary);
-            surface.draw_caption_centered(
-                short_swatch_label(name),
-                x + 17,
-                y + 6,
-                53,
-                18,
+            surface.fill_circle_alpha(x as f32 + 15.0, y as f32 + 17.0, 6.2, swatch.surface, 0.96);
+            surface.fill_circle(x as f32 + 15.0, y as f32 + 17.0, 4.0, swatch.accent);
+            surface.fill_circle(x as f32 + 17.5, y as f32 + 14.0, 1.6, swatch.secondary);
+            surface.draw_caption(
+                theme::Theme::display_label(name),
+                x + 26,
+                y + 8,
+                THEME_CARD_W - 30,
                 theme.text,
             );
+        }
+        surface.pop_clip_translate(0.0);
+
+        if max_scroll > 0 {
+            let track_h = (THEME_VIEWPORT_BOTTOM - THEME_VIEWPORT_TOP) as f32;
+            surface.fill_rounded_rect_f(
+                470.0,
+                THEME_VIEWPORT_TOP as f32,
+                5.0,
+                track_h,
+                2.5,
+                theme.card_rgb(),
+                0.65,
+            );
+            let rows = (theme::Theme::PRESET_NAMES.len() as f32 / THEME_GRID_COLS as f32).ceil();
+            let total_h = (rows * THEME_CARD_STRIDE_Y as f32).max(track_h);
+            let thumb_h = (track_h * (track_h / total_h)).max(24.0);
+            let thumb_y = THEME_VIEWPORT_TOP as f32
+                + ((scroll_px as f32 / max_scroll as f32) * (track_h - thumb_h));
+            surface.fill_rounded_rect_f(470.0, thumb_y, 5.0, thumb_h, 2.5, theme.accent, 0.85);
         }
         draw_button(
             surface,
@@ -6569,7 +6932,7 @@ fn hovered_tooltip_text(
             TAB_TIMER => "Countdown, Stopwatch & Focus",
             TAB_SYSTEM => "System Telemetry",
             TAB_PLAN => "Calendar & Live Weather",
-            TAB_SHELF => "File Shelf & LAN Drop",
+            TAB_SHELF => "File Shelf",
             TAB_TOOLS => "Tools · Color · Shot · OCR · QR",
             TAB_SETTINGS => "Themes, Shader FX & Shell",
             _ => "",
@@ -6658,11 +7021,14 @@ fn hovered_tooltip_text(
                 }
             }
             TAB_SHELF => {
-                if SHELF_PASTE_BUTTON.contains(hx, hy) {
-                    return Some("Paste Clipboard Text/File to Shelf".to_owned());
+                if SHELF_ADD_FILE_BUTTON.contains(hx, hy) {
+                    return Some("Add Any File, Media, Document or App".to_owned());
                 }
-                if SHELF_LANDROP_BUTTON.contains(hx, hy) {
-                    return Some("LAN Drop: Phone -> PC Wi-Fi Share".to_owned());
+                if SHELF_ADD_APP_BUTTON.contains(hx, hy) {
+                    return Some("Browse Installed Desktop & Store Apps".to_owned());
+                }
+                if SHELF_PASTE_BUTTON.contains(hx, hy) {
+                    return Some("Paste Clipboard Text or File".to_owned());
                 }
                 if SHELF_CLEAR_BUTTON.contains(hx, hy) {
                     return Some("Clear Shelf".to_owned());
@@ -7267,10 +7633,10 @@ fn paint_overlay_surface_with_snaps(
                     );
                     surface.draw_caption_centered("IMAGE", 88, 224, 48, 16, theme.secondary);
                     surface.draw_text(
-                        &format!("{}x{} px (memory only)", image.width, image.height),
+                        &format!("{}x{} · Click to copy image", image.width, image.height),
                         142,
                         223,
-                        280,
+                        290,
                         theme.text,
                         false,
                     );
@@ -7617,21 +7983,30 @@ fn paint_overlay_surface_with_snaps(
         TAB_PLAN => paint_plan_tab(surface, settings, snaps, strings, theme),
         TAB_TOOLS => paint_tools_tab(surface, snaps, strings, theme),
         TAB_SHELF => {
+            let picker_open = SHELF_APP_PICKER_OPEN.load(Ordering::SeqCst);
             draw_icon_label_pill(
                 surface,
-                VectorIcon::Copy,
-                "PASTE CLIPBOARD",
-                SHELF_PASTE_BUTTON,
+                VectorIcon::Plus,
+                strings.add_file_label,
+                SHELF_ADD_FILE_BUTTON,
                 theme,
                 false,
             );
             draw_icon_label_pill(
                 surface,
-                VectorIcon::WifiDrop,
-                strings.lan_drop_label,
-                SHELF_LANDROP_BUTTON,
+                VectorIcon::ModeCpu,
+                "ADD APP",
+                SHELF_ADD_APP_BUTTON,
                 theme,
-                snaps.lan_drop.active,
+                picker_open,
+            );
+            draw_icon_label_pill(
+                surface,
+                VectorIcon::Copy,
+                "PASTE",
+                SHELF_PASTE_BUTTON,
+                theme,
+                false,
             );
             draw_icon_pill(
                 surface,
@@ -7642,36 +8017,114 @@ fn paint_overlay_surface_with_snaps(
                 false,
             );
 
-            let row_w = if snaps.lan_drop.active { 294 } else { 414 };
-            if snaps.shelf_items.is_empty() {
-                surface.draw_text(strings.shelf_drop_hint, 20, 148, row_w, theme.text, false);
+            if picker_open {
+                let apps = launch_index();
+                let offset = SHELF_APP_SCROLL.load(Ordering::SeqCst).max(0) as usize;
+                for (vis, app) in apps.iter().skip(offset).take(6).enumerate() {
+                    let row_y = 128 + vis as i32 * 22;
+                    let row_rect = ButtonRect::new(20, row_y, 444, 20);
+                    let hov = is_cursor_hovering(row_rect);
+                    surface.fill_rounded_rect_f(
+                        20.0,
+                        row_y as f32,
+                        444.0,
+                        20.0,
+                        6.0,
+                        if hov {
+                            theme::Theme::mix_rgb(theme.card_rgb(), theme.accent, 0.22)
+                        } else {
+                            theme.card_rgb()
+                        },
+                        if hov { 0.92 } else { 0.72 },
+                    );
+                    surface.fill_rounded_rect_f(
+                        24.0,
+                        row_y as f32 + 3.0,
+                        32.0,
+                        14.0,
+                        4.0,
+                        theme.accent,
+                        0.24,
+                    );
+                    surface.draw_caption_centered(
+                        app.kind_badge,
+                        24,
+                        row_y + 3,
+                        32,
+                        14,
+                        theme.accent,
+                    );
+                    surface.draw_caption(
+                        &truncate_text(&app.title, 44),
+                        62,
+                        row_y + 2,
+                        380,
+                        theme.text,
+                    );
+                }
+                surface.draw_caption(
+                    "Scroll to browse installed & Store apps · Click any app to pin.",
+                    20,
+                    268,
+                    456,
+                    theme.muted,
+                );
+            } else if snaps.shelf_items.is_empty() {
+                surface.draw_text(strings.shelf_drop_hint, 20, 148, 456, theme.text, false);
                 surface.draw_text(
-                    "Click LAN DROP to send files from your phone over Wi-Fi QR.",
+                    "Supports .docx, .pdf, .pptx, .png, .jpg, .mp3, .mp4, folders, .exe & Store apps.",
                     20,
                     174,
-                    row_w,
+                    456,
                     theme.muted,
                     false,
                 );
             } else {
-                for (index, item) in snaps.shelf_items.iter().enumerate() {
-                    let row_y = 128 + index as i32 * 26;
-                    draw_button(
-                        surface,
-                        &truncate_text(&item.label(), if snaps.lan_drop.active { 30 } else { 48 }),
-                        ButtonRect::new(20, row_y, row_w, 22),
-                        theme,
-                        false,
+                for (index, item) in snaps.shelf_items.iter().take(MAX_SHELF_ITEMS).enumerate() {
+                    let row_y = 128 + index as i32 * 22;
+                    let row_rect = ButtonRect::new(20, row_y, 414, 20);
+                    let hov = is_cursor_hovering(row_rect);
+                    surface.fill_rounded_rect_f(
+                        20.0,
+                        row_y as f32,
+                        414.0,
+                        20.0,
+                        6.0,
+                        if hov {
+                            theme::Theme::mix_rgb(theme.card_rgb(), theme.accent, 0.22)
+                        } else {
+                            theme.card_rgb()
+                        },
+                        if hov { 0.90 } else { 0.72 },
+                    );
+                    surface.fill_rounded_rect_f(
+                        24.0,
+                        row_y as f32 + 3.0,
+                        34.0,
+                        14.0,
+                        4.0,
+                        theme.accent,
+                        0.24,
+                    );
+                    surface.draw_caption_centered(
+                        item.kind_badge(),
+                        24,
+                        row_y + 3,
+                        34,
+                        14,
+                        theme.accent,
+                    );
+                    surface.draw_caption(
+                        &truncate_text(&item.label(), 44),
+                        64,
+                        row_y + 2,
+                        364,
+                        theme.text,
                     );
                     draw_icon_pill(
                         surface,
                         VectorIcon::Close,
-                        ButtonRect::new(
-                            if snaps.lan_drop.active { 320 } else { 440 },
-                            row_y,
-                            36,
-                            22,
-                        ),
+                        ButtonRect::new(440, row_y, 36, 20),
                         theme,
                         false,
                         false,
@@ -7679,45 +8132,23 @@ fn paint_overlay_surface_with_snaps(
                 }
             }
 
-            if snaps.lan_drop.active {
-                if let Some(matrix) = qr::encode_qr(snaps.lan_drop.url.as_bytes()) {
-                    render_qr_matrix(surface, &matrix, 368, 126, 98);
-                }
-                draw_button(
-                    surface,
-                    "COPY LAN URL",
-                    ButtonRect::new(326, 230, 150, 28),
-                    theme,
-                    true,
-                );
-                surface.draw_caption(
-                    &truncate_text(
-                        &format!(
-                            "Rx {} · {}",
-                            snaps.lan_drop.uploaded_count, snaps.lan_drop.last_event
-                        ),
-                        42,
-                    ),
-                    20,
-                    268,
-                    456,
-                    theme.accent,
-                );
-            } else if SHELF_OPEN_ERROR.load(Ordering::SeqCst) {
-                surface.draw_caption(
-                    "Could not open or copy that item.",
-                    20,
-                    268,
-                    456,
-                    theme.warning,
-                );
-            } else {
-                let mode = if settings.shelf_persist {
-                    "Saved locally in shelf.json · Drag item out or click to open."
+            if !picker_open {
+                if SHELF_OPEN_ERROR.load(Ordering::SeqCst) {
+                    surface.draw_caption(
+                        "Could not open or copy that item.",
+                        20,
+                        268,
+                        456,
+                        theme.warning,
+                    );
                 } else {
-                    "Memory-only shelf · Drag file out onto any app."
-                };
-                surface.draw_caption(mode, 20, 268, 456, theme.muted);
+                    let mode = if settings.shelf_persist {
+                        "Saved in shelf.json · Drag out or click to open."
+                    } else {
+                        "Memory-only shelf · Drag files out or click to launch."
+                    };
+                    surface.draw_caption(mode, 20, 268, 456, theme.muted);
+                }
             }
         }
         TAB_SETTINGS => paint_settings_tab(surface, settings, strings, theme),
@@ -7897,17 +8328,17 @@ fn screenshot_selftest(out_dir: &str) {
         &tokyo,
     );
 
-    let mut dracula = settings.clone();
-    dracula.accent_mode = AccentMode::Theme;
-    dracula.theme = theme::Theme::named("dracula").unwrap_or_default();
+    let mut snowfall = settings.clone();
+    snowfall.accent_mode = AccentMode::Theme;
+    snowfall.theme = theme::Theme::named("snowfall").unwrap_or_default();
     ACTIVE_TAB.store(TAB_VOLUME, Ordering::SeqCst);
     let b6 = render_preview_bmp(
-        &dir.join("dracula.bmp"),
+        &dir.join("snowfall.bmp"),
         EXPANDED_WIDTH,
         EXPANDED_HEIGHT,
         96,
         true,
-        &dracula,
+        &snowfall,
     );
 
     let mut weather_pill = settings.clone();
@@ -7937,9 +8368,9 @@ fn screenshot_selftest(out_dir: &str) {
         &obsidian,
     );
 
-    let mut mocha = settings.clone();
-    mocha.accent_mode = AccentMode::Theme;
-    mocha.theme = theme::Theme::named("catppuccin").unwrap_or_default();
+    let mut pitch = settings.clone();
+    pitch.accent_mode = AccentMode::Theme;
+    pitch.theme = theme::Theme::named("pitch-dark").unwrap_or_default();
     ACTIVE_TAB.store(TAB_TOOLS, Ordering::SeqCst);
     let b9 = render_preview_bmp(
         &dir.join("tools.bmp"),
@@ -7947,7 +8378,7 @@ fn screenshot_selftest(out_dir: &str) {
         EXPANDED_HEIGHT,
         96,
         true,
-        &mocha,
+        &pitch,
     );
 
     ACTIVE_TAB.store(prev_tab, Ordering::SeqCst);
@@ -8055,7 +8486,7 @@ fn main() {
         let instance = GetModuleHandleW(None).unwrap_or_default();
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: WNDCLASS_STYLES(0),
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -8091,6 +8522,7 @@ fn main() {
 
         let hwnd = if !gpu_hwnd.0.is_null() {
             if let Some(gpu) = GpuCompositor::try_create(gpu_hwnd, cap_w, cap_h) {
+                HAS_GPU_COMPOSITOR.store(true, Ordering::Release);
                 let _ = GPU_COMPOSITOR.set(Mutex::new(Some(gpu)));
                 gpu_hwnd
             } else {
@@ -8190,6 +8622,9 @@ fn main() {
         update_countdown_timer(hwnd);
 
         DragAcceptFiles(hwnd, BOOL(1));
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, None);
+        let _ = ChangeWindowMessageFilterEx(hwnd, 0x0049, MSGFLT_ALLOW, None);
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
         let taskbar_created_name = wstr("TaskbarCreated");
         let taskbar_created = RegisterWindowMessageW(PCWSTR(taskbar_created_name.as_ptr()));
         if taskbar_created == 0 {
@@ -8287,46 +8722,51 @@ fn main() {
             }
             let settings_now = settings_snapshot().unwrap_or_default();
             let anim_now = ANIM_ACTIVE.load(Ordering::SeqCst);
+            let vsync_now = should_drive_vsync_frames(&settings_now);
+            let dirty_now = NEEDS_PRESENT.load(Ordering::Acquire);
             let visible_now = IsWindowVisible(hwnd).as_bool();
-            if should_drive_vsync_frames(&settings_now) && (visible_now || anim_now) {
-                set_high_res_timer(true);
-                let hz = CACHED_MONITOR_HZ.load(Ordering::SeqCst);
-                let expanded_now = EXPANDED.load(Ordering::SeqCst);
-                let eff_fps = if anim_now || expanded_now {
-                    settings_now.target_fps
+            if visible_now && (anim_now || vsync_now || dirty_now) {
+                let min_interval = if anim_now || vsync_now {
+                    set_high_res_timer(true);
+                    let hz = CACHED_MONITOR_HZ.load(Ordering::SeqCst);
+                    let expanded_now = EXPANDED.load(Ordering::SeqCst);
+                    let eff_fps = if anim_now || expanded_now {
+                        settings_now.target_fps
+                    } else {
+                        settings_now.target_fps.min(60)
+                    };
+                    Duration::from_millis(adaptive_frame_interval_ms(hz, eff_fps) as u64)
                 } else {
-                    settings_now.target_fps.min(60)
+                    Duration::ZERO
                 };
-                let interval_ms = adaptive_frame_interval_ms(hz, eff_fps);
-                let frame_interval = Duration::from_millis(interval_ms as u64);
 
-                // Never let WM_MOUSEMOVE storms starve open/close transitions or capsule shaders.
-                if (anim_now && !was_anim_active) || last_frame_step.elapsed() >= frame_interval {
+                // At most one D3D11/DXGI Present per frame interval; input never blocks on VSync.
+                if dirty_now
+                    || (anim_now && !was_anim_active)
+                    || last_frame_step.elapsed() >= min_interval
+                {
+                    NEEDS_PRESENT.store(false, Ordering::Release);
+                    if let Some(wh) = waitable_handle {
+                        let _ = WaitForSingleObjectEx(wh, 16, false);
+                    }
                     step_expand_animation(hwnd);
                     last_frame_step = Instant::now();
                 }
                 was_anim_active = ANIM_ACTIVE.load(Ordering::SeqCst);
 
-                let remain_ms = frame_interval
-                    .saturating_sub(last_frame_step.elapsed())
-                    .as_millis()
-                    .clamp(1, 16) as u32;
-                if let Some(handle) = waitable_handle {
-                    let handles = [handle];
-                    let wait = MsgWaitForMultipleObjectsEx(
-                        Some(&handles),
-                        remain_ms,
-                        QS_ALLINPUT,
-                        MWMO_INPUTAVAILABLE,
-                    );
-                    if (wait == WAIT_OBJECT_0 && ANIM_ACTIVE.load(Ordering::SeqCst))
-                        || wait == WAIT_TIMEOUT
-                        || last_frame_step.elapsed() >= frame_interval
-                    {
-                        step_expand_animation(hwnd);
-                        last_frame_step = Instant::now();
-                    }
+                let remain_ms = if NEEDS_PRESENT.load(Ordering::Acquire) {
+                    0
+                } else if ANIM_ACTIVE.load(Ordering::SeqCst)
+                    || should_drive_vsync_frames(&settings_now)
+                {
+                    min_interval
+                        .saturating_sub(last_frame_step.elapsed())
+                        .as_millis()
+                        .clamp(1, 16) as u32
                 } else {
+                    INFINITE
+                };
+                if remain_ms > 0 {
                     let _ = MsgWaitForMultipleObjectsEx(
                         None,
                         remain_ms,
@@ -8347,12 +8787,6 @@ fn main() {
         let _ = UnregisterHotKey(hwnd, HOTKEY_LOOKUP_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_GAME_HUD_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_MIC_MUTE_ID);
-        if let Some(guard) = LAN_DROP.get()
-            && let Ok(mut slot) = guard.lock()
-            && let Some(server) = slot.take()
-        {
-            server.stop();
-        }
         update_active_provider_timer(hwnd, false);
         sync_spectrum_gate(hwnd, false);
         if let Some(holder) = BACKDROP.get()
@@ -8430,8 +8864,8 @@ mod tests {
         compute_overlay_origin_for_edge, countdown_tick_interval_ms, cycle_tab,
         effective_pill_mode, format_network_rate, format_stopwatch, is_shell_desktop_class,
         paint_layered_overlay, rect_covers_monitor, render_to_bmp, resolve_accent_color,
-        rgb_from_colorref, scale_for_dpi, settings_palette_index, should_suppress_for_fullscreen,
-        tab_at, window_height, window_width,
+        rgb_from_colorref, scale_for_dpi, settings_palette_index_at,
+        should_suppress_for_fullscreen, tab_at, window_height, window_width,
     };
     use crate::media::{MediaArt, MediaSnapshot};
     use crate::settings::{AccentMode, AnimationStyle, CollapsedPillMode, EdgePosition, Settings};
@@ -8558,13 +8992,14 @@ mod tests {
     }
 
     #[test]
-    fn style_palette_hit_targets_match_the_eighteen_theme_grid() {
-        assert_eq!(settings_palette_index(20, 128), Some(0));
-        assert_eq!(settings_palette_index(475, 157), Some(5));
-        assert_eq!(settings_palette_index(475, 229), Some(17));
-        assert_eq!(settings_palette_index(92, 130), None);
-        assert_eq!(settings_palette_index(100, 160), None);
-        assert_eq!(settings_palette_index(0, 128), None);
+    fn style_palette_hit_targets_match_the_scrollable_theme_grid() {
+        assert_eq!(settings_palette_index_at(20, 126, 0), Some(0));
+        assert_eq!(settings_palette_index_at(457, 159, 0), Some(2));
+        assert_eq!(settings_palette_index_at(20, 239, 0), Some(6));
+        assert_eq!(settings_palette_index_at(20, 239, 120), Some(15));
+        assert_eq!(settings_palette_index_at(166, 130, 0), None);
+        assert_eq!(settings_palette_index_at(100, 162, 0), None);
+        assert_eq!(settings_palette_index_at(0, 126, 0), None);
     }
 
     #[test]

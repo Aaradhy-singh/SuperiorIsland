@@ -206,7 +206,6 @@ module!(ControlsModule, "controls", "Controls & Night Tint");
 module!(ToolsModule, "tools", "Color, Shot, OCR & QR");
 module!(OcrModule, "capture-ocr", "Color Picker, Shot & OCR");
 module!(LauncherModule, "launcher", "App & Settings Launcher");
-module!(LanDropModule, "lan-drop", "LAN Drop Server");
 module!(AgentsModule, "agents", "Local Agent Watcher");
 
 pub fn defaults() -> Vec<Box<dyn Module>> {
@@ -231,7 +230,6 @@ pub fn defaults() -> Vec<Box<dyn Module>> {
         Box::new(ToolsModule),
         Box::new(OcrModule),
         Box::new(LauncherModule),
-        Box::new(LanDropModule),
         Box::new(AgentsModule),
     ]
 }
