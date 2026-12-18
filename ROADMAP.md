@@ -13,7 +13,7 @@
 - [x] notification-area tray menu and Explorer restart recovery
 - [x] single-instance mutex (checked prior to GPU/window creation) with existing-window activation on relaunch
 
-The shell now includes a `204x42` logical-pixel collapsed pill (expanding dynamically up to `280x42` for weather/DND, switchable across `Time & Media`, `Telemetry HUD`, `Net Speed`, `Weather`, and `Battery` modes, or shrinking to `144x30` in optional Slim-on-Maximized mode) and a `496x304` icon-first expanded panel (live scalable `85%`–`130%`, morphing smoothly with cross-fade and hover tooltips) across nine tabs (`Media`, `Volume`, `Clipboard`, `Timer`, `System`, `Plan`, `Shelf`, overflow `Tools`, `Style`), 18 HLSL-shaded themes, privacy-safe opt-in defaults, hover-to-expand by default, direct island right-click/header Hide, Pin, & Power Quit controls, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, shuffle/repeat toggles, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
+The shell now includes a `204x42` logical-pixel collapsed pill (expanding dynamically up to `280x42` for weather/DND, switchable across `Time & Media`, `Net Speed`, `CPU / GPU / RAM`, `Time & Weather`, and `Battery` modes, or shrinking to `144x30` in optional Slim-on-Maximized mode) and a `496x304` icon-first expanded panel (live scalable `85%`–`130%`, morphing smoothly with cross-fade and hover tooltips) across nine tabs (`Media`, `Volume`, `Clipboard`, `Timer`, `System`, `Plan`, `Shelf`, overflow `Tools`, `Style`), 16 scrollable theme presets across 9 HLSL pixel shaders (including `Liquid Glass`, `Snowfall`, and `Pitch Dark`), privacy-safe opt-in defaults, hover-to-expand by default, custom embedded app/tray branding (`assets/superior-island.ico`), direct island right-click/header Hide, Pin, & Power Quit controls, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
 Launching the executable again signals the existing instance and reveals its
 overlay instead of silently starting another copy.
 Master volume/mute, per-app WASAPI audio session mixing, microphone mute, and 5% adjustment/mute controls use Core Audio on a separate worker.
@@ -30,7 +30,7 @@ by default, clipboard contents are never persisted or logged, and live interacti
 status are available in the System tab with live sparklines. Sampling runs on a worker and
 is requested once per second only while that tab is visible; CPU and network counters require two samples.
 Battery status has not been verified on physical battery hardware.
-The file shelf accepts up to four dropped paths, pasted text snippets, or pinned app shortcuts, opens or drags items via native OLE drag-out (`DoDragDrop`), and defaults to memory-only (with optional `shelf.json` persistence).
+The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped paths, pasted text snippets, desktop/Start Menu apps, and Store/UWP (`shell:AppsFolder\...`) apps with live Windows shell icons (`src/icons.rs`), opens or drags items via native OLE drag-out (`DoDragDrop`), and defaults to memory-only (with optional `shelf.json` persistence).
 
 ## Phase 2: core utility
 
@@ -60,7 +60,7 @@ The file shelf accepts up to four dropped paths, pasted text snippets, or pinned
 
 ## Phase 3: polish
 
-- [x] in-app palette picker with 18 HLSL-shaded themes (`Liquid Glass` default, `Aurora`, `Neon Cyber`, `Nebula`, `Prism`, `Frosted Ice`, `Porcelain` light mode, etc.)
+- [x] in-app scrollable palette picker with 16 themes across 9 HLSL pixel shaders (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`)
 - [x] custom accent color picker
 - [x] colors/options/prefs/shell subpages in Style settings + live scaling (`85%`/`100%`/`115%`/`130%`), top-edge gap presets (`10/14/18/24` px), collapsed pill mode switching, and right-click/header Hide, Pin, & Power Quit controls
 - [x] selectable pill, rounded-rectangle, square, notch, and floating overlay shapes
@@ -100,11 +100,11 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [x] reduced-motion option and per-monitor placement
 - [x] per-app WASAPI audio session mixer, mic mute hotkey (`Ctrl+Alt+M`), Wi-Fi/Bluetooth radio toggles, reversible `SetDeviceGammaRamp` Night Tint, and Focus Mode alert queue
 - [x] password-manager clipboard filter, search, and pinned clips (`CLIP`)
-- [x] offline power tools (`TLS`): scientific/financial calculator, unit/timezone converter, `11x11` loupe color picker, lossless PNG region capture, `Windows.Media.Ocr`, and ISO 18004 QR generator
+- [x] offline power tools (`TLS`): `11x11` loupe color picker, lossless PNG region capture, `Windows.Media.Ocr`, and ISO 18004 QR generator
 - [x] unified `Ctrl+Alt+Space` command/launcher palette (`=`, `>`, `@city`, Dictionary/Wiki)
-- [x] File Shelf OLE drag-out, app shortcuts, and session-scoped local LAN Drop + QR
-- [x] hover-open dwell/leave, Slim-on-Maximized mode, multi-edge docking, post-collapse RAM trim, telemetry sparklines, stopwatch laps, inline task checkboxes, and opt-in metadata-only local AI agent watcher
-- [ ] full interactive physical desktop verification (live media players, multi-monitor unplugging, fullscreen games, physical Wi-Fi/BT hardware toggles, LAN Drop phone transfer, OCR language packs)
+- [x] File Shelf OLE drag-out and pinned desktop/Store app shortcuts with live Windows shell icons (`src/icons.rs`)
+- [x] hover-open dwell/leave, Slim-on-Maximized mode, multi-edge docking, post-collapse RAM trim, telemetry sparklines, and stopwatch laps
+- [ ] full interactive physical desktop verification (live media players, multi-monitor unplugging, fullscreen games, physical Wi-Fi/BT hardware toggles, OCR language packs)
 
 The Windows notification listener is intentionally not exposed in the current
 portable executable: Microsoft's API requires a manifest capability and user
