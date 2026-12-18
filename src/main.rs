@@ -12,6 +12,7 @@ mod controls;
 mod dnd;
 mod gpu;
 mod i18n;
+mod icons;
 mod launcher;
 mod lookup;
 #[cfg(test)]
@@ -46,6 +47,7 @@ use capture::{
 use clipboard::ClipboardClient;
 use controls::{ControlsAction, ControlsClient, ControlsSnapshot, FocusQueue};
 use gpu::{GpuCompositor, ShaderBmpSpec, ShaderFrameParams, render_shader_bmp};
+use icons::{CachedIcon, IconCache};
 use launcher::{LaunchTarget, build_launch_index, execute_target, search_targets};
 use lookup::{LookupClient, LookupStatus};
 use media::{
@@ -324,6 +326,7 @@ struct CachedMonitorInfo {
 static BRIGHTNESS: OnceLock<BrightnessClient> = OnceLock::new();
 static CLIPBOARD: OnceLock<ClipboardClient> = OnceLock::new();
 static FILE_SHELF: OnceLock<Mutex<FileShelf>> = OnceLock::new();
+static ICON_CACHE: OnceLock<IconCache> = OnceLock::new();
 static SYSTEM: OnceLock<SystemClient> = OnceLock::new();
 static PRIVACY: OnceLock<PrivacyClient> = OnceLock::new();
 static NOTIFICATIONS: OnceLock<NotificationClient> = OnceLock::new();
@@ -2293,8 +2296,33 @@ fn open_shelf_item(hwnd: HWND, index: usize) {
     }
 }
 
+fn load_app_icon(small: bool) -> std::result::Result<HICON, windows::core::Error> {
+    let instance = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+    let (cx, cy) = unsafe {
+        if small {
+            (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON))
+        } else {
+            (GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON))
+        }
+    };
+    if let Ok(handle) = unsafe {
+        LoadImageW(
+            instance,
+            PCWSTR::from_raw(std::ptr::without_provenance(1)),
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR | LR_SHARED,
+        )
+    } && !handle.is_invalid()
+    {
+        return Ok(HICON(handle.0));
+    }
+    unsafe { LoadIconW(None, IDI_APPLICATION) }
+}
+
 fn add_tray_icon(hwnd: HWND) -> bool {
-    let icon = match unsafe { LoadIconW(None, IDI_APPLICATION) } {
+    let icon = match load_app_icon(true) {
         Ok(icon) => icon,
         Err(error) => {
             eprintln!("Could not load the tray icon: {error}");
@@ -6271,6 +6299,54 @@ fn render_sparkline(surface: &mut DrawSurface<'_>, samples: &[u8], spec: Sparkli
     surface.fill_circle(lx, ly, 2.5, 0xFFFFFF);
 }
 
+fn lookup_app_icon(target: &str) -> Option<CachedIcon> {
+    ICON_CACHE
+        .get()
+        .and_then(|cache| cache.lookup_or_request(target))
+}
+
+fn lookup_shelf_item_icon(item: &ShelfItem) -> (Option<CachedIcon>, VectorIcon) {
+    match item {
+        ShelfItem::File(path) => {
+            let target = path.to_string_lossy();
+            (lookup_app_icon(&target), VectorIcon::Plus)
+        }
+        ShelfItem::Shortcut { target, .. } => (lookup_app_icon(target), VectorIcon::ModeCpu),
+        ShelfItem::Snippet(_) => (None, VectorIcon::Copy),
+    }
+}
+
+fn draw_shelf_row_icon(
+    surface: &mut DrawSurface<'_>,
+    x: i32,
+    y: i32,
+    icon: Option<&CachedIcon>,
+    fallback: VectorIcon,
+    theme: theme::Theme,
+) {
+    if let Some(ic) = icon {
+        surface.draw_bgra_thumbnail(ThumbnailSpec {
+            x,
+            y,
+            width: 16,
+            height: 16,
+            img_w: ic.width,
+            img_h: ic.height,
+            bgra_top_down: &ic.bgra,
+        });
+    } else {
+        surface.fill_rounded_rect_f(x as f32, y as f32, 16.0, 16.0, 4.0, theme.accent, 0.16);
+        surface.draw_icon(
+            fallback,
+            x as f32 + 8.0,
+            y as f32 + 8.0,
+            10.0,
+            theme.accent,
+            0.90,
+        );
+    }
+}
+
 fn paint_tools_tab(
     surface: &mut DrawSurface<'_>,
     snaps: &ExpandedSnapshots,
@@ -8044,8 +8120,17 @@ fn paint_overlay_surface_with_snaps(
                         },
                         if hov { 0.92 } else { 0.72 },
                     );
+                    let app_icon = lookup_app_icon(&app.target);
+                    draw_shelf_row_icon(
+                        surface,
+                        24,
+                        row_y + 2,
+                        app_icon.as_ref(),
+                        VectorIcon::ModeCpu,
+                        theme,
+                    );
                     surface.fill_rounded_rect_f(
-                        24.0,
+                        44.0,
                         row_y as f32 + 3.0,
                         32.0,
                         14.0,
@@ -8055,17 +8140,17 @@ fn paint_overlay_surface_with_snaps(
                     );
                     surface.draw_caption_centered(
                         app.kind_badge,
-                        24,
+                        44,
                         row_y + 3,
                         32,
                         14,
                         theme.accent,
                     );
                     surface.draw_caption(
-                        &truncate_text(&app.title, 44),
-                        62,
+                        &truncate_text(&app.title, 40),
+                        82,
                         row_y + 2,
-                        380,
+                        360,
                         theme.text,
                     );
                 }
@@ -8104,8 +8189,17 @@ fn paint_overlay_surface_with_snaps(
                         },
                         if hov { 0.90 } else { 0.72 },
                     );
+                    let (item_icon, fallback_icon) = lookup_shelf_item_icon(item);
+                    draw_shelf_row_icon(
+                        surface,
+                        24,
+                        row_y + 2,
+                        item_icon.as_ref(),
+                        fallback_icon,
+                        theme,
+                    );
                     surface.fill_rounded_rect_f(
-                        24.0,
+                        44.0,
                         row_y as f32 + 3.0,
                         34.0,
                         14.0,
@@ -8115,17 +8209,17 @@ fn paint_overlay_surface_with_snaps(
                     );
                     surface.draw_caption_centered(
                         item.kind_badge(),
-                        24,
+                        44,
                         row_y + 3,
                         34,
                         14,
                         theme.accent,
                     );
                     surface.draw_caption(
-                        &truncate_text(&item.label(), 44),
-                        64,
+                        &truncate_text(&item.label(), 40),
+                        84,
                         row_y + 2,
-                        364,
+                        344,
                         theme.text,
                     );
                     draw_icon_pill(
@@ -8461,17 +8555,49 @@ fn screenshot_selftest(out_dir: &str) {
         &weather_snaps,
     );
 
+    let icon_cache = ICON_CACHE.get_or_init(IconCache::new_offline);
+    let mut shelf_snaps = build_snapshots_now();
+    let sample_items = vec![
+        ShelfItem::Shortcut {
+            label: "File Explorer".to_owned(),
+            target: "C:\\Windows\\explorer.exe".to_owned(),
+        },
+        ShelfItem::Shortcut {
+            label: "Notepad".to_owned(),
+            target: "C:\\Windows\\notepad.exe".to_owned(),
+        },
+        ShelfItem::Shortcut {
+            label: "Settings".to_owned(),
+            target: "ms-settings:display".to_owned(),
+        },
+        ShelfItem::File(PathBuf::from("C:\\Windows\\System32\\cmd.exe")),
+        ShelfItem::Snippet("Clipboard quick note snippet".to_owned()),
+    ];
+    for item in &sample_items {
+        match item {
+            ShelfItem::File(path) => {
+                let _ = icon_cache.resolve_sync(&path.to_string_lossy());
+            }
+            ShelfItem::Shortcut { target, .. } => {
+                let _ = icon_cache.resolve_sync(target);
+            }
+            ShelfItem::Snippet(_) => {}
+        }
+    }
+    shelf_snaps.shelf_items = sample_items;
+
     let mut obsidian = settings.clone();
     obsidian.accent_mode = AccentMode::Theme;
     obsidian.theme = theme::Theme::named("midnight-obsidian").unwrap_or_default();
     ACTIVE_TAB.store(TAB_SHELF, Ordering::SeqCst);
-    let b8 = render_preview_bmp(
+    let b8 = render_preview_bmp_with_snaps(
         &dir.join("shelf.bmp"),
         EXPANDED_WIDTH,
         EXPANDED_HEIGHT,
         96,
         true,
         &obsidian,
+        &shelf_snaps,
     );
 
     let mut pitch = settings.clone();
@@ -8595,6 +8721,8 @@ fn main() {
             style: WNDCLASS_STYLES(0),
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),
+            hIcon: load_app_icon(false).unwrap_or_default(),
+            hIconSm: load_app_icon(true).unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
@@ -8721,6 +8849,9 @@ fn main() {
             WM_PROVIDER_UPDATED,
         );
         let _ = NOTIFICATIONS.set(notif_client);
+        let (icon_cache, _icon_worker) =
+            IconCache::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
+        let _ = ICON_CACHE.set(icon_cache);
 
         refresh_cached_snapshots();
         update_click_through_style(hwnd);
