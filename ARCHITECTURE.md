@@ -8,13 +8,16 @@ without affecting the window or message loop.
 
 ## Stack
 
-- Rust stable
-- Win32 window and input APIs
-- Direct2D and DirectWrite for the rendering path
-- Windows Media Control API for media sessions
-- Windows notification listener APIs
+- Rust 2024, stable MSVC toolchain, static CRT
+- Win32 window, input, and message-loop APIs
+- Direct3D 11 + DirectComposition swapchain with an HLSL pixel shader (src/shader.hlsl, 9 shader modes) for the glass backdrop
+- Direct2D and DirectWrite for the UI overlay, with a GDI UpdateLayeredWindow fallback
+- Windows Media Control (GSMTC) for media sessions
+- Core Audio / WASAPI, DDC/CI and WMI for volume and brightness
+- Windows notification listener API (requires package identity; see PACKAGING_SPIKE.md)
 - Win32 clipboard format listener
 - PDH/WMI/WinRT for hardware and privacy state
+- WinHTTP for the opt-in weather and lookup calls
 - JSON local settings
 - SQLite only if a future module needs durable indexed history
 
@@ -64,15 +67,24 @@ Core modules:
 - Focus mode
 - Quick search
 
-Optional modules:
+Implemented optional modules:
 
-- Lyrics
 - Battery and Bluetooth
-- App shortcuts
-- Tasks and reminders
-- File Drop
+- App shortcuts (Shelf and launcher)
+- File shelf
+- Coding-agent status (metadata only, off by default)
+
+Present in the source tree but not part of the shipped binary (compiled only under cfg(test), or not declared in main.rs):
+
+- Lyrics (src/lyrics.rs)
+- Tasks and reminders (src/tasks.rs)
+- Notes and checklist (src/notes.rs)
+
+Settings fields and module descriptors for lyrics and tasks are registered in `settings.rs` and `modules.rs` (and printed by `--selftest`) but no shipped code path uses them.
+
+Planned, no code yet:
+
 - AI assistant
-- Coding-agent status
 - Pixel/mascot companion
 
 ## Source synthesis

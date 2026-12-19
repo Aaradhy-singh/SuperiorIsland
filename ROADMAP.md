@@ -13,7 +13,7 @@
 - [x] notification-area tray menu and Explorer restart recovery
 - [x] single-instance mutex (checked prior to GPU/window creation) with existing-window activation on relaunch
 
-The shell now includes a `204x42` logical-pixel collapsed pill (expanding dynamically up to `280x42` for weather/DND, switchable across `Time & Media`, `Net Speed`, `CPU / GPU / RAM`, `Time & Weather`, and `Battery` modes, or shrinking to `144x30` in optional Slim-on-Maximized mode) and a `496x304` icon-first expanded panel (live scalable `85%`–`130%`, morphing smoothly with cross-fade and hover tooltips) across nine tabs (`Media`, `Volume`, `Clipboard`, `Timer`, `System`, `Plan`, `Shelf`, overflow `Tools`, `Style`), 16 scrollable theme presets across 9 HLSL pixel shaders (including `Liquid Glass`, `Snowfall`, and `Pitch Dark`), privacy-safe opt-in defaults, hover-to-expand by default, custom embedded app/tray branding (`assets/superior-island.ico`), direct island right-click/header Hide, Pin, & Power Quit controls, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
+The shell now includes a `204x42` logical-pixel collapsed pill (expanding dynamically up to `280x42` for weather/DND, switchable across `Time & Media`, `Net Speed`, `CPU / GPU / RAM`, `Time & Weather`, and `Battery` modes, or shrinking to `144x30` in optional Slim-on-Maximized mode) and a `496x304` icon-first expanded panel (live scalable `85%`–`130%`, morphing smoothly with cross-fade and hover tooltips) across nine tabs (`Media`, `Volume`, `Clipboard`, `Timer`, `System`, `Plan`, `Shelf`, overflow `Tools`, `Style`), 16 scrollable theme presets across 9 HLSL shader modes (including `Liquid Glass`, `Snowfall`, and `Pitch Dark`), privacy-safe opt-in defaults, hover-to-expand by default, custom embedded app/tray branding (`assets/superior-island.ico`), direct island right-click/header Hide, Pin, & Power Quit controls, and headless `--selftest` / `--probe` / `--screenshot` modes. The Media panel uses Windows GSMTC for current track metadata, WIC album artwork, interactive seek scrubbing, multi-source session switching, and playback controls, refreshing only while active, expanded, and visible (plus event-driven updates). It runs on a background COM worker and was probed against a live desktop session, while full multi-player interactive verification remains open.
 Launching the executable again signals the existing instance and reveals its
 overlay instead of silently starting another copy.
 Master volume/mute, per-app WASAPI audio session mixing, microphone mute, and 5% adjustment/mute controls use Core Audio on a separate worker.
@@ -36,12 +36,13 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 
 - [x] Windows media sessions, WIC album artwork, dynamic contrast accenting, timeline scrubber seek, multi-source dock, and transport controls
 - [x] gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, zero idle CPU)
-- [x] opt-in synced LRC & plain lyrics (`lrclib.net`) with bounded local cache and offset tuning
+- [ ] opt-in synced LRC & plain lyrics (`lrclib.net`): `src/lyrics.rs` is compiled only under `cfg(test)`; the `lyrics_*` settings fields and the `LyricsModule` descriptor exist as placeholders with no runtime effect
 - [x] Core Audio master volume/mute state and user controls
 - [x] Bluetooth connected device & PnP battery watcher with connect/disconnect alerts
 - [x] CPU, memory, GPU 3D engine %, Disk %, battery, and aggregate network throughput panel + compact `Ctrl+Alt+G` Game HUD strip
 - [x] Focus Assist / Do Not Disturb awareness (`SHQueryUserNotificationState`)
-- [x] interactive monthly calendar with scheduled task highlights & opt-in Open-Meteo weather
+- [x] interactive monthly calendar & opt-in Open-Meteo weather
+- [ ] calendar highlights for scheduled tasks (`calendar::open_task_days_in_month` exists but nothing calls it)
 - [x] explicit `Ctrl+Alt+Space` Quick Lookup card (Dictionary + Wikipedia REST summary)
 - [x] countdown timer with presets, pause/resume, adjustment, and restart
 - [x] stopwatch with pause/resume and reset
@@ -60,7 +61,7 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 
 ## Phase 3: polish
 
-- [x] in-app scrollable palette picker with 16 themes across 9 HLSL pixel shaders (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`)
+- [x] in-app scrollable palette picker with 16 themes across 9 HLSL shader modes (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`)
 - [x] custom accent color picker
 - [x] colors/options/prefs/shell subpages in Style settings + live scaling (`85%`/`100%`/`115%`/`130%`), top-edge gap presets (`10/14/18/24` px), collapsed pill mode switching, and right-click/header Hide, Pin, & Power Quit controls
 - [x] selectable pill, rounded-rectangle, square, notch, and floating overlay shapes
@@ -89,8 +90,8 @@ The reference projects combine many distinct utilities. Add them as focused,
 opt-in modules while keeping the island compact and the shared shell responsive:
 
 - [x] session-only hourly water reminder
-- [x] bounded local notes and plain-text checklist editor
-- [x] explicit UTC due-time task reminders through the notification-area icon
+- [ ] bounded local notes and plain-text checklist editor (`src/notes.rs` is not declared as a module in `main.rs`, so it is not compiled)
+- [ ] explicit UTC due-time task reminders through the notification-area icon (`src/tasks.rs` is compiled only under `cfg(test)`; `TasksModule` and `TaskReminderModule` descriptors exist as placeholders with no runtime effect)
 - [x] device status/events
 - [x] event-driven volume/device alerts
 - [x] lock-key status (Caps/Num Lock in System tab)

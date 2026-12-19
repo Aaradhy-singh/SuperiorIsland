@@ -5,7 +5,7 @@
 # SuperiorIsland
 
 **A native, GPU-composited Dynamic Island for Windows 10 & Windows 11.**  
-Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single ~1.5 MB portable `.exe`, **0% idle CPU**, static CRT (zero VC++ redistributables required).
+Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (~1.5 MB at v0.2.0), designed for **near-zero idle CPU**, static CRT (zero VC++ redistributables required).
 
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
 [![Built With](https://img.shields.io/badge/Rust_2024-D3D11_%2B_HLSL-A78BFA?style=for-the-badge&logo=rust&logoColor=white)](#build-from-source)
@@ -57,7 +57,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 | **Plan** | Interactive monthly calendar paired with live local clock and opt-in **Open-Meteo weather** (`°C` / `°F`, preset & custom cities) |
 | **Shelf** | Pin up to **6** items (`MAX_SHELF_ITEMS = 6`) via **`ADD FILE / APP`**, **`ADD APP`** (Start Menu, Desktop & Microsoft Store `shell:AppsFolder\...` apps), drag-and-drop, or **`PASTE`**, complete with **live Windows app & file icons** ([`src/icons.rs`](src/icons.rs)), native OLE drag-out (`DoDragDrop`), and optional `shelf.json` persistence |
 | **Tools** (`...`) | Offline utilities: `11x11` magnifier **Color Picker** (`#HEX` / `rgb()` / `hsl()` + WCAG contrast + Copy HEX/RGB), lossless PNG **Region Screenshot**, offline **`Windows.Media.Ocr`**, and pure-Rust ISO 18004 **QR Code Generator** |
-| **Style** | **16 scrollable themes across 9 real-time HLSL pixel shaders** (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`), custom accent picker, scale (`85%`–`130%`), top-edge gap (`10`–`24` px), collapsed pill view, shapes (`Pill`, `Rounded`, `Square`, `Notch`, `Floating`), DWM Blur/Acrylic backdrop, edge docking (`Top`/`Bottom`/`Left`/`Right`), 4 languages (`en`/`es`/`fr`/`de`), Startup, Hide & Quit controls |
+| **Style** | **16 scrollable themes across 9 real-time HLSL shader modes** (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`), custom accent picker, scale (`85%`–`130%`), top-edge gap (`10`–`24` px), collapsed pill view, shapes (`Pill`, `Rounded`, `Square`, `Notch`, `Floating`), DWM Blur/Acrylic backdrop, edge docking (`Top`/`Bottom`/`Left`/`Right`), 4 languages (`en`/`es`/`fr`/`de`), Startup, Hide & Quit controls |
 
 ---
 
@@ -87,7 +87,6 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 </div>
 
 > **Notes for first-time downloaders:**
-> - **Repository visibility:** GitHub shows `404` on release links unless the repository is set to **Public** (or your GitHub account has access).
 > - **Windows 10 & Windows 11 compatible:** Links the MSVC runtime statically (`+crt-static`) and automatically falls back from `Segoe Fluent Icons` (Windows 11) to `Segoe MDL2 Assets` (Windows 10) and crisp vector geometry.
 > - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, notifications, and startup launch are **off by default** unless explicitly enabled in the island. Windows `UserNotificationListener` is gated at runtime behind package identity (`packaging/build-sparse-msix.ps1` / [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)).
 

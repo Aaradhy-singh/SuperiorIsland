@@ -1,6 +1,6 @@
 [package]
 name = "superior-island"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "A smooth, privacy-first Dynamic Island for Windows"
@@ -84,5 +84,6 @@ windows = { version = "0.58", features = [
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# panic stays "unwind" (the default): src/modules.rs isolates worker panics with
+# catch_unwind, which is a no-op under panic = "abort".
 strip = true
