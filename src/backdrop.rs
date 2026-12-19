@@ -264,7 +264,7 @@ unsafe extern "system" fn backdrop_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => unsafe {
             let mut ps = PAINTSTRUCT::default();
@@ -277,7 +277,8 @@ unsafe extern "system" fn backdrop_wnd_proc(
             LRESULT(0)
         },
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+    }))
+    .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
 }
 
 #[cfg(test)]

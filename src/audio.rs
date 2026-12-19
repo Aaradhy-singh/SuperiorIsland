@@ -112,14 +112,17 @@ struct VolumeCallback {
 
 impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
     fn OnNotify(&self, pnotify: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        let external = unsafe {
-            pnotify
-                .as_ref()
-                .is_none_or(|data| data.guidEventContext != APP_VOLUME_CONTEXT)
-        };
-        if external {
-            let _ = self.sender.send(WorkerCommand::ExternalVolumeEvent);
-        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let external = unsafe {
+                pnotify
+                    .as_ref()
+                    .is_none_or(|data| data.guidEventContext != APP_VOLUME_CONTEXT)
+            };
+            if external {
+                let _ = self.sender.send(WorkerCommand::ExternalVolumeEvent);
+            }
+        }))
+        .unwrap_or(());
         Ok(())
     }
 }
@@ -135,23 +138,29 @@ impl IMMNotificationClient_Impl for DeviceNotificationClient_Impl {
         _pwstrdeviceid: &PCWSTR,
         _dwnewstate: DEVICE_STATE,
     ) -> Result<()> {
-        let _ = self.sender.send(WorkerCommand::DeviceEvent(
-            "AUDIO DEVICE UPDATED".to_owned(),
-        ));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.sender.send(WorkerCommand::DeviceEvent(
+                "AUDIO DEVICE UPDATED".to_owned(),
+            ));
+        }));
         Ok(())
     }
 
     fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> Result<()> {
-        let _ = self.sender.send(WorkerCommand::DeviceEvent(
-            "AUDIO DEVICE CONNECTED".to_owned(),
-        ));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.sender.send(WorkerCommand::DeviceEvent(
+                "AUDIO DEVICE CONNECTED".to_owned(),
+            ));
+        }));
         Ok(())
     }
 
     fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> Result<()> {
-        let _ = self.sender.send(WorkerCommand::DeviceEvent(
-            "AUDIO DEVICE REMOVED".to_owned(),
-        ));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.sender.send(WorkerCommand::DeviceEvent(
+                "AUDIO DEVICE REMOVED".to_owned(),
+            ));
+        }));
         Ok(())
     }
 
@@ -161,15 +170,18 @@ impl IMMNotificationClient_Impl for DeviceNotificationClient_Impl {
         role: ERole,
         _pwstrdefaultdeviceid: &PCWSTR,
     ) -> Result<()> {
-        if flow == eRender && role == eConsole {
-            let _ = self.sender.send(WorkerCommand::DeviceEvent(
-                "DEFAULT OUTPUT CHANGED".to_owned(),
-            ));
-        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if flow == eRender && role == eConsole {
+                let _ = self.sender.send(WorkerCommand::DeviceEvent(
+                    "DEFAULT OUTPUT CHANGED".to_owned(),
+                ));
+            }
+        }));
         Ok(())
     }
 
     fn OnPropertyValueChanged(&self, _pwstrdeviceid: &PCWSTR, _key: &PROPERTYKEY) -> Result<()> {
+        // Cannot panic: trivial no-op returning Ok(()).
         Ok(())
     }
 }

@@ -1601,18 +1601,20 @@ unsafe extern "system" fn foreground_event_proc(
     _event_thread: u32,
     _event_time: u32,
 ) {
-    let raw_hwnd = FOREGROUND_HOOK_HWND.load(Ordering::SeqCst);
-    let relevant = event == EVENT_SYSTEM_FOREGROUND
-        || (event == EVENT_OBJECT_LOCATIONCHANGE
-            && object == OBJID_WINDOW.0
-            && child == CHILDID_SELF as i32
-            && unsafe { window == GetForegroundWindow() });
-    if raw_hwnd != 0 && relevant {
-        unsafe {
-            let hwnd = HWND(raw_hwnd as *mut c_void);
-            let _ = PostMessageW(hwnd, WM_FOREGROUND_CHANGED, WPARAM(0), LPARAM(0));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let raw_hwnd = FOREGROUND_HOOK_HWND.load(Ordering::SeqCst);
+        let relevant = event == EVENT_SYSTEM_FOREGROUND
+            || (event == EVENT_OBJECT_LOCATIONCHANGE
+                && object == OBJID_WINDOW.0
+                && child == CHILDID_SELF as i32
+                && unsafe { window == GetForegroundWindow() });
+        if raw_hwnd != 0 && relevant {
+            unsafe {
+                let hwnd = HWND(raw_hwnd as *mut c_void);
+                let _ = PostMessageW(hwnd, WM_FOREGROUND_CHANGED, WPARAM(0), LPARAM(0));
+            }
         }
-    }
+    }));
 }
 
 fn draw_glass_card(
@@ -3094,6 +3096,13 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        wnd_proc_inner(hwnd, message, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) })
+}
+
+unsafe fn wnd_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         let taskbar_created = TASKBAR_CREATED_MESSAGE.load(Ordering::SeqCst);
         if taskbar_created != 0 && message == taskbar_created {

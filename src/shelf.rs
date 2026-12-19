@@ -204,6 +204,7 @@ struct ShelfDropSource;
 
 impl IDropSource_Impl for ShelfDropSource_Impl {
     fn QueryContinueDrag(&self, escape_pressed: BOOL, key_state: MODIFIERKEYS_FLAGS) -> HRESULT {
+        // Cannot panic: inspects Copy BOOL/bitflags and returns fixed HRESULT constants.
         const MK_LBUTTON_FLAG: u32 = 0x0001;
         const S_OK_RAW: HRESULT = HRESULT(0);
         const DRAGDROP_S_DROP_RAW: HRESULT = HRESULT(0x0004_0100u32 as i32);
@@ -218,6 +219,7 @@ impl IDropSource_Impl for ShelfDropSource_Impl {
     }
 
     fn GiveFeedback(&self, _dw_effect: DROPEFFECT) -> HRESULT {
+        // Cannot panic: returns a fixed HRESULT constant.
         const DRAGDROP_S_USEDEFAULTCURSORS_RAW: HRESULT = HRESULT(0x0004_0102u32 as i32);
         DRAGDROP_S_USEDEFAULTCURSORS_RAW
     }
