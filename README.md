@@ -5,7 +5,7 @@
 # SuperiorIsland
 
 **A native, GPU-composited Dynamic Island for Windows 10 & Windows 11.**  
-Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (~1.5 MB at v0.2.0), designed for **near-zero idle CPU**, static CRT (zero VC++ redistributables required).
+Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,173,440` bytes / `2.07 MiB` at `v0.2.0`, static CRT), measured at **`0.02%–0.03%` avg idle CPU** (`0.52%` peak) and **`76.7–77.9 MiB` median working set** ([benchmarks](docs/BENCHMARKS.md)).
 
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
 [![Built With](https://img.shields.io/badge/Rust_2024-D3D11_%2B_HLSL-A78BFA?style=for-the-badge&logo=rust&logoColor=white)](#build-from-source)
@@ -37,7 +37,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 </div>
 
 - **Hover to open:** Rest your cursor over the capsule to spring-expand (`Fluid`, `Bouncy`, `Snappy`, or `Minimal` physics), and move away to smoothly collapse back (or click **Pin** to keep it open).
-- **Zero idle overhead:** Hardware-composited `WS_EX_NOREDIRECTIONBITMAP` DXGI swapchain with waitable VSync frame pacing and automatic `UpdateLayeredWindow` + GDI fallback; sleeps with `0%` CPU when idle.
+- **Measured idle footprint:** Hardware-composited `WS_EX_NOREDIRECTIONBITMAP` DXGI swapchain with waitable VSync frame pacing and automatic `UpdateLayeredWindow` + GDI fallback; measured at `0.019%–0.028%` average idle CPU (`0.52%` max 1 s peak) and `76.7–77.9 MiB` median working set when collapsed ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ---
 
@@ -79,7 +79,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 | Asset | Notes | Link |
 | --- | --- | --- |
-| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (~1.53 MB), no installer, **zero VC++ redistributables required** | [**Download `v0.2.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe) |
+| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (`2,173,440` bytes / `2.07 MiB`), no installer, **zero VC++ redistributables required** | [**Download `v0.2.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe) |
 | **SHA-256 Checksum** | Verify executable integrity | [`SuperiorIsland-v0.2.0-windows-x64.exe.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe.sha256) |
 | **All Releases** | Full release history & previous previews | [GitHub Releases](https://github.com/Aaradhy-singh/SuperiorIsland/releases) |
 | **Latest CI Builds** | Automated build artifacts on every commit to `main` | [Windows CI Workflow](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml) |
