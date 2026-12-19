@@ -594,7 +594,9 @@ fn run_capture_overlay(mode: CaptureMode) -> CaptureOutcome {
 
         let raw_ptr = Rc::into_raw(Rc::clone(&state));
         let (ox, oy, w, h) = {
-            let guard = state.lock().unwrap();
+            let guard = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             (
                 guard.desktop.origin_x,
                 guard.desktop.origin_y,
@@ -692,7 +694,10 @@ unsafe fn capture_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
             if vk == VK_ESCAPE.0 {
-                state.lock().unwrap().outcome = Some(CaptureOutcome::Cancelled);
+                state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .outcome = Some(CaptureOutcome::Cancelled);
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                     PostQuitMessage(0);
@@ -714,7 +719,9 @@ unsafe fn capture_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 dy = 1;
             }
             if dx != 0 || dy != 0 {
-                let mut guard = state.lock().unwrap();
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.cursor_x = (guard.cursor_x + dx).clamp(0, guard.desktop.width - 1);
                 guard.cursor_y = (guard.cursor_y + dy).clamp(0, guard.desktop.height - 1);
                 let sx = guard.desktop.origin_x + guard.cursor_x;
@@ -735,7 +742,9 @@ unsafe fn capture_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         WM_MOUSEMOVE => {
             let x = (lparam.0 as i16) as i32;
             let y = ((lparam.0 >> 16) as i16) as i32;
-            let mut guard = state.lock().unwrap();
+            let mut guard = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.cursor_x = x.clamp(0, guard.desktop.width - 1);
             guard.cursor_y = y.clamp(0, guard.desktop.height - 1);
             if guard.dragging {
@@ -754,7 +763,9 @@ unsafe fn capture_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             let x = (lparam.0 as i16) as i32;
             let y = ((lparam.0 >> 16) as i16) as i32;
             let mode = {
-                let mut guard = state.lock().unwrap();
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.cursor_x = x.clamp(0, guard.desktop.width - 1);
                 guard.cursor_y = y.clamp(0, guard.desktop.height - 1);
                 if guard.mode != CaptureMode::ColorPicker {
@@ -778,7 +789,10 @@ unsafe fn capture_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let was_dragging = state.lock().unwrap().dragging;
+            let was_dragging = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .dragging;
             if was_dragging {
                 unsafe {
                     let _ = ReleaseCapture();
@@ -788,7 +802,10 @@ unsafe fn capture_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            state.lock().unwrap().outcome = Some(CaptureOutcome::Cancelled);
+            state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .outcome = Some(CaptureOutcome::Cancelled);
             unsafe {
                 let _ = ReleaseCapture();
                 let _ = DestroyWindow(hwnd);
@@ -808,7 +825,9 @@ unsafe fn capture_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
 
 fn finish_capture(hwnd: HWND, state: &Mutex<CaptureOverlayState>) {
     let outcome = {
-        let mut guard = state.lock().unwrap();
+        let mut guard = state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.dragging = false;
         match guard.mode {
             CaptureMode::ColorPicker => {
@@ -864,7 +883,10 @@ fn finish_capture(hwnd: HWND, state: &Mutex<CaptureOverlayState>) {
             }
         }
     };
-    state.lock().unwrap().outcome = Some(outcome);
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .outcome = Some(outcome);
     unsafe {
         let _ = DestroyWindow(hwnd);
         PostQuitMessage(0);
@@ -902,7 +924,9 @@ fn paint_capture_overlay(hwnd: HWND, state: &Mutex<CaptureOverlayState>) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
-        let guard = state.lock().unwrap();
+        let guard = state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let w = guard.desktop.width;
         let h = guard.desktop.height;
 
