@@ -302,4 +302,61 @@ mod tests {
         assert_eq!(entry.state, ProviderHealthState::Recovered);
         assert_eq!(entry.restarts, 1);
     }
+
+    #[test]
+    fn watchdog_records_single_recovery_and_caps_at_isolation() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let recover_attempts = Arc::new(AtomicU32::new(0));
+        let recover_flag = Arc::clone(&recover_attempts);
+        let recover_handle = spawn_isolated_worker(
+            "test-phase1-recover",
+            "test-phase1-recover",
+            0,
+            0,
+            move || {
+                if recover_flag.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("transient phase1 panic");
+                }
+            },
+        );
+        recover_handle.join().unwrap();
+        let recovered = with_watchdog(|watchdog| {
+            watchdog
+                .snapshot()
+                .into_iter()
+                .find(|item| item.id == "test-phase1-recover")
+                .unwrap()
+        });
+        assert_eq!(recovered.restarts, 1);
+        assert_eq!(recovered.state, ProviderHealthState::Recovered);
+
+        let exhaust_attempts = Arc::new(AtomicU32::new(0));
+        let exhaust_flag = Arc::clone(&exhaust_attempts);
+        let exhaust_handle = spawn_isolated_worker(
+            "test-phase1-exhaust",
+            "test-phase1-exhaust",
+            0,
+            0,
+            move || {
+                exhaust_flag.fetch_add(1, Ordering::SeqCst);
+                panic!("persistent phase1 panic");
+            },
+        );
+        exhaust_handle.join().unwrap();
+        let isolated = with_watchdog(|watchdog| {
+            watchdog
+                .snapshot()
+                .into_iter()
+                .find(|item| item.id == "test-phase1-exhaust")
+                .unwrap()
+        });
+        assert_eq!(
+            exhaust_attempts.load(Ordering::SeqCst),
+            MAX_WATCHDOG_RESTARTS + 1
+        );
+        assert_eq!(isolated.restarts, MAX_WATCHDOG_RESTARTS);
+        assert_eq!(isolated.state, ProviderHealthState::Isolated);
+    }
 }
