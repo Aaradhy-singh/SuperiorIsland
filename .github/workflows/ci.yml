@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - aaradhy-singh-superior-island-mvp
   pull_request:
     branches:
       - main
@@ -47,8 +46,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\dist" | Out-Null
           Copy-Item "target\release\superior-island.exe" "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe" -Force
-          $hash = (Get-FileHash "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exe = Get-Item "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe"
+          $sizeBytes = $exe.Length
+          $sizeMiB = "{0:N2}" -f ($sizeBytes / 1MB)
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  SuperiorIsland-windows-x64.exe" | Set-Content -Encoding ascii "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe.sha256"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Release Executable"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- Size: ``$sizeBytes`` bytes ($sizeMiB MiB)"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "- SHA-256: ``$hash``"
 
       - name: Upload portable executable artifact
         uses: actions/upload-artifact@v4
