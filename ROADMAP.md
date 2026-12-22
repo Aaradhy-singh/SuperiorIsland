@@ -7,7 +7,7 @@
 - [x] foreground-monitor positioning, dynamic idle sizing, `14` DIP default top-edge spacing (`10/14/18/24` presets), and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
-- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only while animating/active, 0% CPU when idle)
+- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only while animating/active, measured `0.02%–0.03%` avg idle CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
 - [x] settings persistence
 - [x] per-user startup toggle
 - [x] notification-area tray menu and Explorer restart recovery
@@ -35,11 +35,11 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 ## Phase 2: core utility
 
 - [x] Windows media sessions, WIC album artwork, dynamic contrast accenting, timeline scrubber seek, multi-source dock, and transport controls
-- [x] gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, zero idle CPU)
+- [x] gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, gated off when idle or set to `Off`)
 - [ ] opt-in synced LRC & plain lyrics (`lrclib.net`): `src/lyrics.rs` is compiled only under `cfg(test)`; the `lyrics_*` settings fields and the `LyricsModule` descriptor exist as placeholders with no runtime effect
 - [x] Core Audio master volume/mute state and user controls
 - [x] Bluetooth connected device & PnP battery watcher with connect/disconnect alerts
-- [x] CPU, memory, GPU 3D engine %, Disk %, battery, and aggregate network throughput panel + compact `Ctrl+Alt+G` Game HUD strip
+- [x] CPU, memory, GPU 3D engine %, Disk %, battery, and aggregate network throughput panel + compact `Ctrl+Alt+G` Telemetry / Game HUD strip toggle
 - [x] Focus Assist / Do Not Disturb awareness (`SHQueryUserNotificationState`)
 - [x] interactive monthly calendar & opt-in Open-Meteo weather
 - [ ] calendar highlights for scheduled tasks (`calendar::open_task_days_in_month` exists but nothing calls it)
@@ -48,7 +48,7 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 - [x] stopwatch with pause/resume and reset
 - [x] Pomodoro focus and break cycles
 - [x] opt-in system sound on countdown completion and focus/break transitions
-- [x] opt-in session-only hourly water reminder with tray notification
+- [ ] opt-in session-only hourly water reminder with tray notification (`timer::WaterReminder` exists in `src/timer.rs` and unit tests, with zero callers in `src/main.rs`)
 - [x] immediate volume/device event notifications (Core Audio `IAudioEndpointVolumeCallback` & `IMMNotificationClient`)
 - [x] refresh active volume/brightness providers on device-change messages
 - [x] monitor brightness controls where supported by Windows
@@ -56,8 +56,8 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 - [x] opt-in clipboard text history (bounded and memory-only)
 - [x] clipboard image history (separate opt-in, bounded DIB thumbnails, memory-only)
 - [x] bounded local file shelf with drag-in and click-to-open
-- [x] notification opt-in listener (requires signed sparse/full MSIX package identity at runtime)
-- [x] privacy camera/microphone indicators (event-driven CapabilityAccessManager watcher) and Caps/Num Lock state in System tab
+- [ ] notification opt-in listener overlay UI (`NotificationClient`, Style > Prefs toggle, `--probe`, and sparse MSIX kit in `packaging/` exist, but `NotificationSnapshot` is not yet read or displayed in the overlay UI)
+- [x] privacy camera/microphone indicators (event-driven `CapabilityAccessManager` registry watcher in `src/privacy.rs`)
 
 ## Phase 3: polish
 
@@ -68,7 +68,7 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 - [x] 2nd-order physics spring animations (`Fluid`, `Bouncy`, `Snappy`, `Minimal`) with morphing cross-fade, directional tab slides & sliding tab indicator
 - [x] reduced-motion setting
 - [x] multi-monitor follow cursor and per-monitor memory
-- [x] hover-to-expand (`85` ms dwell / `240` ms leave collapse) enabled by default with legacy settings migration
+- [x] hover-to-expand (`20` ms dwell / `110` ms leave collapse) enabled by default with legacy settings migration
 - [x] keyboard navigation (tray Focus command, mouse-wheel tab cycling, hotkeys, and arrow/digit/Space/Escape keys)
 - [x] localization (`en`, `es`, `fr`, `de`)
 - [x] screenshot/diagnostic self-test (`--screenshot`, `--selftest`, `--probe`)
@@ -89,27 +89,30 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 The reference projects combine many distinct utilities. Add them as focused,
 opt-in modules while keeping the island compact and the shared shell responsive:
 
-- [x] session-only hourly water reminder
+- [ ] session-only hourly water reminder (`timer::WaterReminder` exists in `src/timer.rs` with zero runtime callers in `src/main.rs`)
 - [ ] bounded local notes and plain-text checklist editor (`src/notes.rs` is not declared as a module in `main.rs`, so it is not compiled)
 - [ ] explicit UTC due-time task reminders through the notification-area icon (`src/tasks.rs` is compiled only under `cfg(test)`; `TasksModule` and `TaskReminderModule` descriptors exist as placeholders with no runtime effect)
 - [x] device status/events
 - [x] event-driven volume/device alerts
-- [x] lock-key status (Caps/Num Lock in System tab)
-- [x] Windows notification listener with explicit privacy controls (sparse MSIX kit in `packaging/`)
+- [ ] lock-key status in System tab (`privacy::read_lock_keys` exists in `src/privacy.rs` and `--probe` output, with no System tab UI yet)
+- [ ] Windows notification listener overlay feed with explicit privacy controls (worker, Style > Prefs toggle, `--probe`, and sparse MSIX kit in `packaging/` exist, with no UI display yet)
 - [x] clipboard images/snippets with explicit opt-in, limits, and clear controls
 - [x] onboarding, comprehensive settings center, and keyboard navigation
 - [x] reduced-motion option and per-monitor placement
 - [x] per-app WASAPI audio session mixer, mic mute hotkey (`Ctrl+Alt+M`), Wi-Fi/Bluetooth radio toggles, reversible `SetDeviceGammaRamp` Night Tint, and Focus Mode alert queue
-- [x] password-manager clipboard filter, search, and pinned clips (`CLIP`)
+- [x] password-manager clipboard filter and pinned clips (`CLIP`)
+- [ ] clipboard history search UI (`clipboard::filter_clips` exists under `#[cfg(test)]` only)
 - [x] offline power tools (`TLS`): `11x11` loupe color picker, lossless PNG region capture, `Windows.Media.Ocr`, and ISO 18004 QR generator
 - [x] unified `Ctrl+Alt+Space` command/launcher palette (`=`, `>`, `@city`, Dictionary/Wiki)
 - [x] File Shelf OLE drag-out and pinned desktop/Store app shortcuts with live Windows shell icons (`src/icons.rs`)
 - [x] hover-open dwell/leave, Slim-on-Maximized mode, multi-edge docking, post-collapse RAM trim, telemetry sparklines, and stopwatch laps
 - [ ] full interactive physical desktop verification (live media players, multi-monitor unplugging, fullscreen games, physical Wi-Fi/BT hardware toggles, OCR language packs)
 
-The Windows notification listener is intentionally not exposed in the current
-portable executable: Microsoft's API requires a manifest capability and user
-permission, and the standalone binary has no package identity. See
+The Windows notification listener worker (`src/notifications.rs`) and sparse MSIX
+kit (`packaging/`) compile, can be toggled in Style > Prefs (`NOTIF LISTENER`), and
+report status under `--probe`, but captured notifications are not yet rendered in any
+overlay tab or pill, and Microsoft's API requires a manifest capability and user
+permission while portable builds have no package identity. See
 [PACKAGING_SPIKE.md](PACKAGING_SPIKE.md) for the evaluated sparse/full MSIX path
 and signing requirements; do not silently scrape notification contents from other applications.
 

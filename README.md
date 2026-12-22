@@ -67,7 +67,8 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 | --- | --- |
 | Expand / Collapse | Hover pill, click pill, or press `Ctrl+Alt+D` (toggle visibility) |
 | Command & Lookup Palette | `Ctrl+Alt+Space` — `=<expr>` math, `><app>` Start Menu & `ms-settings:` launcher, `@city` weather, or Dictionary / Wikipedia lookup |
-| Cycle Collapsed Pill HUD | `Ctrl+Alt+G` or header pill-mode icon |
+| Toggle Telemetry / Game HUD Strip | `Ctrl+Alt+G` (toggles CPU/GPU/RAM Telemetry HUD vs Time & Media) |
+| Cycle Collapsed Pill Modes | Header pill-mode icon or tray menu (Time & Media, Telemetry HUD, Net Speed, Weather, Battery) |
 | Toggle Microphone Mute | `Ctrl+Alt+M` |
 | Quick Menu (Themes / Size / Pin / Hide / Quit) | Right-click anywhere on the island or the system tray icon |
 
@@ -88,7 +89,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 > **Notes for first-time downloaders:**
 > - **Windows 10 & Windows 11 compatible:** Links the MSVC runtime statically (`+crt-static`) and automatically falls back from `Segoe Fluent Icons` (Windows 11) to `Segoe MDL2 Assets` (Windows 10) and crisp vector geometry.
-> - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, notifications, and startup launch are **off by default** unless explicitly enabled in the island. Windows `UserNotificationListener` is gated at runtime behind package identity (`packaging/build-sparse-msix.ps1` / [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)).
+> - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, notifications, AI agent status, and startup launch are **off by default** unless explicitly enabled in the island. Windows `UserNotificationListener` is gated at runtime behind package identity (`packaging/build-sparse-msix.ps1` / [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)), reports in `--probe`, and does not yet render an incoming-notification feed in the overlay UI (see [`docs/CLAIMS_AUDIT.md`](docs/CLAIMS_AUDIT.md)).
 
 ---
 
