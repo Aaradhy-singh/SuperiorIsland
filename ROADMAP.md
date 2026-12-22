@@ -7,7 +7,7 @@
 - [x] foreground-monitor positioning, dynamic idle sizing, `14` DIP default top-edge spacing (`10/14/18/24` presets), and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
-- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)`; blocks `INFINITE` for static `MicaFrost`/`reduced_motion` at `0.0085%–0.0299%` avg idle CPU, or paces up to 60 Hz while visible under animated shaders such as default `Liquid Glass` at `0.7505%–0.7740%` avg idle CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
+- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only in `FrameDriveMode::Drive`; `ActiveOnly` default freezes collapsed idle `Liquid Glass` onto a `1000 ms` static heartbeat measured at `0.0422%–0.1098%` avg CPU / `0.0776%–0.2433%` GPU, `Always` drives `0.9197%–0.9649%` avg CPU / `3.5580%–3.5937%` GPU, and static `MicaFrost` blocks `INFINITE` at `0.0359%–0.1826%` avg CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
 - [x] settings persistence
 - [x] per-user startup toggle
 - [x] notification-area tray menu and Explorer restart recovery
@@ -77,13 +77,13 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 ## Phase 4: reliability
 
 - [x] provider watchdogs (bounded automatic restart budget & isolation)
-- [x] device-loss recovery (Direct2D `D2DERR_RECREATE_TARGET` + GDI fallback + Core Audio endpoint rebind)
+- [x] device-loss recovery (`classify_present_error` for `DXGI_STATUS_OCCLUDED` / `D2DERR_RECREATE_TARGET` / `DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET`, GDI `UpdateLayeredWindow` fallback + rate-limited `3/30s` `GpuCompositor` rebuild, and Core Audio endpoint rebind; `Win+Ctrl+Shift+B` desktop reset verification pending)
 - [x] high-DPI screenshot tests (automated 144-DPI BMP render test + `--screenshot`)
 - [ ] fullscreen integration tests (requires physical interactive desktop session)
 - [ ] unplugged monitor tests (requires physical multi-display hardware)
 - [x] sleep/resume handler (`WM_POWERBROADCAST` suspend/resume recovery; physical hardware check pending)
 - [x] crash and module-failure isolation (`catch_unwind` worker boundary)
-- [ ] reduce default `Liquid Glass` idle CPU (`0.7505%–0.7740%` avg vs `0.0085%–0.0299%` for `MicaFrost`): top suspects are `ShaderEffect::is_animated` (`src/theme.rs:33-45`) returning `true` for `Theme::default()` (`src/theme.rs:78-94`), `should_drive_vsync_frames` (`src/window.rs:420-434`) driving 60 Hz wakeups while collapsed, `main()`'s `set_high_res_timer(true)` + `WaitForSingleObjectEx` + `MsgWaitForMultipleObjectsEx(..., remain_ms)` loop (`src/main.rs:777-835`), and per-tick `GpuCompositor::render_and_present` (`src/window.rs:581-588`, `src/gpu.rs:468-505`, `src/shader.hlsl:55,106-120`)
+- [x] reduce default `Liquid Glass` idle CPU via `AnimatedBackground::ActiveOnly` (`src/settings.rs`, `src/window.rs`, `src/main.rs`): collapsed idle drops from `0.9197%–0.9649%` avg CPU / `3.5580%–3.5937%` GPU (`3,103` frames in `60 s` under `Always`) to **`0.0422%–0.1098%` avg CPU / `0.0776%–0.2433%` GPU** (`60` static `1 Hz` heartbeat frames in `60 s` with `2 s` collapsed media polling in `ClockMedia`; `47.869–56.758 MiB` median Private Bytes; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
 
 ## Phase 5: feature suite
 

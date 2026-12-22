@@ -5,7 +5,7 @@
 # SuperiorIsland
 
 **A native, GPU-composited Dynamic Island for Windows 10 & Windows 11.**  
-Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,171,904` bytes / `2.1 MiB` at `v0.2.0`, static CRT), measured at **`0.7505%–0.7740%` avg idle CPU** (`1.5459%` peak) with the default animated `Liquid Glass` theme or **`0.0085%–0.0299%` avg idle CPU** (`0.7699%` peak) under static `MicaFrost` ([benchmarks](docs/BENCHMARKS.md)).
+Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,188,800` bytes / `2.1 MiB` at `v0.2.0`, static CRT), measured while collapsed and idle at **`0.0422%–0.1098%` avg CPU** (`0.0776%–0.2433%` GPU, `47.869–56.758 MiB` median Private Bytes) under default **`ActiveOnly`** `Liquid Glass` ([benchmarks](docs/BENCHMARKS.md)).
 
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
 [![Built With](https://img.shields.io/badge/Rust_2024-D3D11_%2B_HLSL-A78BFA?style=for-the-badge&logo=rust&logoColor=white)](#build-from-source)
@@ -37,7 +37,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 </div>
 
 - **Hover to open:** Rest your cursor over the capsule to spring-expand (`Fluid`, `Bouncy`, `Snappy`, or `Minimal` physics), and move away to smoothly collapse back (or click **Pin** to keep it open).
-- **Measured idle footprint (theme-dependent):** Hardware-composited `WS_EX_NOREDIRECTIONBITMAP` DXGI swapchain with waitable VSync frame pacing and automatic `UpdateLayeredWindow` + GDI fallback. Near-zero idle CPU applies only to non-animated themes such as `MicaFrost` (`0.0085%–0.0299%` avg idle CPU, `0.7699%` peak, `76.516–77.031 MiB` median working set) or with `Reduced Motion` enabled; the default animated `Liquid Glass` theme keeps the 60 Hz GPU/Direct2D frame loop active even while collapsed and measures `0.7505%–0.7740%` avg idle CPU (`1.5459%` peak, `16.010–72.408 MiB` median working set, up to `95.199 MiB` peak) ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+- **Measured idle footprint (mode-dependent):** Hardware-composited `WS_EX_NOREDIRECTIONBITMAP` DXGI swapchain with waitable VSync frame pacing and automatic GDI `UpdateLayeredWindow` recovery on `DXGI_ERROR_DEVICE_REMOVED`/`RESET` or `D2DERR_RECREATE_TARGET`. Under default **`ActiveOnly`** mode, `Liquid Glass` freezes the shader at a `1 Hz` static heartbeat (`1000 ms`, with a `2000 ms` collapsed media poll in `ClockMedia` mode) and measures **`0.0422%–0.1098%` avg CPU** (`0.0776%–0.2433%` GPU, `60` frames/60 s, **`47.869–56.758 MiB` median Private Bytes**); **`Always`** (`60 Hz` continuous) measures `0.9197%–0.9649%` CPU and `3.5580%–3.5937%` GPU (`3,103` frames/60 s); static **`MicaFrost`** measures `0.0359%–0.1826%` CPU (`0.0000%` GPU on runs 2–3, `1` frame/60 s, `49.422–64.844 MiB` median Private Bytes); and **`ActiveOnly` with media playing + `Bars` visualizer** drives `0.7872%–0.8715%` CPU and `3.5387%–3.5670%` GPU (`2,991` frames/60 s). Working set (`15.480–77.406 MiB`) is affected by OS page trimming and post-collapse `EmptyWorkingSet`, so Private Bytes is reported above ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ---
 
@@ -57,7 +57,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 | **Plan** | Interactive monthly calendar paired with live local clock and opt-in **Open-Meteo weather** (`°C` / `°F`, preset & custom cities) |
 | **Shelf** | Pin up to **6** items (`MAX_SHELF_ITEMS = 6`) via **`ADD FILE / APP`**, **`ADD APP`** (Start Menu, Desktop & Microsoft Store `shell:AppsFolder\...` apps), drag-and-drop, or **`PASTE`**, complete with **live Windows app & file icons** ([`src/icons.rs`](src/icons.rs)), native OLE drag-out (`DoDragDrop`), and optional `shelf.json` persistence |
 | **Tools** (`...`) | Offline utilities: `11x11` magnifier **Color Picker** (`#HEX` / `rgb()` / `hsl()` + WCAG contrast + Copy HEX/RGB), lossless PNG **Region Screenshot**, offline **`Windows.Media.Ocr`**, and pure-Rust ISO 18004 **QR Code Generator** |
-| **Style** | **16 scrollable themes across 9 real-time HLSL shader modes** (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`), custom accent picker, scale (`85%`–`130%`), top-edge gap (`10`–`24` px), collapsed pill view, shapes (`Pill`, `Rounded`, `Square`, `Notch`, `Floating`), DWM Blur/Acrylic backdrop, edge docking (`Top`/`Bottom`/`Left`/`Right`), 4 languages (`en`/`es`/`fr`/`de`), Startup, Hide & Quit controls |
+| **Style** | **16 scrollable themes across 9 real-time HLSL shader modes** (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`), custom accent picker, **`ANIMATED BG: ACTIVE / ALWAYS / OFF`** (`ActiveOnly` default), scale (`85%`–`130%`), top-edge gap (`10`–`24` px), collapsed pill view, shapes (`Pill`, `Rounded`, `Square`, `Notch`, `Floating`), DWM Blur/Acrylic backdrop, edge docking (`Top`/`Bottom`/`Left`/`Right`), 4 languages (`en`/`es`/`fr`/`de`), Startup, Hide & Quit controls |
 
 ---
 
@@ -80,7 +80,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 | Asset | Notes | Link |
 | --- | --- | --- |
-| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (`2,171,904` bytes / `2.1 MiB`), no installer, **zero VC++ redistributables required** | [**Download `v0.2.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe) |
+| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (`2,188,800` bytes / `2.1 MiB`), no installer, **zero VC++ redistributables required** | [**Download `v0.2.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe) |
 | **SHA-256 Checksum** | Verify executable integrity | [`SuperiorIsland-v0.2.0-windows-x64.exe.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe.sha256) |
 | **All Releases** | Full release history & previous previews | [GitHub Releases](https://github.com/Aaradhy-singh/SuperiorIsland/releases) |
 | **Latest CI Builds** | Automated build artifacts on every commit to `main` | [Windows CI Workflow](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml) |
@@ -89,7 +89,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 > **Notes for first-time downloaders:**
 > - **Windows 10 & Windows 11 compatible:** Links the MSVC runtime statically (`+crt-static`) and automatically falls back from `Segoe Fluent Icons` (Windows 11) to `Segoe MDL2 Assets` (Windows 10) and crisp vector geometry.
-> - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, and startup launch are **off by default** unless explicitly enabled in the island. If a caught panic occurs in a worker or FFI callback, the panic message, epoch timestamp, and code location are appended locally to `%LOCALAPPDATA%\SuperiorIsland\panic.log` (size-capped at 256 KB; no network upload, no user data).
+> - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, and startup launch are **off by default** unless explicitly enabled in the island. If a caught panic or repeated GPU compositor rebuild failure occurs in a worker or FFI callback, the event message, epoch timestamp, and code location are appended locally to `%LOCALAPPDATA%\SuperiorIsland\panic.log` (size-capped at 256 KB; may contain file paths or error text from the failure; stays on this machine and is never uploaded).
 
 ---
 
@@ -124,7 +124,7 @@ Launch with a specific theme anytime via `--theme <id>` (e.g. `liquid-glass`, `s
 
 - **Unsigned portable binary:** The distributed `.exe` is unsigned, so Windows Defender SmartScreen will show an "Unknown publisher" prompt on first launch.
 - **Notification listener requires MSIX package identity:** `Windows.UI.Notifications.Management.UserNotificationListener` is unavailable to unpackaged desktop EXEs. Even when packaged via [`packaging/build-sparse-msix.ps1`](packaging/build-sparse-msix.ps1) (see [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)), the listener thread is only started under `--probe` and captured OS notifications are not rendered in the overlay UI (`notifications_enabled` and `agents_enabled` remain serde-compatible schema fields with no active GUI toggles).
-- **Default `Liquid Glass` theme runs a continuous 60 Hz idle render loop:** Near-zero idle CPU (`0.0085%–0.0299%`) requires a static shader such as `MicaFrost` (or `reduced_motion`). By default (`Theme::default()` in [`src/theme.rs`](src/theme.rs)), `ShaderEffect::LiquidGlass` returns `true` from `ShaderEffect::is_animated` (`src/theme.rs`), causing `should_drive_vsync_frames` (`src/window.rs`) and `main()` (`src/main.rs`) to hold the high-resolution timer and DXGI waitable loop active at 60 Hz, re-executing `ps_main` (`src/shader.hlsl`) and recreating/presenting the D3D11 + Direct2D target (`src/gpu.rs`) every frame (`0.7505%–0.7740%` avg CPU; see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)).
+- **`ActiveOnly` heartbeat vs continuous rendering:** When collapsed and idle with `Liquid Glass` (`ActiveOnly` default), `SuperiorIsland` freezes shader time and refreshes once per `1000 ms` (`0.0422%–0.1098%` avg CPU, `0.0776%–0.2433%` GPU). Switching **`ANIMATED BG`** to **`ALWAYS`**, hovering/expanding, or playing media with a non-`Off` spectrum visualizer returns immediately to continuous VSync rendering (`0.7872%–0.9649%` avg CPU, `3.5387%–3.5937%` GPU; see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)). Under static `MicaFrost` idle (`ClockMedia` when no timer/provider event fires), clock minutes refresh via interactive wakes rather than an independent 60 s timer.
 - **Unfinished / unchecked items in [`ROADMAP.md`](ROADMAP.md):**
   - Opt-in synced LRC & plain lyrics (`lrclib.net`): `src/lyrics.rs` is compiled only under `#[cfg(test)]`; `lyrics_*` settings and `LyricsModule` are inactive placeholders.
   - Calendar highlights for scheduled tasks (`calendar::open_task_days_in_month` is `#[cfg(test)]` only).
