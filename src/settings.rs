@@ -727,4 +727,13 @@ mod tests {
         assert!(!current_settings.hover_open);
         assert!(current_settings.click_through_collapsed);
     }
+
+    #[test]
+    fn hidden_dead_toggle_fields_still_deserialize_from_legacy_json() {
+        let json = br#"{"agents_enabled":true,"notifications_enabled":true,"ui_version":6}"#;
+        let (parsed, migrated) = Settings::from_bytes_with_migration(json);
+        assert!(!migrated);
+        assert!(parsed.agents_enabled);
+        assert!(parsed.notifications_enabled);
+    }
 }

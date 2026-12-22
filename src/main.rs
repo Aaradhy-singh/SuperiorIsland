@@ -124,7 +124,8 @@ fn probe() {
     let (brightness, brightness_worker) = BrightnessClient::start_with_notify(0, 0);
     let (system, system_worker) = SystemClient::start_with_notify(0, 0);
     let (privacy, privacy_worker) = PrivacyClient::start_with_notify(0, 0);
-    let (notifs, notifs_worker) = NotificationClient::start_with_notify(true, 0, 0);
+    let (notifs, notifs_worker) = NotificationClient::start_with_notify(false, 0, 0);
+    notifs.set_enabled(true);
     let (bluetooth, bluetooth_worker) = BluetoothClient::start_with_notify(0, 0);
     bluetooth.set_enabled(true);
 
@@ -134,6 +135,7 @@ fn probe() {
     brightness.refresh(primary_monitor.0 as isize);
     system.refresh();
     bluetooth.refresh();
+    notifs.refresh();
     std::thread::sleep(std::time::Duration::from_millis(600));
     system.refresh();
     std::thread::sleep(std::time::Duration::from_millis(450));
@@ -680,12 +682,6 @@ fn main() {
         let (privacy_client, _privacy_worker) =
             PrivacyClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = PRIVACY.set(privacy_client);
-        let (notif_client, _notif_worker) = NotificationClient::start_with_notify(
-            settings.notifications_enabled,
-            notify_hwnd,
-            WM_PROVIDER_UPDATED,
-        );
-        let _ = NOTIFICATIONS.set(notif_client);
         let (icon_cache, _icon_worker) =
             IconCache::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = ICON_CACHE.set(icon_cache);
@@ -890,9 +886,6 @@ fn main() {
         }
         if let Some(privacy) = PRIVACY.get() {
             privacy.shutdown();
-        }
-        if let Some(notifs) = NOTIFICATIONS.get() {
-            notifs.shutdown();
         }
         if let Some(holder) = GPU_COMPOSITOR.get()
             && let Ok(mut guard) = holder.lock()

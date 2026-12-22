@@ -1222,9 +1222,6 @@ pub(crate) fn refresh_active_provider(hwnd: HWND) {
             if let Some(bt) = BLUETOOTH.get() {
                 bt.refresh();
             }
-            if let Some(notifications) = NOTIFICATIONS.get() {
-                notifications.refresh();
-            }
         }
         TAB_PLAN => {
             if let Some(weather) = WEATHER.get() {
@@ -3203,13 +3200,6 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
                     .map(|s| s.language.next())
                     .unwrap_or_default();
                 update_saved_settings(|s| s.language = next);
-            } else if PREFS_NOTIF_BUTTON.contains(x, y) {
-                let enabled = !settings_snapshot().is_some_and(|s| s.notifications_enabled);
-                if update_saved_settings(|s| s.notifications_enabled = enabled)
-                    && let Some(notifs) = NOTIFICATIONS.get()
-                {
-                    notifs.set_enabled(enabled);
-                }
             } else if PREFS_SHELF_PERSIST_BUTTON.contains(x, y) {
                 let next = !settings_snapshot().is_some_and(|s| s.shelf_persist);
                 if update_saved_settings(|s| s.shelf_persist = next) {
@@ -3280,9 +3270,6 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
                     s.pill_mode = next_mode;
                     s.game_overlay_enabled = next_mode == CollapsedPillMode::Telemetry;
                 });
-            } else if SHELL_AGENTS_BUTTON.contains(x, y) {
-                let next = !settings_snapshot().is_some_and(|s| s.agents_enabled);
-                let _ = update_saved_settings(|s| s.agents_enabled = next);
             } else if SHELL_FOCUS_BUTTON.contains(x, y) {
                 toggle_focus_mode(hwnd);
             } else if SHELL_HIDE_NOW_BUTTON.contains(x, y) {
