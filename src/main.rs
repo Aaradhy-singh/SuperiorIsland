@@ -11,6 +11,7 @@ mod clipboard;
 mod controls;
 mod dnd;
 mod gpu;
+mod hotkey;
 mod i18n;
 mod icons;
 mod launcher;
@@ -35,6 +36,7 @@ mod tasks;
 mod theme;
 mod timer;
 mod tools;
+mod tray;
 mod ui;
 mod weather;
 mod window;
@@ -47,8 +49,9 @@ use brightness::BrightnessClient;
 use clipboard::ClipboardClient;
 use controls::ControlsClient;
 use gpu::{GpuCompositor, ShaderBmpSpec, render_shader_bmp};
+pub(crate) use hotkey::*;
 use icons::IconCache;
-use launcher::{execute_target, search_targets};
+use launcher::search_targets;
 use lookup::LookupClient;
 use media::{Availability, MediaClient, MediaSnapshot, PlaybackState};
 use modules::with_watchdog;
@@ -58,8 +61,7 @@ use render::{adaptive_frame_interval_ms, render_to_bmp};
 #[cfg(test)]
 use render::{colorref, rgb_from_colorref, scale_for_dpi};
 use settings::{
-    AccentMode, AnimationStyle, BackdropMaterial, CollapsedPillMode, EdgePosition,
-    MonitorFollowMode, OverlayShape, SCALE_PRESETS, Settings, TOP_GAP_PRESETS,
+    AccentMode, CollapsedPillMode, MonitorFollowMode, OverlayShape, SCALE_PRESETS, Settings,
 };
 use shelf::{MAX_SHELF_ITEMS, ShelfItem};
 use spectrum::SpectrumClient;
@@ -71,7 +73,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use system::{BatteryStatus, SystemClient};
 use timer::FocusPhase;
-use tools::{convert_text_query, evaluate_expression, format_calc_result};
+pub(crate) use tray::*;
 #[cfg(test)]
 use ui::paint_layered_overlay;
 use ui::{
@@ -91,440 +93,9 @@ use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, WaitForSingleObjectEx};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{
-    DragAcceptFiles, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
-};
+use windows::Win32::UI::Shell::DragAcceptFiles;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
-
-pub(crate) fn load_app_icon(small: bool) -> std::result::Result<HICON, windows::core::Error> {
-    let instance = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
-    let (cx, cy) = unsafe {
-        if small {
-            (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON))
-        } else {
-            (GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON))
-        }
-    };
-    if let Ok(handle) = unsafe {
-        LoadImageW(
-            instance,
-            PCWSTR::from_raw(std::ptr::without_provenance(1)),
-            IMAGE_ICON,
-            cx,
-            cy,
-            LR_DEFAULTCOLOR | LR_SHARED,
-        )
-    } && !handle.is_invalid()
-    {
-        return Ok(HICON(handle.0));
-    }
-    unsafe { LoadIconW(None, IDI_APPLICATION) }
-}
-
-pub(crate) fn add_tray_icon(hwnd: HWND) -> bool {
-    let icon = match load_app_icon(true) {
-        Ok(icon) => icon,
-        Err(error) => {
-            eprintln!("Could not load the tray icon: {error}");
-            return false;
-        }
-    };
-    let mut data = NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: TRAY_ICON_ID,
-        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-        uCallbackMessage: WM_TRAY_CALLBACK,
-        hIcon: icon,
-        ..Default::default()
-    };
-    let tip = wstr("SuperiorIsland");
-    data.szTip[..tip.len()].copy_from_slice(&tip);
-    let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool();
-    TRAY_ICON_ADDED.store(added, Ordering::SeqCst);
-    if !added {
-        eprintln!("Could not add the SuperiorIsland notification-area icon.");
-    }
-    added
-}
-
-pub(crate) fn remove_tray_icon(hwnd: HWND) {
-    if !TRAY_ICON_ADDED.swap(false, Ordering::SeqCst) {
-        return;
-    }
-    let data = NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: TRAY_ICON_ID,
-        ..Default::default()
-    };
-    if !unsafe { Shell_NotifyIconW(NIM_DELETE, &data) }.as_bool() {
-        eprintln!("Could not remove the SuperiorIsland notification-area icon.");
-    }
-}
-
-pub(crate) unsafe fn toggle_overlay(hwnd: HWND) {
-    unsafe {
-        if IsWindowVisible(hwnd).as_bool() {
-            LOOKUP_UI_OPEN.store(false, Ordering::SeqCst);
-            update_active_provider_timer(hwnd, false);
-            sync_spectrum_gate(hwnd, false);
-            let _ = ShowWindow(hwnd, SW_HIDE);
-            sync_backdrop(hwnd, 0, 0, 1, 1);
-        } else {
-            present_overlay(hwnd);
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            present_overlay(hwnd);
-            update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
-            update_fullscreen_state(hwnd);
-        }
-    }
-}
-
-pub(crate) unsafe fn open_quick_lookup(hwnd: HWND) {
-    if !settings_snapshot().is_some_and(|s| s.quick_lookup_enabled) {
-        return;
-    }
-    unsafe {
-        reveal_overlay(hwnd);
-        LOOKUP_UI_OPEN.store(true, Ordering::SeqCst);
-        *LOOKUP_INPUT
-            .get_or_init(|| Mutex::new(String::new()))
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = String::new();
-        if let Some(lookup) = LOOKUP.get() {
-            lookup.reset_view();
-        }
-        update_click_through_style(hwnd);
-        begin_expand_transition(hwnd, true);
-        let _ = SetForegroundWindow(hwnd);
-        repaint_overlay(hwnd);
-    }
-}
-
-pub(crate) unsafe fn close_quick_lookup(hwnd: HWND) {
-    LOOKUP_UI_OPEN.store(false, Ordering::SeqCst);
-    unsafe {
-        update_click_through_style(hwnd);
-        begin_expand_transition(hwnd, false);
-        update_active_provider_timer(hwnd, false);
-        update_countdown_timer(hwnd);
-        repaint_overlay(hwnd);
-    }
-}
-
-pub(crate) unsafe fn submit_quick_lookup(hwnd: HWND) {
-    let query = LOOKUP_INPUT
-        .get_or_init(|| Mutex::new(String::new()))
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .trim()
-        .to_string();
-    if query.is_empty() {
-        return;
-    }
-    if let Some(expr) = query.strip_prefix('=') {
-        let trimmed = expr.trim();
-        if let Some(conv) = convert_text_query(trimmed) {
-            let _ = copy_unicode_text_to_clipboard(hwnd, &conv);
-            unsafe { close_quick_lookup(hwnd) };
-            return;
-        }
-        if let Ok(val) = evaluate_expression(trimmed) {
-            let _ = copy_unicode_text_to_clipboard(hwnd, &format_calc_result(val));
-            unsafe { close_quick_lookup(hwnd) };
-            return;
-        }
-    }
-    if let Some(app_q) = query.strip_prefix('>') {
-        let matches = search_targets(launch_index(), app_q, 1);
-        if let Some(first) = matches.first() {
-            let _ = execute_target(&first.target);
-            unsafe { close_quick_lookup(hwnd) };
-        }
-        return;
-    }
-    if let Some(city_raw) = query
-        .strip_prefix("@city ")
-        .or_else(|| query.strip_prefix("@weather "))
-    {
-        let city = city_raw.trim().to_string();
-        if !city.is_empty()
-            && update_saved_settings(|s| {
-                s.weather_city = city.clone();
-                s.weather_enabled = true;
-            })
-            && let Some(weather) = WEATHER.get()
-        {
-            weather.configure(true, &city);
-        }
-        unsafe { close_quick_lookup(hwnd) };
-        ACTIVE_TAB.store(TAB_PLAN, Ordering::SeqCst);
-        unsafe {
-            begin_expand_transition(hwnd, true);
-            update_active_provider_timer(hwnd, true);
-        }
-        return;
-    }
-    if let Some(lookup) = LOOKUP.get() {
-        lookup.lookup(&query);
-    }
-    unsafe { repaint_overlay(hwnd) };
-}
-
-pub(crate) unsafe fn toggle_game_hud(hwnd: HWND) {
-    let cur_mode = settings_snapshot()
-        .map(|s| effective_pill_mode(&s))
-        .unwrap_or_default();
-    let next_mode = if cur_mode == CollapsedPillMode::Telemetry {
-        CollapsedPillMode::ClockMedia
-    } else {
-        CollapsedPillMode::Telemetry
-    };
-    if update_saved_settings(|s| {
-        s.pill_mode = next_mode;
-        s.game_overlay_enabled = next_mode == CollapsedPillMode::Telemetry;
-    }) {
-        if next_mode == CollapsedPillMode::Telemetry {
-            EXPANDED.store(false, Ordering::SeqCst);
-            LOOKUP_UI_OPEN.store(false, Ordering::SeqCst);
-        }
-        unsafe {
-            update_click_through_style(hwnd);
-            begin_expand_transition(hwnd, EXPANDED.load(Ordering::SeqCst));
-            update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
-        }
-    }
-}
-
-pub(crate) unsafe fn reveal_overlay(hwnd: HWND) {
-    unsafe {
-        if settings_snapshot().is_some_and(|s| s.click_through_collapsed) {
-            let _ = update_saved_settings(|s| s.click_through_collapsed = false);
-            update_click_through_style(hwnd);
-        }
-        present_overlay(hwnd);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
-        update_countdown_timer(hwnd);
-        update_fullscreen_state(hwnd);
-        repaint_overlay(hwnd);
-    }
-}
-
-pub(crate) unsafe fn show_tray_menu(hwnd: HWND) {
-    MENU_OPEN.store(true, Ordering::SeqCst);
-    let settings = settings_snapshot().unwrap_or_default();
-    let expanded = EXPANDED.load(Ordering::SeqCst);
-    let pinned = PINNED_EXPANDED.load(Ordering::SeqCst);
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            MENU_OPEN.store(false, Ordering::SeqCst);
-            return;
-        };
-
-        let append_item = |target: HMENU, checked: bool, cmd: usize, title: &str| -> bool {
-            let w = wstr(title);
-            let flags = if checked {
-                MF_STRING | MF_CHECKED
-            } else {
-                MF_STRING
-            };
-            AppendMenuW(target, flags, cmd, PCWSTR(w.as_ptr())).is_ok()
-        };
-        let append_sub = |target: HMENU, sub: HMENU, title: &str| -> bool {
-            let w = wstr(title);
-            AppendMenuW(target, MF_POPUP, sub.0 as usize, PCWSTR(w.as_ptr())).is_ok()
-        };
-
-        let _ = append_item(
-            menu,
-            expanded,
-            TRAY_FOCUS_COMMAND,
-            if expanded {
-                "Expand / Keep Open"
-            } else {
-                "Expand Island"
-            },
-        );
-        let _ = append_item(menu, pinned, TRAY_PIN_COMMAND, "Pin Expanded (Stay Open)");
-        let _ = append_item(
-            menu,
-            settings.hover_open,
-            TRAY_HOVER_COMMAND,
-            "Auto-Expand on Hover",
-        );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-
-        if let Ok(size_menu) = CreatePopupMenu() {
-            for (idx, pct) in SCALE_PRESETS.iter().enumerate() {
-                let tag = match pct {
-                    85 => "Compact (85%)",
-                    100 => "Standard (100%)",
-                    115 => "Large (115%)",
-                    _ => "Extra Large (130%)",
-                };
-                let _ = append_item(
-                    size_menu,
-                    settings.scale_percent == *pct,
-                    MENU_SCALE_BASE + idx,
-                    tag,
-                );
-            }
-            let _ = append_sub(menu, size_menu, "Size");
-        }
-
-        if let Ok(theme_menu) = CreatePopupMenu() {
-            let cur_preset = settings.theme.preset_name();
-            for (idx, name) in theme::Theme::PRESET_NAMES.iter().enumerate() {
-                let _ = append_item(
-                    theme_menu,
-                    cur_preset == Some(*name),
-                    MENU_THEME_BASE + idx,
-                    theme::Theme::display_label(name),
-                );
-            }
-            let _ = append_sub(menu, theme_menu, "Themes (18)");
-        }
-
-        if let Ok(pill_menu) = CreatePopupMenu() {
-            let active_mode = effective_pill_mode(&settings);
-            for (idx, mode) in CollapsedPillMode::ALL.iter().enumerate() {
-                let _ = append_item(
-                    pill_menu,
-                    active_mode == *mode,
-                    MENU_PILL_MODE_BASE + idx,
-                    mode.label(),
-                );
-            }
-            let _ = append_sub(menu, pill_menu, "Collapsed Pill View");
-        }
-
-        if let Ok(gap_menu) = CreatePopupMenu() {
-            for (idx, gap) in TOP_GAP_PRESETS.iter().enumerate() {
-                let _ = append_item(
-                    gap_menu,
-                    settings.top_gap_dip == *gap,
-                    MENU_TOP_GAP_BASE + idx,
-                    &format!("{gap} DIP Space"),
-                );
-            }
-            let _ = append_sub(menu, gap_menu, "Top Edge Spacing");
-        }
-
-        if let Ok(shape_menu) = CreatePopupMenu() {
-            let shapes = [
-                (OverlayShape::Pill, "Pill"),
-                (OverlayShape::Rounded, "Rounded"),
-                (OverlayShape::Floating, "Floating"),
-                (OverlayShape::Notch, "Notch"),
-                (OverlayShape::Square, "Square"),
-            ];
-            for (idx, (sh, label)) in shapes.iter().enumerate() {
-                let _ = append_item(
-                    shape_menu,
-                    settings.shape == *sh,
-                    MENU_SHAPE_BASE + idx,
-                    label,
-                );
-            }
-            let _ = append_sub(menu, shape_menu, "Shape");
-        }
-
-        if let Ok(mat_menu) = CreatePopupMenu() {
-            let mats = [
-                (BackdropMaterial::None, "Layered Glass"),
-                (BackdropMaterial::Blur, "Frosted Blur"),
-                (BackdropMaterial::Acrylic, "Acrylic"),
-            ];
-            for (idx, (m, label)) in mats.iter().enumerate() {
-                let _ = append_item(
-                    mat_menu,
-                    settings.backdrop_material == *m,
-                    MENU_BACKDROP_BASE + idx,
-                    label,
-                );
-            }
-            let _ = append_sub(menu, mat_menu, "Backdrop");
-        }
-
-        if let Ok(anim_menu) = CreatePopupMenu() {
-            let styles = [
-                (AnimationStyle::Fluid, "Fluid"),
-                (AnimationStyle::Bouncy, "Bouncy"),
-                (AnimationStyle::Snappy, "Snappy"),
-                (AnimationStyle::Minimal, "Minimal"),
-            ];
-            for (idx, (st, label)) in styles.iter().enumerate() {
-                let _ = append_item(
-                    anim_menu,
-                    settings.animation_style == *st,
-                    MENU_ANIM_BASE + idx,
-                    label,
-                );
-            }
-            let _ = append_sub(menu, anim_menu, "Animation");
-        }
-
-        if let Ok(edge_menu) = CreatePopupMenu() {
-            let edges = [
-                (EdgePosition::Top, "Top Edge"),
-                (EdgePosition::Bottom, "Bottom Edge"),
-                (EdgePosition::Left, "Left Edge"),
-                (EdgePosition::Right, "Right Edge"),
-            ];
-            for (idx, (ed, label)) in edges.iter().enumerate() {
-                let _ = append_item(edge_menu, settings.edge == *ed, MENU_EDGE_BASE + idx, label);
-            }
-            let _ = append_sub(menu, edge_menu, "Dock Position");
-        }
-
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = append_item(
-            menu,
-            false,
-            TRAY_LOOKUP_COMMAND,
-            "Command & Lookup (Ctrl+Alt+Space)",
-        );
-        let _ = append_item(
-            menu,
-            settings.game_overlay_enabled,
-            TRAY_GAME_HUD_COMMAND,
-            "Game HUD Strip (Ctrl+Alt+G)",
-        );
-        let _ = append_item(
-            menu,
-            settings.click_through_collapsed,
-            TRAY_CLICK_THROUGH_COMMAND,
-            "Click-Through When Collapsed",
-        );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = append_item(
-            menu,
-            false,
-            TRAY_HIDE_ONLY_COMMAND,
-            "Hide Island (Ctrl+Alt+D)",
-        );
-        let _ = append_item(
-            menu,
-            false,
-            TRAY_REMOVE_STARTUP_QUIT_COMMAND,
-            "Remove from Startup & Quit",
-        );
-        let _ = append_item(menu, false, TRAY_EXIT_COMMAND, "Quit SuperiorIsland");
-
-        let mut point = POINT::default();
-        let _ = GetCursorPos(&mut point);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, hwnd, None);
-        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-    }
-    MENU_OPEN.store(false, Ordering::SeqCst);
-}
 
 fn selftest() {
     println!("SuperiorIsland self-test");
@@ -1173,25 +744,7 @@ fn main() {
             );
         }
 
-        let _ = RegisterHotKey(hwnd, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_D.0 as u32);
-        let _ = RegisterHotKey(
-            hwnd,
-            HOTKEY_LOOKUP_ID,
-            MOD_CONTROL | MOD_ALT,
-            VK_SPACE.0 as u32,
-        );
-        let _ = RegisterHotKey(
-            hwnd,
-            HOTKEY_GAME_HUD_ID,
-            MOD_CONTROL | MOD_ALT,
-            VK_G.0 as u32,
-        );
-        let _ = RegisterHotKey(
-            hwnd,
-            HOTKEY_MIC_MUTE_ID,
-            MOD_CONTROL | MOD_ALT,
-            VK_M.0 as u32,
-        );
+        register_hotkeys(hwnd);
         present_overlay(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         present_overlay(hwnd);
@@ -1286,10 +839,7 @@ fn main() {
         }
         set_high_res_timer(false);
 
-        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
-        let _ = UnregisterHotKey(hwnd, HOTKEY_LOOKUP_ID);
-        let _ = UnregisterHotKey(hwnd, HOTKEY_GAME_HUD_ID);
-        let _ = UnregisterHotKey(hwnd, HOTKEY_MIC_MUTE_ID);
+        unregister_hotkeys(hwnd);
         update_active_provider_timer(hwnd, false);
         sync_spectrum_gate(hwnd, false);
         if let Some(holder) = BACKDROP.get()
