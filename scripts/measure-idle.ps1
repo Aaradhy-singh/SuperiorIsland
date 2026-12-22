@@ -1,5 +1,6 @@
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [int]$Samples = 60
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +27,15 @@ public static class CursorHelper {
 }
 "@
 
+function Get-Median([System.Collections.Generic.List[double]]$Values) {
+    $sorted = $Values | Sort-Object
+    $mid = [int]($sorted.Count / 2)
+    if ($sorted.Count % 2 -eq 0) {
+        return ($sorted[$mid - 1] + $sorted[$mid]) / 2.0
+    }
+    return $sorted[$mid]
+}
+
 # Place cursor away from top-edge island so it remains collapsed throughout sampling.
 [void][CursorHelper]::SetCursorPos(640, 520)
 
@@ -38,18 +48,39 @@ if ($proc.HasExited) {
     throw "Target process exited prematurely with code $($proc.ExitCode)"
 }
 
+$gpuCounterPattern = "\GPU Engine(pid_$($proc.Id)*)\Utilization Percentage"
+$gpuSamples = New-Object System.Collections.Generic.List[double]
+$gpuErrorReason = $null
+
 $prevCpu = $proc.TotalProcessorTime.TotalSeconds
 $prevWall = [DateTime]::UtcNow
 $cpuSamples = New-Object System.Collections.Generic.List[double]
 $wsSamplesMb = New-Object System.Collections.Generic.List[double]
+$privSamplesMb = New-Object System.Collections.Generic.List[double]
+$peakCommitMb = $proc.PeakPagedMemorySize64 / 1MB
 
-for ($i = 1; $i -le 60; $i++) {
-    Start-Sleep -Seconds 1
+for ($i = 1; $i -le $Samples; $i++) {
+    $iterStart = [DateTime]::UtcNow
+    $gpuSampleValue = $null
+    if (-not $gpuErrorReason) {
+        try {
+            $counterData = Get-Counter $gpuCounterPattern -ErrorAction Stop
+            $gpuSampleValue = ($counterData.CounterSamples | Measure-Object -Property CookedValue -Sum).Sum
+        } catch {
+            $gpuErrorReason = $_.Exception.Message -replace "[\r\n]+", " "
+        }
+    }
+    $elapsedMs = ([DateTime]::UtcNow - $iterStart).TotalMilliseconds
+    if ($elapsedMs -lt 980.0) {
+        Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000.0 - $elapsedMs))
+    }
+
     [void][CursorHelper]::SetCursorPos(640, 520)
     $proc.Refresh()
     if ($proc.HasExited) {
-        throw "Target process exited during sampling at second $i"
+        throw "Target process exited during sampling at sample $i"
     }
+
     $nowWall = [DateTime]::UtcNow
     $nowCpu = $proc.TotalProcessorTime.TotalSeconds
     $dtWall = ($nowWall - $prevWall).TotalSeconds
@@ -58,6 +89,15 @@ for ($i = 1; $i -le 60; $i++) {
     if ($cpuPct -lt 0.0) { $cpuPct = 0.0 }
     $cpuSamples.Add($cpuPct)
     $wsSamplesMb.Add($proc.WorkingSet64 / 1MB)
+    $privSamplesMb.Add($proc.PrivateMemorySize64 / 1MB)
+    $curPeakCommitMb = $proc.PeakPagedMemorySize64 / 1MB
+    if ($curPeakCommitMb -gt $peakCommitMb) {
+        $peakCommitMb = $curPeakCommitMb
+    }
+    if ($null -ne $gpuSampleValue) {
+        $gpuSamples.Add($gpuSampleValue)
+    }
+
     $prevCpu = $nowCpu
     $prevWall = $nowWall
 }
@@ -71,12 +111,22 @@ try {
 
 $avgCpu = ($cpuSamples | Measure-Object -Average).Average
 $peakCpu = ($cpuSamples | Measure-Object -Maximum).Maximum
-$sortedWs = $wsSamplesMb | Sort-Object
-$mid = [int]($sortedWs.Count / 2)
-$medianWs = if ($sortedWs.Count % 2 -eq 0) { ($sortedWs[$mid - 1] + $sortedWs[$mid]) / 2.0 } else { $sortedWs[$mid] }
+$medianWs = Get-Median $wsSamplesMb
 $peakWs = ($wsSamplesMb | Measure-Object -Maximum).Maximum
+$medianPriv = Get-Median $privSamplesMb
+$peakPriv = ($privSamplesMb | Measure-Object -Maximum).Maximum
 $sha256 = (Get-FileHash $ExePath -Algorithm SHA256).Hash
 
+$gpuOut = if ($gpuSamples.Count -eq $Samples -and -not $gpuErrorReason) {
+    $avgGpu = ($gpuSamples | Measure-Object -Average).Average
+    $peakGpu = ($gpuSamples | Measure-Object -Maximum).Maximum
+    ("AVG_GPU_PCT={0:F4} PEAK_GPU_PCT={1:F4}" -f $avgGpu, $peakGpu)
+} elseif (-not $gpuErrorReason) {
+    "AVG_GPU_PCT=not_measured PEAK_GPU_PCT=not_measured GPU_REASON=insufficient_samples"
+} else {
+    ("AVG_GPU_PCT=not_measured PEAK_GPU_PCT=not_measured GPU_REASON={0}" -f $gpuErrorReason)
+}
+
 Write-Output ("EXE={0} BYTES={1} SHA256={2}" -f $ExePath, (Get-Item $ExePath).Length, $sha256)
-Write-Output ("CORES={0} SAMPLES=60 WARMUP_SEC=10" -f $cores)
-Write-Output ("AVG_CPU_PCT={0:F4} PEAK_CPU_PCT={1:F4} MEDIAN_WS_MB={2:F3} PEAK_WS_MB={3:F3}" -f $avgCpu, $peakCpu, $medianWs, $peakWs)
+Write-Output ("CORES={0} SAMPLES={1} WARMUP_SEC=10" -f $cores, $Samples)
+Write-Output ("AVG_CPU_PCT={0:F4} PEAK_CPU_PCT={1:F4} MEDIAN_PRIVATE_MB={2:F3} PEAK_PRIVATE_MB={3:F3} PEAK_COMMIT_MB={4:F3} MEDIAN_WS_TRIM_AFFECTED_MB={5:F3} PEAK_WS_TRIM_AFFECTED_MB={6:F3} {7}" -f $avgCpu, $peakCpu, $medianPriv, $peakPriv, $peakCommitMb, $medianWs, $peakWs, $gpuOut)
