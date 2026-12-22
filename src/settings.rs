@@ -194,6 +194,15 @@ impl EdgePosition {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AnimatedBackground {
+    Always,
+    #[default]
+    ActiveOnly,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AnimationStyle {
     #[default]
     Fluid,
@@ -381,6 +390,8 @@ pub struct Settings {
     #[serde(default)]
     pub ui_version: u32,
     pub animation_style: AnimationStyle,
+    #[serde(default)]
+    pub animated_background: AnimatedBackground,
     pub agents_enabled: bool,
     pub focus_mode: bool,
     pub pinned_shortcuts: Vec<PinnedShortcut>,
@@ -428,6 +439,7 @@ impl Default for Settings {
             scale_percent: 100,
             ui_version: CURRENT_UI_VERSION,
             animation_style: AnimationStyle::default(),
+            animated_background: AnimatedBackground::default(),
             agents_enabled: false,
             focus_mode: false,
             pinned_shortcuts: Vec::new(),
@@ -645,6 +657,10 @@ mod tests {
         assert_eq!(settings.language, Language::En);
         assert_eq!(settings.target_fps, 60);
         assert_eq!(settings.lyrics_offset_ms, 450);
+        assert_eq!(
+            settings.animated_background,
+            super::AnimatedBackground::ActiveOnly
+        );
     }
 
     #[test]
@@ -735,5 +751,34 @@ mod tests {
         assert!(!migrated);
         assert!(parsed.agents_enabled);
         assert!(parsed.notifications_enabled);
+    }
+
+    #[test]
+    fn missing_animated_background_deserializes_to_active_only() {
+        let legacy_json = br#"{
+            "shape": "pill",
+            "reduced_motion": false,
+            "ui_version": 6
+        }"#;
+        let (parsed, migrated) = Settings::from_bytes_with_migration(legacy_json);
+        assert!(!migrated);
+        assert_eq!(
+            parsed.animated_background,
+            super::AnimatedBackground::ActiveOnly
+        );
+
+        let explicit_always: super::Settings =
+            serde_json::from_slice(br#"{"animated_background":"always"}"#).unwrap();
+        assert_eq!(
+            explicit_always.animated_background,
+            super::AnimatedBackground::Always
+        );
+
+        let explicit_off: super::Settings =
+            serde_json::from_slice(br#"{"animated_background":"off"}"#).unwrap();
+        assert_eq!(
+            explicit_off.animated_background,
+            super::AnimatedBackground::Off
+        );
     }
 }
