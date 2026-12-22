@@ -7,41 +7,75 @@ Measured with [`scripts/measure-idle.ps1`](../scripts/measure-idle.ps1) against 
 - **OS:** Microsoft Windows 11 Home Single Language (Build `26300`, `64-bit`)
 - **CPU:** `12th Gen Intel(R) Core(TM) i7-1255U` (`12` logical processors)
 - **GPU:** `Intel(R) Iris(R) Xe Graphics`
-- **Executable:** `target\release\superior-island.exe` (`2,171,904` bytes / `2.1 MiB`)
-- **SHA-256:** `423A37809160B7ADBEAF53CE153EBD46F6A93EC21E0FF33042D26CEE5057C08D`
-- **Protocol:** Stop any running `superior-island` process, park the cursor at `(640, 520)` away from the top-edge collapsed capsule before start and once per second during sampling, warm up for `10 s`, sample `TotalProcessorTime` delta (`delta_cpu / (dt * 12) * 100`) and `WorkingSet64` (`1 MiB = 1,048,576 bytes`) once per second for `60 s`, then terminate the process.
+- **Executable:** `target\release\superior-island.exe` (`2,188,800` bytes / `2.1 MiB`)
+- **SHA-256:** `DCA7D7441D5C4CF8D0BC06951A0FD50CAE902279A66F958D31E97A1F4B4B8418`
+- **Protocol:** Stop any running `superior-island` instance, park the cursor at `(640, 520)` away from the top-edge collapsed capsule before start and once per sample, warm up for `10 s`, then take `60` samples (`~1.0–1.35 s` per sample using actual elapsed `$dtWall`) of:
+  - CPU%: `(delta_TotalProcessorTime / ($dtWall * 12)) * 100` (normalized by all 12 logical processors)
+  - Primary memory: `PrivateMemorySize64` (Private Bytes median/peak) and `PeakPagedMemorySize64` (Peak Commit)
+  - Working set (trim-affected): `WorkingSet64` (labeled trim-affected because OS page trimming and post-collapse `EmptyWorkingSet` alter resident working-set size without changing Private Bytes)
+  - GPU%: sum of Windows performance counter `\GPU Engine(pid_<pid>*)\Utilization Percentage` across all active GPU engine instances for the process
+- **Frame counts:** Measured in separate `70 s` runs with `SUPERIORISLAND_FRAME_STATS=1` (`t = 10..70 s`, after the `10 s` warmup window), logging `%LOCALAPPDATA%\SuperiorIsland\frame-stats.txt` every `10 s` so diagnostic file writes do not alter idle benchmark CPU/memory numbers.
 
 ---
 
-## Configuration 1: Default `Liquid Glass` (Fresh `settings.json`)
+## Scenario 1: Default `ActiveOnly` (`Liquid Glass`, Fresh `settings.json`)
 
-Measured with `%LOCALAPPDATA%\SuperiorIsland\settings.json` deleted before each run so the app launches on true defaults (`theme.effect = LiquidGlass`, `pill_mode = ClockMedia`, `reduced_motion = false`, `target_fps = 60`, `clipboard_enabled = false`, `weather_enabled = false`, `notifications_enabled = false`). Verified via `--selftest` under identical missing-file conditions.
+Measured with `%LOCALAPPDATA%\SuperiorIsland\settings.json` deleted prior to each run (`theme.effect = LiquidGlass`, `animated_background = ActiveOnly`, `pill_mode = ClockMedia`, `spectrum_style = Bars`, `reduced_motion = false`, `target_fps = 60`, privacy toggles off; verified via `--selftest`).
 
-| Run | Avg CPU (%) | Peak 1s CPU (%) | Median Working Set (MiB) | Peak Working Set (MiB) |
-| --- | ---: | ---: | ---: | ---: |
-| Run 1 | `0.7505%` | `1.5459%` | `16.316` | `95.199` |
-| Run 2 | `0.7573%` | `1.5400%` | `72.408` | `72.645` |
-| Run 3 | `0.7740%` | `1.5393%` | `16.010` | `89.000` |
+| Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Run 1 | `0.1098%` | `2.4111%` | `56.758` | `69.898` | `72.043` | `15.480` | `104.758` | `0.2433%` | `6.2578%` |
+| Run 2 | `0.0423%` | `0.5051%` | `47.869` | `48.703` | `48.773` | `72.154` | `72.516` | `0.0783%` | `0.1639%` |
+| Run 3 | `0.0422%` | `0.3799%` | `48.508` | `48.828` | `48.926` | `72.391` | `72.602` | `0.0776%` | `0.1505%` |
 
-## Configuration 2: `MicaFrost` (`settings.json`)
-
-Measured with the saved `%LOCALAPPDATA%\SuperiorIsland\settings.json` (`theme.effect = MicaFrost`, `pill_mode = Weather`, `weather_enabled = true`, `weather_city = "Delhi"`, `clipboard_enabled = true`, `clipboard_images_enabled = true`, `bluetooth_enabled = true`, `reduced_motion = false`, `target_fps = 60`, `notifications_enabled = false`).
-
-| Run | Avg CPU (%) | Peak 1s CPU (%) | Median Working Set (MiB) | Peak Working Set (MiB) |
-| --- | ---: | ---: | ---: | ---: |
-| Run 1 | `0.0299%` | `0.7699%` | `77.031` | `77.281` |
-| Run 2 | `0.0085%` | `0.1282%` | `76.535` | `76.992` |
-| Run 3 | `0.0170%` | `0.3829%` | `76.516` | `77.098` |
+- **Frame counter (`t = 10.2..70.3 s`):** `60` frames presented (`+10` per `10 s`, `1.0 FPS`), `60` heartbeat ticks (`+10` per `10 s`), plus `20` startup/warmup frames (`9` heartbeat ticks) in `0..10.2 s`.
 
 ---
 
-## Analysis & Top Idle-CPU Suspects (`Liquid Glass` vs `MicaFrost`)
+## Scenario 2: `Always` (`Liquid Glass`, `animated_background = "always"`)
 
-- **Theme dependence:** Under the default `Liquid Glass` preset (`0.7505%–0.7740%` avg CPU, `1.5393%–1.5459%` peak), idle CPU is **25×–91× higher** than under the static `MicaFrost` preset (`0.0085%–0.0299%` avg CPU, `0.1282%–0.7699%` peak). Near-zero (`< 0.03%`) idle CPU is therefore achieved only with a non-animated shader (`MicaFrost`) or when `reduced_motion` is enabled.
-- **Top suspects keeping default `Liquid Glass` active while collapsed (`file:line`):**
-  1. `ShaderEffect::is_animated` ([`src/theme.rs:33-45`](../src/theme.rs#L33-L45)) & `Theme::default` ([`src/theme.rs:78-94`](../src/theme.rs#L78-L94)): `Theme::default()` uses `ShaderEffect::LiquidGlass`, and 8 of the 9 shaders (`LiquidGlass`, `Aurora`, `CyberGrid`, `Nebula`, `Prism`, `Caustics`, `SolarGlow`, `Snowfall`) return `true` from `is_animated()`. Only `MicaFrost` returns `false`.
-  2. `should_drive_vsync_frames` ([`src/window.rs:420-434`](../src/window.rs#L420-L434)): Returns `true` whenever `!settings.reduced_motion && settings.theme.effect.is_animated()` (`src/window.rs:424-426`), even when the pill is collapsed and hovering is inactive.
-  3. Continuous 60 Hz frame pacing loop ([`src/main.rs:777-835`](../src/main.rs#L777-L835)): When `vsync_now` is `true` while visible, `main()` enables the high-resolution system timer (`set_high_res_timer(true)` at `src/main.rs:783`, `src/window.rs:400`), waits on the DXGI swapchain waitable handle (`WaitForSingleObjectEx(wh, 16, false)` at `src/main.rs:802-804`), calls `step_expand_animation(hwnd)` (`src/main.rs:805`) at `target_fps.min(60)` (`src/main.rs:789-791`), and sleeps only up to `remain_ms` (`1–16 ms`) in `MsgWaitForMultipleObjectsEx` (`src/main.rs:823-828`) rather than blocking with `INFINITE` (`src/main.rs:834`).
-  4. Full D3D11/HLSL + Direct2D pass on every idle tick ([`src/window.rs:581-588,951`](../src/window.rs#L581-L588), [`src/gpu.rs:468-505`](../src/gpu.rs#L468-L505), [`src/shader.hlsl:55,106-120`](../src/shader.hlsl#L106-L120)): Each frame computes `shader_time_seconds()` (`src/window.rs:413-418,553`), calls `GpuCompositor::render_and_present`, re-evaluates `ps_main` (`mode == 0`), binds a fresh backbuffer `ID3D11RenderTargetView` + Direct2D `IDXGISurface` redraw, and presents via `swap_chain.Present(1, ...)`.
-- **Working-set variance:** Under `MicaFrost`, median working set stayed consistent at `76.516–77.031 MiB` (`76.992–77.281 MiB` peak). Under fresh-default `Liquid Glass`, Runs 1 & 3 dropped to `16.316 MiB` and `16.010 MiB` median after `89.000–95.199 MiB` startup/warmup peaks, whereas Run 2 stayed at `72.408 MiB` (`72.645 MiB` peak); note that `EmptyWorkingSet` (`src/window.rs:879,1823-1826`) only arms `TRIM_RAM_TIMER_ID` after a collapse transition rather than automatically on cold startup.
-- **Binary size:** Compiling with Rust default `panic = "unwind"` (replacing `panic = "abort"` so `std::panic::catch_unwind` in `src/modules.rs` and FFI/COM callbacks is effective) plus `+crt-static` and Round 2 fixes produces `2,171,904` bytes (`2.1 MiB`), compared to `1,608,192` bytes (`1.5 MiB`) prior to `v0.2.0`.
+Measured with `{"animated_background":"always","ui_version":6}` written BOM-free (defaults otherwise identical to Scenario 1; verified `animated_background: Always` via `--selftest`).
+
+| Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Run 1 | `0.9197%` | `1.3992%` | `48.273` | `48.910` | `49.012` | `72.449` | `72.793` | `3.5580%` | `4.1104%` |
+| Run 2 | `0.9649%` | `1.6501%` | `48.629` | `48.863` | `48.906` | `72.598` | `72.680` | `3.5640%` | `3.8707%` |
+| Run 3 | `0.9400%` | `1.6645%` | `48.277` | `48.523` | `48.879` | `72.486` | `72.715` | `3.5937%` | `3.8914%` |
+
+- **Frame counter (`t = 10.2..70.3 s`):** `3,103` frames presented (`+505` to `+560` per `10 s`, `~51.6 FPS`), `0` heartbeat ticks, plus `516` frames in `0..10.2 s`.
+
+---
+
+## Scenario 3: `MicaFrost` (`settings.json`)
+
+Measured with saved `%LOCALAPPDATA%\SuperiorIsland\settings.json` (`theme.effect = MicaFrost`, `animated_background = ActiveOnly`, `pill_mode = Weather`, `weather_enabled = true`, `weather_city = "Delhi"`, `clipboard_enabled = true`, `clipboard_images_enabled = true`, `bluetooth_enabled = true`).
+
+| Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Run 1 | `0.1826%` | `3.2872%` | `64.844` | `73.934` | `74.156` | `15.793` | `103.711` | `0.4538%` | `5.7042%` |
+| Run 2 | `0.0359%` | `0.3808%` | `49.551` | `49.664` | `49.730` | `76.969` | `77.406` | `0.0000%` | `0.0000%` |
+| Run 3 | `0.0935%` | `0.8746%` | `49.422` | `49.672` | `49.703` | `76.914` | `77.391` | `0.0000%` | `0.0000%` |
+
+- **Frame counter (`t = 10.4..70.4 s`):** `1` frame presented (`13 -> 14` on the `60 s` weather refresh wakeup), `0` heartbeat ticks.
+
+---
+
+## Scenario 4: `ActiveOnly` with Media Playing While Collapsed
+
+Measured with fresh default `settings.json` (`theme.effect = LiquidGlass`, `animated_background = ActiveOnly`, `pill_mode = ClockMedia`, `spectrum_style = Bars`) while a looped silent local PCM `.wav` stream (`Volume = 0.0`) plays through WinRT `Windows.Media.Playback.MediaPlayer`, verified via `--probe` (`availability: Ready, playback: Playing`). Because `spectrum_style = Bars` is active in `ClockMedia` mode, the collapsed `2 s` heartbeat media poll detects `Playing` and switches to `FrameDriveMode::Drive`.
+
+| Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Run 1 | `0.8715%` | `1.4073%` | `48.551` | `48.859` | `49.238` | `73.332` | `73.445` | `3.5387%` | `3.8138%` |
+| Run 2 | `0.8041%` | `1.5365%` | `48.293` | `48.801` | `49.211` | `72.805` | `72.840` | `3.5670%` | `3.8870%` |
+| Run 3 | `0.7872%` | `1.5154%` | `48.527` | `49.141` | `49.168` | `73.039` | `73.270` | `3.5474%` | `3.8071%` |
+
+- **Frame counter (`t = 10.2..70.2 s`):** `heartbeat_ticks` stopped at `2` during `0..10.2 s` (right when the initial `2000 ms` `MEDIA_COLLAPSED_POLL_MS` check detected `Playing`), then presented **`2,991` frames (`+478` to `+510` per `10 s`, `~49.9 FPS`)** with `0` additional heartbeat ticks across `10.2..70.2 s`.
+
+---
+
+## Summary & Notes
+
+- **Idle reduction (`Always` -> `ActiveOnly` default):** Freezing the animated `Liquid Glass` shader while collapsed and idle drops 60-second idle averages from `0.9197%–0.9649%` CPU and `3.5580%–3.5937%` GPU (`3,103` frames/60 s) down to **`0.0422%–0.1098%` CPU and `0.0776%–0.2433%` GPU** (`60` static `1 Hz` heartbeat frames/60 s), while `MicaFrost` idle Run 2–3 measured `0.0359%–0.0935%` CPU and `0.0000%` GPU (`1` frame/60 s; Run 1 saw `0.1826%` CPU / `0.4538%` GPU during startup settling/trim).
+- **Memory figures:** Steady-state **Private Bytes** stayed around `47.869–56.758 MiB` (`47.775–49.551 MiB` in Scenarios 2, 4, and settled Scenario 3; Run 1 bursts peaked at `69.898–74.156 MiB` commit). Resident Working Set (`15.480–76.969 MiB` median, `104.758 MiB` peak) fluctuates due to OS memory-manager trimming and post-collapse `EmptyWorkingSet` ([`src/window.rs`](../src/window.rs)), so Private Bytes is the reliable memory metric.
+- **Binary size:** Compiling with Rust default `panic = "unwind"` (so `std::panic::catch_unwind` works across workers and FFI callbacks) plus `+crt-static` and Round 3 hardening yields `2,188,800` bytes (`2.1 MiB`), compared to `1,608,192` bytes (`1.5 MiB`) prior to `v0.2.0`.
