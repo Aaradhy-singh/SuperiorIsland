@@ -158,7 +158,11 @@ pub(crate) unsafe fn show_tray_menu(hwnd: HWND) {
                     theme::Theme::display_label(name),
                 );
             }
-            let _ = append_sub(menu, theme_menu, "Themes (18)");
+            let _ = append_sub(
+                menu,
+                theme_menu,
+                &format!("Themes ({})", theme::Theme::PRESET_NAMES.len()),
+            );
         }
 
         if let Ok(pill_menu) = CreatePopupMenu() {
