@@ -3544,6 +3544,12 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
                 if update_saved_settings(|s| s.shelf_persist = next) {
                     save_shelf_state();
                 }
+            } else if PREFS_ANIMATED_BG_BUTTON.contains(x, y) {
+                let next = settings_snapshot()
+                    .map(|s| s.animated_background.next())
+                    .unwrap_or_default();
+                let _ = update_saved_settings(|s| s.animated_background = next);
+                unsafe { wake_from_heartbeat(hwnd) };
             } else if PREFS_OFFSET_LEFT_BUTTON.contains(x, y)
                 || PREFS_OFFSET_RIGHT_BUTTON.contains(x, y)
             {

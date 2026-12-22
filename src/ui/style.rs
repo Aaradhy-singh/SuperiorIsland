@@ -1,12 +1,14 @@
 use super::common::{draw_button, draw_icon_label_pill};
 use crate::render::{DrawSurface, VectorIcon};
-use crate::settings::{AccentMode, BackdropMaterial, MonitorFollowMode, Settings, SpectrumStyle};
+use crate::settings::{
+    AccentMode, AnimatedBackground, BackdropMaterial, MonitorFollowMode, Settings, SpectrumStyle,
+};
 use crate::{
-    ButtonRect, PREFS_CLICK_THROUGH_BUTTON, PREFS_CLOCK_24H_BUTTON, PREFS_FOLLOW_BUTTON,
-    PREFS_LANG_BUTTON, PREFS_MOTION_BUTTON, PREFS_OFFSET_LEFT_BUTTON, PREFS_OFFSET_RIGHT_BUTTON,
-    PREFS_SHELF_PERSIST_BUTTON, PREFS_WEEKDAY_BUTTON, SCALE_PRESETS, SETTINGS_SAVE_ERROR,
-    SHELL_EDGE_BUTTON, SHELL_FOCUS_BUTTON, SHELL_HIDE_NOW_BUTTON, SHELL_HOVER_BUTTON,
-    SHELL_PILL_MODE_BUTTON, SHELL_QUIT_NOW_BUTTON, SHELL_REMOVE_STARTUP_BUTTON,
+    ButtonRect, PREFS_ANIMATED_BG_BUTTON, PREFS_CLICK_THROUGH_BUTTON, PREFS_CLOCK_24H_BUTTON,
+    PREFS_FOLLOW_BUTTON, PREFS_LANG_BUTTON, PREFS_MOTION_BUTTON, PREFS_OFFSET_LEFT_BUTTON,
+    PREFS_OFFSET_RIGHT_BUTTON, PREFS_SHELF_PERSIST_BUTTON, PREFS_WEEKDAY_BUTTON, SCALE_PRESETS,
+    SETTINGS_SAVE_ERROR, SHELL_EDGE_BUTTON, SHELL_FOCUS_BUTTON, SHELL_HIDE_NOW_BUTTON,
+    SHELL_HOVER_BUTTON, SHELL_PILL_MODE_BUTTON, SHELL_QUIT_NOW_BUTTON, SHELL_REMOVE_STARTUP_BUTTON,
     SHELL_SLIM_MAX_BUTTON, SHELL_TOP_GAP_BUTTON, STARTUP_SETTING_ERROR, STYLE_ACCENT_MODE_BUTTON,
     STYLE_ANIM_BUTTON, STYLE_BACKDROP_BUTTON, STYLE_COLORS_BUTTON, STYLE_CUSTOM_ACCENT_BUTTON,
     STYLE_DND_BUTTON, STYLE_FULLSCREEN_BUTTON, STYLE_GAME_HUD_BUTTON, STYLE_OPTIONS_BUTTON,
@@ -302,6 +304,13 @@ pub(crate) fn paint_settings_tab(
             PREFS_SHELF_PERSIST_BUTTON,
             theme,
             settings.shelf_persist,
+        );
+        draw_button(
+            surface,
+            settings.animated_background.label(),
+            PREFS_ANIMATED_BG_BUTTON,
+            theme,
+            settings.animated_background != AnimatedBackground::Off,
         );
         draw_button(surface, "SHIFT <", PREFS_OFFSET_LEFT_BUTTON, theme, false);
         draw_button(surface, "SHIFT >", PREFS_OFFSET_RIGHT_BUTTON, theme, false);

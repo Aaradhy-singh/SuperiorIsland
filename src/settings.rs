@@ -201,6 +201,24 @@ pub enum AnimatedBackground {
     Off,
 }
 
+impl AnimatedBackground {
+    pub fn next(self) -> Self {
+        match self {
+            Self::ActiveOnly => Self::Always,
+            Self::Always => Self::Off,
+            Self::Off => Self::ActiveOnly,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ActiveOnly => "ANIMATED BG: ACTIVE",
+            Self::Always => "ANIMATED BG: ALWAYS",
+            Self::Off => "ANIMATED BG: OFF",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnimationStyle {
@@ -784,5 +802,27 @@ mod tests {
             explicit_off.animated_background,
             super::AnimatedBackground::Off
         );
+
+        assert_eq!(
+            super::AnimatedBackground::ActiveOnly.next(),
+            super::AnimatedBackground::Always
+        );
+        assert_eq!(
+            super::AnimatedBackground::Always.next(),
+            super::AnimatedBackground::Off
+        );
+        assert_eq!(
+            super::AnimatedBackground::Off.next(),
+            super::AnimatedBackground::ActiveOnly
+        );
+        assert_eq!(
+            super::AnimatedBackground::ActiveOnly.label(),
+            "ANIMATED BG: ACTIVE"
+        );
+        assert_eq!(
+            super::AnimatedBackground::Always.label(),
+            "ANIMATED BG: ALWAYS"
+        );
+        assert_eq!(super::AnimatedBackground::Off.label(), "ANIMATED BG: OFF");
     }
 }
