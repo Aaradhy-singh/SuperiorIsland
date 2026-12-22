@@ -98,6 +98,10 @@ impl SpringValue {
         }
     }
 
+    pub fn is_settling(self) -> bool {
+        (self.value - self.target).abs() >= 0.02 || self.velocity.abs() >= 0.15
+    }
+
     pub fn snap(&mut self, value: f32) {
         self.value = value;
         self.target = value;

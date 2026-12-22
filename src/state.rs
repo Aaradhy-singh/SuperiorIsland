@@ -306,6 +306,18 @@ impl Default for SpringRig {
 }
 
 impl SpringRig {
+    pub(crate) fn has_hover_glow_settling(&self) -> bool {
+        self.hover_glow.is_settling()
+    }
+
+    pub(crate) fn has_active_transition(&self) -> bool {
+        self.width.is_settling()
+            || self.height.is_settling()
+            || self.expand_mix.is_settling()
+            || self.tab_pill_slot.is_settling()
+            || self.tab_slide_px.is_settling()
+    }
+
     pub(crate) fn step(&mut self, dt_sec: f32, style: AnimationStyle) -> bool {
         let (stiff, damp) = style.spring_params();
         let mut active = false;

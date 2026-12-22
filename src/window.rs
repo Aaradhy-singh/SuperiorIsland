@@ -14,9 +14,9 @@ use crate::render::{
     Renderer, adaptive_frame_interval_ms, colorref, rgb_from_colorref, scale_for_dpi,
 };
 use crate::settings::{
-    AccentMode, AnimationStyle, BackdropMaterial, CollapsedPillMode, EdgePosition,
-    MonitorFollowMode, OverlayShape, SCALE_PRESETS, Settings, SpectrumStyle, TOP_GAP_PRESETS,
-    next_scale_percent, next_top_gap_dip,
+    AccentMode, AnimatedBackground, AnimationStyle, BackdropMaterial, CollapsedPillMode,
+    EdgePosition, MonitorFollowMode, OverlayShape, SCALE_PRESETS, Settings, SpectrumStyle,
+    TOP_GAP_PRESETS, next_scale_percent, next_top_gap_dip,
 };
 use crate::shelf::{FileShelf, MAX_SHELF_ITEMS, ShelfItem, start_file_drag};
 use crate::state::*;
@@ -420,20 +420,98 @@ pub(crate) fn shader_time_seconds() -> f32 {
         .as_secs_f32()
 }
 
-pub(crate) fn should_drive_vsync_frames(settings: &Settings) -> bool {
-    if ANIM_ACTIVE.load(Ordering::SeqCst) {
-        return true;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameDriveMode {
+    Drive,
+    Heartbeat,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrameDriveInputs {
+    pub(crate) anim_active: bool,
+    pub(crate) reduced_motion: bool,
+    pub(crate) shader_animated: bool,
+    pub(crate) expanded: bool,
+    pub(crate) spectrum_ready: bool,
+    pub(crate) media_playing: bool,
+    pub(crate) spectrum_enabled: bool,
+    pub(crate) on_media_tab: bool,
+    pub(crate) pointer_over_island: bool,
+    pub(crate) hover_glow_settling: bool,
+    pub(crate) transition_running: bool,
+    pub(crate) animated_background: AnimatedBackground,
+}
+
+pub(crate) fn decide_frame_drive(inputs: FrameDriveInputs) -> FrameDriveMode {
+    if inputs.anim_active || inputs.transition_running || inputs.hover_glow_settling {
+        return FrameDriveMode::Drive;
     }
-    if !settings.reduced_motion && settings.theme.effect.is_animated() {
-        return true;
+    let visualizer_active = inputs.spectrum_ready
+        && inputs.media_playing
+        && inputs.spectrum_enabled
+        && (!inputs.expanded || inputs.on_media_tab);
+    if visualizer_active {
+        return FrameDriveMode::Drive;
     }
+    if inputs.reduced_motion || !inputs.shader_animated {
+        return FrameDriveMode::Stopped;
+    }
+    match inputs.animated_background {
+        AnimatedBackground::Always => FrameDriveMode::Drive,
+        AnimatedBackground::Off => FrameDriveMode::Stopped,
+        AnimatedBackground::ActiveOnly => {
+            if inputs.expanded || inputs.pointer_over_island {
+                FrameDriveMode::Drive
+            } else {
+                FrameDriveMode::Heartbeat
+            }
+        }
+    }
+}
+
+pub(crate) fn current_frame_drive_inputs(settings: &Settings) -> FrameDriveInputs {
     let expanded = EXPANDED.load(Ordering::SeqCst);
-    SPECTRUM.get().is_some()
-        && MEDIA
+    let anim_active = ANIM_ACTIVE.load(Ordering::SeqCst);
+    let (hover_glow_settling, transition_running) = SPRING_RIG
+        .get()
+        .and_then(|m| {
+            m.try_lock()
+                .ok()
+                .map(|r| (r.has_hover_glow_settling(), r.has_active_transition()))
+        })
+        .unwrap_or((false, anim_active));
+    let pointer_over_island = HOVER_POS
+        .get()
+        .and_then(|m| m.try_lock().ok().and_then(|g| *g))
+        .is_some();
+    FrameDriveInputs {
+        anim_active,
+        reduced_motion: settings.reduced_motion,
+        shader_animated: settings.theme.effect.is_animated(),
+        expanded,
+        spectrum_ready: SPECTRUM.get().is_some(),
+        media_playing: MEDIA
             .get()
-            .is_some_and(|m| m.snapshot().playback == PlaybackState::Playing)
-        && settings.spectrum_style != SpectrumStyle::Off
-        && (!expanded || ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA)
+            .is_some_and(|m| m.snapshot().playback == PlaybackState::Playing),
+        spectrum_enabled: settings.spectrum_style != SpectrumStyle::Off,
+        on_media_tab: ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA,
+        pointer_over_island,
+        hover_glow_settling,
+        transition_running,
+        animated_background: settings.animated_background,
+    }
+}
+
+pub(crate) fn current_frame_drive_mode(settings: &Settings) -> FrameDriveMode {
+    decide_frame_drive(current_frame_drive_inputs(settings))
+}
+
+pub(crate) fn should_drive_vsync_frames(settings: &Settings) -> bool {
+    match current_frame_drive_mode(settings) {
+        FrameDriveMode::Drive | FrameDriveMode::Heartbeat => true,
+        FrameDriveMode::Stopped => false,
+    }
 }
 
 pub(crate) unsafe fn origin_from_monitor(
@@ -3401,5 +3479,131 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnimatedBackground, FrameDriveInputs, FrameDriveMode, decide_frame_drive};
+
+    fn base_idle_inputs() -> FrameDriveInputs {
+        FrameDriveInputs {
+            anim_active: false,
+            reduced_motion: false,
+            shader_animated: true,
+            expanded: false,
+            spectrum_ready: true,
+            media_playing: false,
+            spectrum_enabled: true,
+            on_media_tab: false,
+            pointer_over_island: false,
+            hover_glow_settling: false,
+            transition_running: false,
+            animated_background: AnimatedBackground::ActiveOnly,
+        }
+    }
+
+    #[test]
+    fn frame_drive_policy_table_matches_all_scenarios() {
+        let cases = [
+            (
+                "collapsed idle",
+                base_idle_inputs(),
+                FrameDriveMode::Heartbeat,
+            ),
+            (
+                "hovered",
+                FrameDriveInputs {
+                    pointer_over_island: true,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Drive,
+            ),
+            (
+                "mid-transition",
+                FrameDriveInputs {
+                    transition_running: true,
+                    animated_background: AnimatedBackground::Off,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Drive,
+            ),
+            (
+                "hover glow settling",
+                FrameDriveInputs {
+                    hover_glow_settling: true,
+                    shader_animated: false,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Drive,
+            ),
+            (
+                "visualizer on",
+                FrameDriveInputs {
+                    media_playing: true,
+                    spectrum_ready: true,
+                    spectrum_enabled: true,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Drive,
+            ),
+            (
+                "media playing with spectrum off (collapsed idle)",
+                FrameDriveInputs {
+                    media_playing: true,
+                    spectrum_enabled: false,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Heartbeat,
+            ),
+            (
+                "timer running while collapsed idle (ActiveOnly animated)",
+                base_idle_inputs(),
+                FrameDriveMode::Heartbeat,
+            ),
+            (
+                "timer running while collapsed idle (Off/static)",
+                FrameDriveInputs {
+                    animated_background: AnimatedBackground::Off,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Stopped,
+            ),
+            (
+                "Always",
+                FrameDriveInputs {
+                    animated_background: AnimatedBackground::Always,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Drive,
+            ),
+            (
+                "Off (even hovered without transition)",
+                FrameDriveInputs {
+                    pointer_over_island: true,
+                    animated_background: AnimatedBackground::Off,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Stopped,
+            ),
+            (
+                "reduced_motion",
+                FrameDriveInputs {
+                    pointer_over_island: true,
+                    reduced_motion: true,
+                    animated_background: AnimatedBackground::Always,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Stopped,
+            ),
+        ];
+
+        for (label, inputs, expected) in cases {
+            assert_eq!(
+                decide_frame_drive(inputs),
+                expected,
+                "case `{label}` mismatch"
+            );
+        }
     }
 }
