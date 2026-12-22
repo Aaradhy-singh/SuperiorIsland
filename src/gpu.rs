@@ -1,11 +1,13 @@
 use crate::render::{DWriteBundle, DrawSurface, color_f, scale_for_dpi};
 use crate::settings::OverlayShape;
 use crate::theme::Theme;
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::{ManuallyDrop, size_of};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HANDLE, HMODULE, HWND};
+use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, S_OK};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
@@ -38,12 +40,97 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface,
     IDXGISwapChain1, IDXGISwapChain2,
 };
-use windows::core::{Interface, PCSTR};
+use windows::core::{HRESULT, Interface, PCSTR};
+
+pub const MAX_COMPOSITOR_REBUILDS: usize = 3;
+pub const COMPOSITOR_REBUILD_WINDOW: Duration = Duration::from_secs(30);
+const DXGI_STATUS_OCCLUDED_CODE: HRESULT = HRESULT(0x087A_0001u32 as i32);
+const D2DERR_RECREATE_TARGET_CODE: HRESULT = HRESULT(0x8899_000Cu32 as i32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentErrorClass {
+    Ok,
+    Skip,
+    RecreateTarget,
+    DeviceLost,
+    Other,
+}
+
+pub fn classify_present_error(hr: HRESULT) -> PresentErrorClass {
+    if hr == DXGI_STATUS_OCCLUDED_CODE {
+        PresentErrorClass::Skip
+    } else if hr == S_OK || hr.0 >= 0 {
+        PresentErrorClass::Ok
+    } else if hr == D2DERR_RECREATE_TARGET_CODE {
+        PresentErrorClass::RecreateTarget
+    } else if hr == DXGI_ERROR_DEVICE_REMOVED
+        || hr == DXGI_ERROR_DEVICE_RESET
+        || hr == DXGI_ERROR_DEVICE_HUNG
+    {
+        PresentErrorClass::DeviceLost
+    } else {
+        PresentErrorClass::Other
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PresentError {
+    pub class: PresentErrorClass,
+    pub message: String,
+}
+
+impl PresentError {
+    fn from_code(code: HRESULT, message: impl Into<String>) -> Self {
+        Self {
+            class: classify_present_error(code),
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildDecision {
+    Allow,
+    ExhaustedJustNow,
+    ExhaustedAlready,
+}
+
+#[derive(Default)]
+pub struct CompositorRebuildBudget {
+    attempts: VecDeque<Instant>,
+    exhausted: bool,
+}
+
+impl CompositorRebuildBudget {
+    pub fn is_exhausted(&self) -> bool {
+        self.exhausted
+    }
+
+    pub fn try_consume(&mut self, now: Instant) -> RebuildDecision {
+        if self.exhausted {
+            return RebuildDecision::ExhaustedAlready;
+        }
+        while let Some(&oldest) = self.attempts.front() {
+            if now.duration_since(oldest) >= COMPOSITOR_REBUILD_WINDOW {
+                self.attempts.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.attempts.len() >= MAX_COMPOSITOR_REBUILDS {
+            self.exhausted = true;
+            return RebuildDecision::ExhaustedJustNow;
+        }
+        self.attempts.push_back(now);
+        RebuildDecision::Allow
+    }
+}
 
 const SHADER_SOURCE: &str = include_str!("shader.hlsl");
 
@@ -316,12 +403,12 @@ impl ShaderPipeline {
         }
     }
 
-    unsafe fn draw_d2d_overlay(
+    unsafe fn draw_d2d_overlay_hr(
         &self,
         surface: &IDXGISurface,
         dpi: u32,
         mut draw: impl FnMut(&mut DrawSurface<'_>),
-    ) -> Result<(), String> {
+    ) -> Result<(), PresentError> {
         unsafe {
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -336,8 +423,12 @@ impl ShaderPipeline {
             let bitmap: ID2D1Bitmap1 = self
                 .d2d_ctx
                 .CreateBitmapFromDxgiSurface(surface, Some(&props))
-                .map_err(|e| format!("CreateBitmapFromDxgiSurface: {e:?}"))?;
-            let image: ID2D1Image = bitmap.cast().map_err(|e| format!("{e:?}"))?;
+                .map_err(|e| {
+                    PresentError::from_code(e.code(), format!("CreateBitmapFromDxgiSurface: {e:?}"))
+                })?;
+            let image: ID2D1Image = bitmap
+                .cast()
+                .map_err(|e| PresentError::from_code(e.code(), format!("{e:?}")))?;
             self.d2d_ctx.SetTarget(&image);
             self.d2d_ctx.SetDpi(dpi as f32, dpi as f32);
             self.d2d_target.BeginDraw();
@@ -358,8 +449,17 @@ impl ShaderPipeline {
             let res = self.d2d_target.EndDraw(None, None);
             self.d2d_ctx.SetTarget(None);
             let _ = &self.d2d_device;
-            res.map_err(|e| format!("D2D EndDraw: {e:?}"))
+            res.map_err(|e| PresentError::from_code(e.code(), format!("D2D EndDraw: {e:?}")))
         }
+    }
+
+    unsafe fn draw_d2d_overlay(
+        &self,
+        surface: &IDXGISurface,
+        dpi: u32,
+        draw: impl FnMut(&mut DrawSurface<'_>),
+    ) -> Result<(), String> {
+        unsafe { self.draw_d2d_overlay_hr(surface, dpi, draw) }.map_err(|e| e.message)
     }
 }
 
@@ -470,12 +570,12 @@ impl GpuCompositor {
         dpi: u32,
         params: &ShaderFrameParams,
         draw: impl FnMut(&mut DrawSurface<'_>),
-    ) -> Result<(), String> {
+    ) -> Result<(), PresentError> {
         unsafe {
             let back: ID3D11Texture2D = self
                 .swap_chain
                 .GetBuffer(0)
-                .map_err(|e| format!("GetBuffer(0): {e:?}"))?;
+                .map_err(|e| PresentError::from_code(e.code(), format!("GetBuffer(0): {e:?}")))?;
             let rtv_desc = D3D11_RENDER_TARGET_VIEW_DESC {
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D,
@@ -487,21 +587,43 @@ impl GpuCompositor {
             self.pipeline
                 .device
                 .CreateRenderTargetView(&back, Some(&rtv_desc), Some(&mut rtv))
-                .map_err(|e| format!("CreateRenderTargetView: {e:?}"))?;
-            let rtv = rtv.ok_or("Missing backbuffer RTV")?;
+                .map_err(|e| {
+                    PresentError::from_code(e.code(), format!("CreateRenderTargetView: {e:?}"))
+                })?;
+            let rtv = rtv.ok_or_else(|| {
+                PresentError::from_code(
+                    windows::Win32::Foundation::E_FAIL,
+                    "Missing backbuffer RTV",
+                )
+            })?;
             self.pipeline
                 .draw_shader_pass(&rtv, self.cap_w, self.cap_h, params);
             drop(rtv);
 
-            let surface: IDXGISurface = back.cast().map_err(|e| format!("IDXGISurface: {e:?}"))?;
-            self.pipeline.draw_d2d_overlay(&surface, dpi, draw)?;
+            let surface: IDXGISurface = back
+                .cast()
+                .map_err(|e| PresentError::from_code(e.code(), format!("IDXGISurface: {e:?}")))?;
+            self.pipeline.draw_d2d_overlay_hr(&surface, dpi, draw)?;
             drop(surface);
             drop(back);
 
-            self.swap_chain
-                .Present(1, DXGI_PRESENT(0))
-                .ok()
-                .map_err(|e| format!("Present: {e:?}"))
+            let hr = self.swap_chain.Present(1, DXGI_PRESENT(0));
+            match classify_present_error(hr) {
+                PresentErrorClass::Ok | PresentErrorClass::Skip => Ok(()),
+                class => Err(PresentError {
+                    class,
+                    message: format!("Present: {hr:?}"),
+                }),
+            }
+        }
+    }
+}
+
+impl Drop for GpuCompositor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self._target.SetRoot(None);
+            let _ = self._dcomp.Commit();
         }
     }
 }
@@ -642,9 +764,72 @@ pub fn render_shader_bmp(
 
 #[cfg(test)]
 mod tests {
-    use super::{ShaderBmpSpec, render_shader_bmp};
+    use super::{
+        COMPOSITOR_REBUILD_WINDOW, CompositorRebuildBudget, D2DERR_RECREATE_TARGET_CODE,
+        DXGI_STATUS_OCCLUDED_CODE, MAX_COMPOSITOR_REBUILDS, PresentErrorClass, RebuildDecision,
+        ShaderBmpSpec, classify_present_error, render_shader_bmp,
+    };
     use crate::settings::OverlayShape;
     use crate::theme::Theme;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{E_FAIL, S_OK};
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
+
+    #[test]
+    fn classify_present_error_handles_expected_hresults() {
+        assert_eq!(classify_present_error(S_OK), PresentErrorClass::Ok);
+        assert_eq!(
+            classify_present_error(DXGI_STATUS_OCCLUDED_CODE),
+            PresentErrorClass::Skip
+        );
+        assert_eq!(
+            classify_present_error(DXGI_ERROR_DEVICE_REMOVED),
+            PresentErrorClass::DeviceLost
+        );
+        assert_eq!(
+            classify_present_error(DXGI_ERROR_DEVICE_RESET),
+            PresentErrorClass::DeviceLost
+        );
+        assert_eq!(
+            classify_present_error(D2DERR_RECREATE_TARGET_CODE),
+            PresentErrorClass::RecreateTarget
+        );
+        assert_eq!(classify_present_error(E_FAIL), PresentErrorClass::Other);
+    }
+
+    #[test]
+    fn compositor_rebuild_budget_limits_rebuilds_per_window() {
+        let mut budget = CompositorRebuildBudget::default();
+        let t0 = Instant::now();
+        for i in 0..MAX_COMPOSITOR_REBUILDS {
+            assert_eq!(
+                budget.try_consume(t0 + Duration::from_secs(i as u64)),
+                RebuildDecision::Allow
+            );
+        }
+        assert_eq!(
+            budget.try_consume(t0 + Duration::from_secs(5)),
+            RebuildDecision::ExhaustedJustNow
+        );
+        assert_eq!(
+            budget.try_consume(t0 + Duration::from_secs(6)),
+            RebuildDecision::ExhaustedAlready
+        );
+        assert!(budget.is_exhausted());
+
+        let mut aged = CompositorRebuildBudget::default();
+        assert_eq!(aged.try_consume(t0), RebuildDecision::Allow);
+        assert_eq!(
+            aged.try_consume(t0 + Duration::from_secs(1)),
+            RebuildDecision::Allow
+        );
+        let after_window = t0 + COMPOSITOR_REBUILD_WINDOW + Duration::from_secs(1);
+        assert_eq!(aged.try_consume(after_window), RebuildDecision::Allow);
+        assert_eq!(
+            aged.try_consume(after_window + Duration::from_secs(1)),
+            RebuildDecision::Allow
+        );
+    }
 
     #[test]
     fn hlsl_shaders_compile_and_render_distinct_visual_themes() {

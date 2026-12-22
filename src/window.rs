@@ -3,7 +3,10 @@ use crate::backdrop::BackdropSyncSpec;
 use crate::brightness::BrightnessAction;
 use crate::capture::{CaptureMode, CaptureOutcome, start_capture_session, take_latest_outcome};
 use crate::controls::ControlsAction;
-use crate::gpu::ShaderFrameParams;
+use crate::gpu::{
+    CompositorRebuildBudget, GpuCompositor, MAX_COMPOSITOR_REBUILDS, PresentErrorClass,
+    RebuildDecision, ShaderFrameParams,
+};
 use crate::launcher::{execute_target, search_targets};
 use crate::lookup::LookupStatus;
 use crate::media::{MediaSnapshot, PlaybackState, TransportAction, ensure_contrast_against_bg};
@@ -515,6 +518,49 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
     };
 
     let mut gpu_rendered = false;
+    if !HAS_GPU_COMPOSITOR.load(Ordering::Acquire)
+        && GPU_REBUILD_PENDING.swap(false, Ordering::AcqRel)
+        && let Some(gpu_slot) = GPU_COMPOSITOR.get()
+        && let Ok(mut guard) = gpu_slot.lock()
+        && guard.is_none()
+    {
+        let decision = GPU_REBUILD_BUDGET
+            .get_or_init(|| Mutex::new(CompositorRebuildBudget::default()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .try_consume(Instant::now());
+        match decision {
+            RebuildDecision::Allow => {
+                unsafe { restore_non_layered_exstyle_if_added(hwnd) };
+                let cap_w = (dip(EXPANDED_WIDTH + SHADOW_PAD * 2) as u32).max(600);
+                let cap_h = (dip(EXPANDED_HEIGHT + SHADOW_PAD * 2) as u32).max(400);
+                if let Some(new_gpu) = GpuCompositor::try_create(hwnd, cap_w, cap_h) {
+                    GPU_WAITABLE_HANDLE
+                        .store(new_gpu.waitable_handle().0 as isize, Ordering::Release);
+                    HAS_GPU_COMPOSITOR.store(true, Ordering::Release);
+                    *guard = Some(new_gpu);
+                    *LAST_HWND_RECT
+                        .get_or_init(|| Mutex::new((0, 0, 0, 0)))
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = (0, 0, 0, 0);
+                } else {
+                    GPU_REBUILD_PENDING.store(true, Ordering::Release);
+                }
+            }
+            RebuildDecision::ExhaustedJustNow => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let line = format!(
+                    "[{ts}] gpu: compositor rebuild limit ({MAX_COMPOSITOR_REBUILDS}/30s) exceeded; staying on GDI\n"
+                );
+                crate::modules::append_bounded_panic_log(&Settings::dir().join("panic.log"), &line);
+            }
+            RebuildDecision::ExhaustedAlready => {}
+        }
+    }
+
     if let Some(gpu_slot) = GPU_COMPOSITOR.get()
         && let Ok(mut guard) = gpu_slot.lock()
         && let Some(ref mut gpu) = *guard
@@ -578,14 +624,30 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
         }
         let origin_x_dip = (SHADOW_PAD + delta_dip_x) as f32;
         let origin_y_dip = (SHADOW_PAD + delta_dip_y) as f32;
-        let ok = gpu
-            .render_and_present(eff, &params, |surface| {
-                surface.set_origin(origin_x_dip, origin_y_dip);
-                paint_morph_overlay(
-                    surface, body_w_dip, body_h_dip, expand_mix, &settings, &snaps, theme,
-                );
-            })
-            .is_ok();
+        let present_res = gpu.render_and_present(eff, &params, |surface| {
+            surface.set_origin(origin_x_dip, origin_y_dip);
+            paint_morph_overlay(
+                surface, body_w_dip, body_h_dip, expand_mix, &settings, &snaps, theme,
+            );
+        });
+        let ok = present_res.is_ok();
+        if let Err(err) = &present_res
+            && matches!(
+                err.class,
+                PresentErrorClass::RecreateTarget | PresentErrorClass::DeviceLost
+            )
+        {
+            *guard = None;
+            HAS_GPU_COMPOSITOR.store(false, Ordering::Release);
+            GPU_WAITABLE_HANDLE.store(0, Ordering::Release);
+            let exhausted = GPU_REBUILD_BUDGET
+                .get()
+                .and_then(|m| m.lock().ok().map(|b| b.is_exhausted()))
+                .unwrap_or(false);
+            if !exhausted {
+                GPU_REBUILD_PENDING.store(true, Ordering::Release);
+            }
+        }
         // Shrink window bounds AFTER presenting so the old wide buffer is never cropped first.
         if ok && rect_changed && !growing {
             unsafe {
@@ -596,6 +658,7 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
     }
 
     if !gpu_rendered {
+        unsafe { ensure_layered_exstyle_for_gdi(hwnd) };
         let cache = LAYERED_BUFFER.get_or_init(|| Mutex::new(LayeredSurfaceCache::default()));
         let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
         unsafe {
@@ -677,6 +740,27 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
     let body_h_px = body_h_px.round() as i32;
     unsafe {
         sync_backdrop(hwnd, body_x, body_y, body_w_px, body_h_px);
+    }
+}
+
+pub(crate) unsafe fn ensure_layered_exstyle_for_gdi(hwnd: HWND) {
+    unsafe {
+        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (current & WS_EX_LAYERED.0) == 0 {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (current | WS_EX_LAYERED.0) as isize);
+            FALLBACK_ADDED_LAYERED_STYLE.store(true, Ordering::Release);
+        }
+    }
+}
+
+pub(crate) unsafe fn restore_non_layered_exstyle_if_added(hwnd: HWND) {
+    if FALLBACK_ADDED_LAYERED_STYLE.load(Ordering::Relaxed)
+        && FALLBACK_ADDED_LAYERED_STYLE.swap(false, Ordering::AcqRel)
+    {
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (current & !WS_EX_LAYERED.0) as isize);
+        }
     }
 }
 

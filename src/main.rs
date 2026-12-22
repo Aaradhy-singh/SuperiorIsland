@@ -596,6 +596,7 @@ fn main() {
 
         let hwnd = if !gpu_hwnd.0.is_null() {
             if let Some(gpu) = GpuCompositor::try_create(gpu_hwnd, cap_w, cap_h) {
+                GPU_WAITABLE_HANDLE.store(gpu.waitable_handle().0 as isize, Ordering::Release);
                 HAS_GPU_COMPOSITOR.store(true, Ordering::Release);
                 let _ = GPU_COMPOSITOR.set(Mutex::new(Some(gpu)));
                 gpu_hwnd
@@ -752,11 +753,6 @@ fn main() {
             .unwrap_or(60);
         CACHED_MONITOR_HZ.store(init_hz, Ordering::SeqCst);
 
-        let waitable_handle = GPU_COMPOSITOR.get().and_then(|m| {
-            m.lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(|c| c.waitable_handle()))
-        });
         let mut quit = false;
         let mut msg = MSG::default();
         let mut last_frame_step = Instant::now();
@@ -799,8 +795,13 @@ fn main() {
                     || last_frame_step.elapsed() >= min_interval
                 {
                     NEEDS_PRESENT.store(false, Ordering::Release);
-                    if let Some(wh) = waitable_handle {
-                        let _ = WaitForSingleObjectEx(wh, 16, false);
+                    let waitable_raw = GPU_WAITABLE_HANDLE.load(Ordering::Acquire);
+                    if waitable_raw != 0 && HAS_GPU_COMPOSITOR.load(Ordering::Acquire) {
+                        let _ = WaitForSingleObjectEx(
+                            HANDLE(waitable_raw as *mut std::ffi::c_void),
+                            16,
+                            false,
+                        );
                     }
                     step_expand_animation(hwnd);
                     last_frame_step = Instant::now();
