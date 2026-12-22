@@ -770,13 +770,23 @@ fn main() {
                 break;
             }
             let settings_now = settings_snapshot().unwrap_or_default();
-            let anim_now = ANIM_ACTIVE.load(Ordering::SeqCst);
-            let vsync_now = should_drive_vsync_frames(&settings_now);
+            let mode_now = current_frame_drive_mode(&settings_now);
             let dirty_now = NEEDS_PRESENT.load(Ordering::Acquire);
             let visible_now = IsWindowVisible(hwnd).as_bool();
-            if visible_now && (anim_now || vsync_now || dirty_now) {
-                let min_interval = if anim_now || vsync_now {
+            if !visible_now {
+                was_anim_active = false;
+                stop_heartbeat_timer(hwnd);
+                set_high_res_timer(false);
+                let _ =
+                    MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                continue;
+            }
+
+            match mode_now {
+                FrameDriveMode::Drive => {
+                    stop_heartbeat_timer(hwnd);
                     set_high_res_timer(true);
+                    let anim_now = ANIM_ACTIVE.load(Ordering::SeqCst);
                     let hz = CACHED_MONITOR_HZ.load(Ordering::SeqCst);
                     let expanded_now = EXPANDED.load(Ordering::SeqCst);
                     let eff_fps = if anim_now || expanded_now {
@@ -784,57 +794,110 @@ fn main() {
                     } else {
                         settings_now.target_fps.min(60)
                     };
-                    Duration::from_millis(adaptive_frame_interval_ms(hz, eff_fps) as u64)
-                } else {
-                    Duration::ZERO
-                };
+                    let min_interval =
+                        Duration::from_millis(adaptive_frame_interval_ms(hz, eff_fps) as u64);
 
-                // At most one D3D11/DXGI Present per frame interval; input never blocks on VSync.
-                if dirty_now
-                    || (anim_now && !was_anim_active)
-                    || last_frame_step.elapsed() >= min_interval
-                {
-                    NEEDS_PRESENT.store(false, Ordering::Release);
-                    let waitable_raw = GPU_WAITABLE_HANDLE.load(Ordering::Acquire);
-                    if waitable_raw != 0 && HAS_GPU_COMPOSITOR.load(Ordering::Acquire) {
-                        let _ = WaitForSingleObjectEx(
-                            HANDLE(waitable_raw as *mut std::ffi::c_void),
-                            16,
-                            false,
+                    // At most one D3D11/DXGI Present per frame interval; input never blocks on VSync.
+                    if dirty_now
+                        || (anim_now && !was_anim_active)
+                        || last_frame_step.elapsed() >= min_interval
+                    {
+                        NEEDS_PRESENT.store(false, Ordering::Release);
+                        let waitable_raw = GPU_WAITABLE_HANDLE.load(Ordering::Acquire);
+                        if waitable_raw != 0 && HAS_GPU_COMPOSITOR.load(Ordering::Acquire) {
+                            let _ = WaitForSingleObjectEx(
+                                HANDLE(waitable_raw as *mut std::ffi::c_void),
+                                16,
+                                false,
+                            );
+                        }
+                        step_expand_animation(hwnd);
+                        last_frame_step = Instant::now();
+                    }
+                    was_anim_active = ANIM_ACTIVE.load(Ordering::SeqCst);
+
+                    let post_mode =
+                        current_frame_drive_mode(&settings_snapshot().unwrap_or_default());
+                    if post_mode == FrameDriveMode::Heartbeat {
+                        enter_heartbeat_mode(hwnd, false);
+                        let _ = MsgWaitForMultipleObjectsEx(
+                            None,
+                            INFINITE,
+                            QS_ALLINPUT,
+                            MWMO_INPUTAVAILABLE,
+                        );
+                        continue;
+                    }
+                    if post_mode == FrameDriveMode::Stopped {
+                        set_high_res_timer(false);
+                        let _ = MsgWaitForMultipleObjectsEx(
+                            None,
+                            INFINITE,
+                            QS_ALLINPUT,
+                            MWMO_INPUTAVAILABLE,
+                        );
+                        continue;
+                    }
+
+                    let remain_ms = if NEEDS_PRESENT.load(Ordering::Acquire) {
+                        0
+                    } else {
+                        min_interval
+                            .saturating_sub(last_frame_step.elapsed())
+                            .as_millis()
+                            .clamp(1, 16) as u32
+                    };
+                    if remain_ms > 0 {
+                        let _ = MsgWaitForMultipleObjectsEx(
+                            None,
+                            remain_ms,
+                            QS_ALLINPUT,
+                            MWMO_INPUTAVAILABLE,
                         );
                     }
-                    step_expand_animation(hwnd);
-                    last_frame_step = Instant::now();
                 }
-                was_anim_active = ANIM_ACTIVE.load(Ordering::SeqCst);
-
-                let remain_ms = if NEEDS_PRESENT.load(Ordering::Acquire) {
-                    0
-                } else if ANIM_ACTIVE.load(Ordering::SeqCst)
-                    || should_drive_vsync_frames(&settings_now)
-                {
-                    min_interval
-                        .saturating_sub(last_frame_step.elapsed())
-                        .as_millis()
-                        .clamp(1, 16) as u32
-                } else {
-                    INFINITE
-                };
-                if remain_ms > 0 {
+                FrameDriveMode::Heartbeat => {
+                    was_anim_active = false;
+                    if !HEARTBEAT_ACTIVE.load(Ordering::Acquire) {
+                        enter_heartbeat_mode(hwnd, true);
+                    } else if dirty_now {
+                        NEEDS_PRESENT.store(false, Ordering::Release);
+                        step_expand_animation(hwnd);
+                    }
+                    set_high_res_timer(false);
                     let _ = MsgWaitForMultipleObjectsEx(
                         None,
-                        remain_ms,
+                        INFINITE,
                         QS_ALLINPUT,
                         MWMO_INPUTAVAILABLE,
                     );
                 }
-            } else {
-                was_anim_active = false;
-                set_high_res_timer(false);
-                let _ =
-                    MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                FrameDriveMode::Stopped => {
+                    was_anim_active = false;
+                    stop_heartbeat_timer(hwnd);
+                    if dirty_now {
+                        NEEDS_PRESENT.store(false, Ordering::Release);
+                        let waitable_raw = GPU_WAITABLE_HANDLE.load(Ordering::Acquire);
+                        if waitable_raw != 0 && HAS_GPU_COMPOSITOR.load(Ordering::Acquire) {
+                            let _ = WaitForSingleObjectEx(
+                                HANDLE(waitable_raw as *mut std::ffi::c_void),
+                                16,
+                                false,
+                            );
+                        }
+                        step_expand_animation(hwnd);
+                    }
+                    set_high_res_timer(false);
+                    let _ = MsgWaitForMultipleObjectsEx(
+                        None,
+                        INFINITE,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
+                }
             }
         }
+        stop_heartbeat_timer(hwnd);
         set_high_res_timer(false);
 
         unregister_hotkeys(hwnd);

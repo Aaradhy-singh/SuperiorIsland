@@ -271,6 +271,10 @@ impl CollapsedPillMode {
         }
     }
 
+    pub const fn shows_media(self) -> bool {
+        matches!(self, Self::ClockMedia)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::ClockMedia => "Time & Media",

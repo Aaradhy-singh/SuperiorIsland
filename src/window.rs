@@ -420,6 +420,77 @@ pub(crate) fn shader_time_seconds() -> f32 {
         .as_secs_f32()
 }
 
+pub(crate) fn elapsed_ms_since_start() -> u64 {
+    START_INSTANT
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+pub(crate) fn should_poll_media_on_heartbeat(
+    last_poll_ms: u64,
+    now_ms: u64,
+    expanded: bool,
+    pill_shows_media: bool,
+) -> bool {
+    !expanded
+        && pill_shows_media
+        && now_ms.saturating_sub(last_poll_ms) >= MEDIA_COLLAPSED_POLL_MS as u64
+}
+
+pub(crate) fn effective_shader_time_seconds(settings: &Settings) -> f32 {
+    if HEARTBEAT_ACTIVE.load(Ordering::Acquire) && HAS_FROZEN_SHADER_TIME.load(Ordering::Acquire) {
+        return f32::from_bits(FROZEN_SHADER_TIME_BITS.load(Ordering::Acquire));
+    }
+    if settings.animated_background == AnimatedBackground::Off
+        && !ANIM_ACTIVE.load(Ordering::SeqCst)
+    {
+        return 0.75;
+    }
+    shader_time_seconds()
+}
+
+pub(crate) unsafe fn stop_heartbeat_timer(hwnd: HWND) {
+    if HEARTBEAT_ACTIVE.swap(false, Ordering::AcqRel) {
+        HAS_FROZEN_SHADER_TIME.store(false, Ordering::Release);
+    }
+    unsafe {
+        let _ = KillTimer(hwnd, HEARTBEAT_TIMER_ID);
+    }
+}
+
+pub(crate) unsafe fn enter_heartbeat_mode(hwnd: HWND, render_final_frame: bool) {
+    let frozen = shader_time_seconds();
+    FROZEN_SHADER_TIME_BITS.store(frozen.to_bits(), Ordering::Release);
+    HAS_FROZEN_SHADER_TIME.store(true, Ordering::Release);
+    HEARTBEAT_ACTIVE.store(true, Ordering::Release);
+    if render_final_frame {
+        NEEDS_PRESENT.store(false, Ordering::Release);
+        unsafe { step_expand_animation(hwnd) };
+    }
+    LAST_MEDIA_POLL_MS.store(elapsed_ms_since_start(), Ordering::Release);
+    set_high_res_timer(false);
+    unsafe {
+        if SetTimer(hwnd, HEARTBEAT_TIMER_ID, HEARTBEAT_MS, None) == 0 {
+            eprintln!("Could not start the idle heartbeat timer.");
+        }
+    }
+}
+
+pub(crate) unsafe fn wake_from_heartbeat(hwnd: HWND) {
+    let was_heartbeat = HEARTBEAT_ACTIVE.swap(false, Ordering::AcqRel);
+    HAS_FROZEN_SHADER_TIME.store(false, Ordering::Release);
+    if was_heartbeat {
+        unsafe {
+            let _ = KillTimer(hwnd, HEARTBEAT_TIMER_ID);
+        }
+        if !settings_snapshot().is_some_and(|s| s.reduced_motion) {
+            set_high_res_timer(true);
+        }
+        NEEDS_PRESENT.store(true, Ordering::Release);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameDriveMode {
     Drive,
@@ -505,13 +576,6 @@ pub(crate) fn current_frame_drive_inputs(settings: &Settings) -> FrameDriveInput
 
 pub(crate) fn current_frame_drive_mode(settings: &Settings) -> FrameDriveMode {
     decide_frame_drive(current_frame_drive_inputs(settings))
-}
-
-pub(crate) fn should_drive_vsync_frames(settings: &Settings) -> bool {
-    match current_frame_drive_mode(settings) {
-        FrameDriveMode::Drive | FrameDriveMode::Heartbeat => true,
-        FrameDriveMode::Stopped => false,
-    }
 }
 
 pub(crate) unsafe fn origin_from_monitor(
@@ -674,7 +738,7 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
             body_w_px,
             body_h_px,
             radius_px,
-            shader_time_seconds(),
+            effective_shader_time_seconds(&settings),
             expand_mix,
             hover_glow,
             snaps.spectrum.peak.clamp(0.0, 1.0),
@@ -725,6 +789,7 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
             if !exhausted {
                 GPU_REBUILD_PENDING.store(true, Ordering::Release);
             }
+            unsafe { wake_from_heartbeat(hwnd) };
         }
         // Shrink window bounds AFTER presenting so the old wide buffer is never cropped first.
         if ok && rect_changed && !growing {
@@ -1048,6 +1113,7 @@ pub(crate) unsafe fn cursor_inside_overlay_body(hwnd: HWND, margin_dip: i32) -> 
 }
 
 pub(crate) unsafe fn begin_expand_transition(hwnd: HWND, target_expanded: bool) {
+    unsafe { wake_from_heartbeat(hwnd) };
     EXPANDED.store(target_expanded, Ordering::SeqCst);
     HOVER_OUTSIDE_TICKS.store(0, Ordering::SeqCst);
     if !target_expanded {
@@ -1126,7 +1192,7 @@ pub(crate) unsafe fn step_expand_animation(hwnd: HWND) {
             let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
         }
     }
-    if !should_drive_vsync_frames(&settings) {
+    if current_frame_drive_mode(&settings) != FrameDriveMode::Drive {
         set_high_res_timer(false);
     }
     unsafe { present_overlay(hwnd) };
@@ -1216,14 +1282,18 @@ pub(crate) unsafe fn update_fullscreen_state(hwnd: HWND) {
                     .store(IsWindowVisible(hwnd).as_bool(), Ordering::SeqCst);
             }
             if IsWindowVisible(hwnd).as_bool() {
+                set_hover_pos(None);
                 update_active_provider_timer(hwnd, false);
                 sync_spectrum_gate(hwnd, false);
+                stop_heartbeat_timer(hwnd);
+                set_high_res_timer(false);
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 sync_backdrop(hwnd, 0, 0, 1, 1);
             }
             return;
         }
 
+        wake_from_heartbeat(hwnd);
         position_overlay(hwnd);
         if FULLSCREEN_SUPPRESSED.swap(false, Ordering::SeqCst)
             && WAS_VISIBLE_BEFORE_FULLSCREEN.swap(false, Ordering::SeqCst)
@@ -1242,14 +1312,18 @@ pub(crate) unsafe fn update_session_lock_state(hwnd: HWND, locked: bool) {
                 WAS_VISIBLE_BEFORE_LOCK.store(IsWindowVisible(hwnd).as_bool(), Ordering::SeqCst);
             }
             if IsWindowVisible(hwnd).as_bool() {
+                set_hover_pos(None);
                 update_active_provider_timer(hwnd, false);
                 sync_spectrum_gate(hwnd, false);
+                stop_heartbeat_timer(hwnd);
+                set_high_res_timer(false);
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 sync_backdrop(hwnd, 0, 0, 1, 1);
             }
         } else if SESSION_LOCKED.swap(false, Ordering::SeqCst)
             && WAS_VISIBLE_BEFORE_LOCK.swap(false, Ordering::SeqCst)
         {
+            wake_from_heartbeat(hwnd);
             position_overlay(hwnd);
             set_window_shape(hwnd, EXPANDED.load(Ordering::SeqCst));
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1343,7 +1417,10 @@ pub(crate) unsafe fn sync_spectrum_gate(hwnd: HWND, expanded: bool) {
             let _ = KillTimer(hwnd, SPECTRUM_TIMER_ID);
         }
     }
-    if should_drive_vsync_frames(&settings) {
+    if active {
+        unsafe { wake_from_heartbeat(hwnd) };
+    }
+    if current_frame_drive_mode(&settings) == FrameDriveMode::Drive {
         set_high_res_timer(true);
     } else if !ANIM_ACTIVE.load(Ordering::SeqCst) {
         set_high_res_timer(false);
@@ -1799,6 +1876,7 @@ pub(crate) unsafe fn wnd_proc_inner(
         if taskbar_created != 0 && message == taskbar_created {
             add_tray_icon(hwnd);
             invalidate_monitor_cache();
+            wake_from_heartbeat(hwnd);
             update_fullscreen_state(hwnd);
             let _ = SetWindowPos(
                 hwnd,
@@ -1815,6 +1893,7 @@ pub(crate) unsafe fn wnd_proc_inner(
         match message {
             WM_ERASEBKGND => LRESULT(1),
             message if message == WM_PROVIDER_UPDATED => {
+                wake_from_heartbeat(hwnd);
                 check_audio_alert(hwnd);
                 check_bt_alert(hwnd);
                 sync_provider_driven_ui(hwnd);
@@ -1899,6 +1978,7 @@ pub(crate) unsafe fn wnd_proc_inner(
             }
             WM_DESTROY => {
                 set_high_res_timer(false);
+                stop_heartbeat_timer(hwnd);
                 let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
                 let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
                 let _ = KillTimer(hwnd, AUDIO_ALERT_TIMER_ID);
@@ -1926,12 +2006,14 @@ pub(crate) unsafe fn wnd_proc_inner(
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == AUDIO_ALERT_TIMER_ID => {
+                wake_from_heartbeat(hwnd);
                 AUDIO_ALERT_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, AUDIO_ALERT_TIMER_ID);
                 repaint_overlay(hwnd);
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == BT_ALERT_TIMER_ID => {
+                wake_from_heartbeat(hwnd);
                 BT_ALERT_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, BT_ALERT_TIMER_ID);
                 repaint_overlay(hwnd);
@@ -2021,9 +2103,44 @@ pub(crate) unsafe fn wnd_proc_inner(
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == FOCUS_RECAP_TIMER_ID => {
+                wake_from_heartbeat(hwnd);
                 FOCUS_RECAP_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, FOCUS_RECAP_TIMER_ID);
                 repaint_overlay(hwnd);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == HEARTBEAT_TIMER_ID => {
+                let settings = settings_snapshot().unwrap_or_default();
+                if !IsWindowVisible(hwnd).as_bool() || !HEARTBEAT_ACTIVE.load(Ordering::Acquire) {
+                    stop_heartbeat_timer(hwnd);
+                    return LRESULT(0);
+                }
+                match current_frame_drive_mode(&settings) {
+                    FrameDriveMode::Heartbeat => {
+                        let now_ms = elapsed_ms_since_start();
+                        let last_ms = LAST_MEDIA_POLL_MS.load(Ordering::Acquire);
+                        if should_poll_media_on_heartbeat(
+                            last_ms,
+                            now_ms,
+                            EXPANDED.load(Ordering::SeqCst),
+                            effective_pill_mode(&settings).shows_media(),
+                        ) {
+                            LAST_MEDIA_POLL_MS.store(now_ms, Ordering::Release);
+                            if let Some(media) = MEDIA.get() {
+                                media.refresh();
+                            }
+                        }
+                        present_overlay(hwnd);
+                    }
+                    FrameDriveMode::Drive => {
+                        wake_from_heartbeat(hwnd);
+                    }
+                    FrameDriveMode::Stopped => {
+                        stop_heartbeat_timer(hwnd);
+                        set_high_res_timer(false);
+                        repaint_overlay(hwnd);
+                    }
+                }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == PROVIDER_TIMER_ID => {
@@ -2056,6 +2173,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == COUNTDOWN_TIMER_ID => {
+                wake_from_heartbeat(hwnd);
                 let now = Instant::now();
                 let countdown_finished = with_countdown(|timer| timer.tick(now));
                 let focus_phase_changed = with_pomodoro(|pomodoro| pomodoro.tick(now));
@@ -2077,8 +2195,11 @@ pub(crate) unsafe fn wnd_proc_inner(
                     TRAY_SHOW_COMMAND => toggle_overlay(hwnd),
                     TRAY_HIDE_ONLY_COMMAND => {
                         LOOKUP_UI_OPEN.store(false, Ordering::SeqCst);
+                        set_hover_pos(None);
                         update_active_provider_timer(hwnd, false);
                         sync_spectrum_gate(hwnd, false);
+                        stop_heartbeat_timer(hwnd);
+                        set_high_res_timer(false);
                         let _ = ShowWindow(hwnd, SW_HIDE);
                         sync_backdrop(hwnd, 0, 0, 1, 1);
                     }
@@ -2100,11 +2221,13 @@ pub(crate) unsafe fn wnd_proc_inner(
                         repaint_overlay(hwnd);
                     }
                     TRAY_HOVER_COMMAND => {
+                        wake_from_heartbeat(hwnd);
                         let next = !settings_snapshot().is_some_and(|s| s.hover_open);
                         let _ = update_saved_settings(|s| s.hover_open = next);
                         repaint_overlay(hwnd);
                     }
                     TRAY_CLICK_THROUGH_COMMAND => {
+                        wake_from_heartbeat(hwnd);
                         let next = !settings_snapshot().is_some_and(|s| s.click_through_collapsed);
                         if update_saved_settings(|s| s.click_through_collapsed = next) {
                             update_click_through_style(hwnd);
@@ -2121,6 +2244,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                         let _ = DestroyWindow(hwnd);
                     }
                     c if (MENU_SCALE_BASE..MENU_SCALE_BASE + SCALE_PRESETS.len()).contains(&c) => {
+                        wake_from_heartbeat(hwnd);
                         let pct = SCALE_PRESETS[c - MENU_SCALE_BASE];
                         if update_saved_settings(|s| s.scale_percent = pct) {
                             present_overlay(hwnd);
@@ -2129,6 +2253,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                     c if (MENU_THEME_BASE..MENU_THEME_BASE + theme::Theme::PRESET_NAMES.len())
                         .contains(&c) =>
                     {
+                        wake_from_heartbeat(hwnd);
                         let name = theme::Theme::PRESET_NAMES[c - MENU_THEME_BASE];
                         if let Some(next_theme) = theme::Theme::named(name)
                             && update_saved_settings(|s| {
@@ -2140,6 +2265,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                         }
                     }
                     c if (MENU_SHAPE_BASE..MENU_SHAPE_BASE + 5).contains(&c) => {
+                        wake_from_heartbeat(hwnd);
                         let shapes = [
                             OverlayShape::Pill,
                             OverlayShape::Rounded,
@@ -2153,6 +2279,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                         }
                     }
                     c if (MENU_BACKDROP_BASE..MENU_BACKDROP_BASE + 3).contains(&c) => {
+                        wake_from_heartbeat(hwnd);
                         let mats = [
                             BackdropMaterial::None,
                             BackdropMaterial::Blur,
@@ -2164,6 +2291,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                         }
                     }
                     c if (MENU_ANIM_BASE..MENU_ANIM_BASE + 4).contains(&c) => {
+                        wake_from_heartbeat(hwnd);
                         let styles = [
                             AnimationStyle::Fluid,
                             AnimationStyle::Bouncy,
@@ -2175,6 +2303,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                         repaint_overlay(hwnd);
                     }
                     c if (MENU_EDGE_BASE..MENU_EDGE_BASE + 4).contains(&c) => {
+                        wake_from_heartbeat(hwnd);
                         let edges = [
                             EdgePosition::Top,
                             EdgePosition::Bottom,
@@ -2190,6 +2319,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                         ..MENU_PILL_MODE_BASE + CollapsedPillMode::ALL.len())
                         .contains(&c) =>
                     {
+                        wake_from_heartbeat(hwnd);
                         let mode = CollapsedPillMode::ALL[c - MENU_PILL_MODE_BASE];
                         if update_saved_settings(|s| {
                             s.pill_mode = mode;
@@ -2202,6 +2332,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                     c if (MENU_TOP_GAP_BASE..MENU_TOP_GAP_BASE + TOP_GAP_PRESETS.len())
                         .contains(&c) =>
                     {
+                        wake_from_heartbeat(hwnd);
                         let gap = TOP_GAP_PRESETS[c - MENU_TOP_GAP_BASE];
                         if update_saved_settings(|s| s.top_gap_dip = gap) {
                             present_overlay(hwnd);
@@ -2228,6 +2359,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                 LRESULT(0)
             }
             WM_HOTKEY if wparam.0 == HOTKEY_MIC_MUTE_ID as usize => {
+                wake_from_heartbeat(hwnd);
                 if let Some(audio) = AUDIO.get() {
                     audio.action(AudioAction::ToggleMicMute);
                 }
@@ -2243,10 +2375,12 @@ pub(crate) unsafe fn wnd_proc_inner(
             }
             WM_FOREGROUND_CHANGED | WM_DISPLAYCHANGE => {
                 invalidate_monitor_cache();
+                wake_from_heartbeat(hwnd);
                 update_fullscreen_state(hwnd);
                 LRESULT(0)
             }
             WM_DEVICECHANGE => {
+                wake_from_heartbeat(hwnd);
                 if let Some(audio) = AUDIO.get() {
                     audio.refresh();
                 }
@@ -2260,8 +2394,12 @@ pub(crate) unsafe fn wnd_proc_inner(
                 let event = wparam.0 as u32;
                 if event == PBT_APMSUSPEND {
                     update_active_provider_timer(hwnd, false);
+                    sync_spectrum_gate(hwnd, false);
+                    stop_heartbeat_timer(hwnd);
+                    set_high_res_timer(false);
                 } else if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
                     FULLSCREEN_SUPPRESSED.store(false, Ordering::SeqCst);
+                    wake_from_heartbeat(hwnd);
                     position_overlay(hwnd);
                     update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
                     update_countdown_timer(hwnd);
@@ -2306,6 +2444,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                 if new_dpi > 0 {
                     DPI.store(new_dpi, Ordering::SeqCst);
                 }
+                wake_from_heartbeat(hwnd);
                 present_overlay(hwnd);
                 update_fullscreen_state(hwnd);
                 LRESULT(0)
@@ -2348,6 +2487,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                 LRESULT(0)
             }
             WM_KEYDOWN => {
+                wake_from_heartbeat(hwnd);
                 let vk = VIRTUAL_KEY(wparam.0 as u16);
                 match vk {
                     VK_ESCAPE if EXPANDED.load(Ordering::SeqCst) => {
@@ -2511,6 +2651,7 @@ pub(crate) unsafe fn wnd_proc_inner(
 
                         if !EXPANDED.load(Ordering::SeqCst) {
                             if !settings_snapshot().is_some_and(|s| s.click_through_collapsed) {
+                                wake_from_heartbeat(hwnd);
                                 set_collapsed_hover_glow(hwnd, 100.0);
                             }
                             if settings_snapshot()
@@ -2557,6 +2698,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                         repaint_overlay(hwnd);
                     }
                 } else {
+                    wake_from_heartbeat(hwnd);
                     set_collapsed_hover_glow(hwnd, 0.0);
                 }
                 if EXPANDED.load(Ordering::SeqCst)
@@ -2573,6 +2715,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                wake_from_heartbeat(hwnd);
                 let (x, y) = client_to_body_dip(lparam);
                 *SHELF_DRAG_CANDIDATE
                     .get_or_init(|| Mutex::new(None))
@@ -3484,7 +3627,10 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnimatedBackground, FrameDriveInputs, FrameDriveMode, decide_frame_drive};
+    use super::{
+        AnimatedBackground, FrameDriveInputs, FrameDriveMode, decide_frame_drive,
+        should_poll_media_on_heartbeat,
+    };
 
     fn base_idle_inputs() -> FrameDriveInputs {
         FrameDriveInputs {
@@ -3605,5 +3751,13 @@ mod tests {
                 "case `{label}` mismatch"
             );
         }
+    }
+
+    #[test]
+    fn heartbeat_media_poll_runs_only_when_collapsed_and_media_mode() {
+        assert!(!should_poll_media_on_heartbeat(0, 1999, false, true));
+        assert!(should_poll_media_on_heartbeat(0, 2000, false, true));
+        assert!(!should_poll_media_on_heartbeat(0, 5000, true, true));
+        assert!(!should_poll_media_on_heartbeat(0, 5000, false, false));
     }
 }
