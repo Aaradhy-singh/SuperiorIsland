@@ -1228,4 +1228,28 @@ mod tests {
         assert_eq!(bytes.len(), 54 + px_w * px_h * 4);
         let _ = std::fs::remove_file(&out);
     }
+
+    #[test]
+    fn collapsed_hover_glow_animates_and_settles() {
+        let mut rig = SpringRig::default();
+        rig.hover_glow.set_target(100.0);
+        let mut steps = 0;
+        let mut moving = true;
+        while moving && steps < 300 {
+            moving = rig.step(1.0 / 60.0, AnimationStyle::Fluid);
+            steps += 1;
+        }
+        assert!(!moving);
+        assert_eq!(rig.hover_glow.value, 100.0);
+
+        rig.hover_glow.set_target(0.0);
+        steps = 0;
+        moving = true;
+        while moving && steps < 300 {
+            moving = rig.step(1.0 / 60.0, AnimationStyle::Fluid);
+            steps += 1;
+        }
+        assert!(!moving);
+        assert_eq!(rig.hover_glow.value, 0.0);
+    }
 }

@@ -753,6 +753,23 @@ pub(crate) unsafe fn update_click_through_style(hwnd: HWND) {
     }
 }
 
+pub(crate) fn set_collapsed_hover_glow(hwnd: HWND, target: f32) {
+    let needs_kick = {
+        let mut rig = SPRING_RIG
+            .get_or_init(|| Mutex::new(SpringRig::default()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let moving = (rig.hover_glow.target - target).abs() > 0.01
+            || (rig.hover_glow.value - target).abs() >= 0.02
+            || rig.hover_glow.velocity.abs() >= 0.15;
+        rig.hover_glow.set_target(target);
+        moving
+    };
+    if needs_kick {
+        unsafe { kick_animation(hwnd) };
+    }
+}
+
 pub(crate) unsafe fn kick_animation(hwnd: HWND) {
     let settings = settings_snapshot().unwrap_or_default();
     if settings.reduced_motion {
@@ -767,6 +784,8 @@ pub(crate) unsafe fn kick_animation(hwnd: HWND) {
             rig.width.snap(tw as f32);
             rig.height.snap(th as f32);
             rig.expand_mix.snap(if expanded { 100.0 } else { 0.0 });
+            let glow_target = rig.hover_glow.target;
+            rig.hover_glow.snap(glow_target);
             rig.tab_pill_slot
                 .snap(ACTIVE_TAB.load(Ordering::SeqCst) as f32 * 100.0);
             rig.tab_slide_px.snap(0.0);
@@ -2328,24 +2347,23 @@ pub(crate) unsafe fn wnd_proc_inner(
                         };
                         let _ = TrackMouseEvent(&mut tme);
 
-                        if settings_snapshot()
-                            .is_some_and(|s| s.hover_open && !s.click_through_collapsed)
-                            && !EXPANDED.load(Ordering::SeqCst)
-                        {
-                            {
-                                let mut rig = SPRING_RIG
-                                    .get_or_init(|| Mutex::new(SpringRig::default()))
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner());
-                                rig.hover_glow.set_target(100.0);
+                        if !EXPANDED.load(Ordering::SeqCst) {
+                            if !settings_snapshot().is_some_and(|s| s.click_through_collapsed) {
+                                set_collapsed_hover_glow(hwnd, 100.0);
                             }
-                            if !HOVER_OPEN_ARMED.swap(true, Ordering::SeqCst) {
+                            if settings_snapshot()
+                                .is_some_and(|s| s.hover_open && !s.click_through_collapsed)
+                                && !HOVER_OPEN_ARMED.swap(true, Ordering::SeqCst)
+                            {
                                 let _ = SetTimer(hwnd, HOVER_OPEN_TIMER_ID, 20, None);
                             }
                         }
                     } else {
                         HOVER_OPEN_ARMED.store(false, Ordering::SeqCst);
                         let _ = KillTimer(hwnd, HOVER_OPEN_TIMER_ID);
+                        if !EXPANDED.load(Ordering::SeqCst) {
+                            set_collapsed_hover_glow(hwnd, 0.0);
+                        }
                         if EXPANDED.load(Ordering::SeqCst)
                             && !PINNED_EXPANDED.load(Ordering::SeqCst)
                             && !MENU_OPEN.load(Ordering::SeqCst)
@@ -2365,15 +2383,19 @@ pub(crate) unsafe fn wnd_proc_inner(
                 HOVER_OPEN_ARMED.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, HOVER_OPEN_TIMER_ID);
                 let changed = set_hover_pos(None);
-                {
-                    let mut rig = SPRING_RIG
-                        .get_or_init(|| Mutex::new(SpringRig::default()))
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    rig.hover_glow.set_target(0.0);
-                }
-                if changed && EXPANDED.load(Ordering::SeqCst) {
-                    repaint_overlay(hwnd);
+                if EXPANDED.load(Ordering::SeqCst) {
+                    {
+                        let mut rig = SPRING_RIG
+                            .get_or_init(|| Mutex::new(SpringRig::default()))
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        rig.hover_glow.set_target(0.0);
+                    }
+                    if changed {
+                        repaint_overlay(hwnd);
+                    }
+                } else {
+                    set_collapsed_hover_glow(hwnd, 0.0);
                 }
                 if EXPANDED.load(Ordering::SeqCst)
                     && !PINNED_EXPANDED.load(Ordering::SeqCst)
