@@ -692,6 +692,9 @@ fn main() {
         update_click_through_style(hwnd);
         present_overlay(hwnd);
         update_countdown_timer(hwnd);
+        if frame_stats_enabled() {
+            let _ = SetTimer(hwnd, FRAME_STATS_TIMER_ID, FRAME_STATS_FLUSH_MS, None);
+        }
 
         DragAcceptFiles(hwnd, BOOL(1));
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_DROPFILES, MSGFLT_ALLOW, None);

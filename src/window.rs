@@ -450,6 +450,41 @@ pub(crate) fn effective_shader_time_seconds(settings: &Settings) -> f32 {
     shader_time_seconds()
 }
 
+pub(crate) fn parse_frame_stats_env(val: Option<&std::ffi::OsStr>) -> bool {
+    val.is_some_and(|v| v == "1")
+}
+
+pub(crate) fn frame_stats_enabled() -> bool {
+    *FRAME_STATS_ENABLED.get_or_init(|| {
+        parse_frame_stats_env(std::env::var_os("SUPERIORISLAND_FRAME_STATS").as_deref())
+    })
+}
+
+pub(crate) fn flush_frame_stats() {
+    if !frame_stats_enabled() {
+        return;
+    }
+    let presented = FRAMES_PRESENTED_COUNT.load(Ordering::Relaxed);
+    let heartbeat = HEARTBEAT_TICKS_COUNT.load(Ordering::Relaxed);
+    let prev_p = LAST_FLUSHED_FRAMES.swap(presented, Ordering::AcqRel);
+    let prev_h = LAST_FLUSHED_HEARTBEAT.swap(heartbeat, Ordering::AcqRel);
+    let dp = presented.saturating_sub(prev_p);
+    let dh = heartbeat.saturating_sub(prev_h);
+    let elapsed_s = shader_time_seconds();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!(
+        "[{ts}] presented={presented} (+{dp}) heartbeat_ticks={heartbeat} (+{dh}) elapsed_s={elapsed_s:.1}\n"
+    );
+    crate::modules::append_bounded_log(
+        &Settings::dir().join("frame-stats.txt"),
+        &line,
+        FRAME_STATS_MAX_BYTES,
+    );
+}
+
 pub(crate) unsafe fn stop_heartbeat_timer(hwnd: HWND) {
     if HEARTBEAT_ACTIVE.swap(false, Ordering::AcqRel) {
         HAS_FROZEN_SHADER_TIME.store(false, Ordering::Release);
@@ -800,6 +835,7 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
         gpu_rendered = ok;
     }
 
+    let mut presented_ok = gpu_rendered;
     if !gpu_rendered {
         unsafe { ensure_layered_exstyle_for_gdi(hwnd) };
         let cache = LAYERED_BUFFER.get_or_init(|| Mutex::new(LayeredSurfaceCache::default()));
@@ -865,7 +901,7 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
                 SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let _ = UpdateLayeredWindow(
+            let gdi_ok = UpdateLayeredWindow(
                 hwnd,
                 HDC::default(),
                 Some(&pt_dst),
@@ -875,9 +911,14 @@ pub(crate) unsafe fn present_overlay(hwnd: HWND) {
                 COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,
-            );
+            )
+            .is_ok();
+            presented_ok = gdi_ok;
         }
         drop(cache);
+    }
+    if presented_ok && frame_stats_enabled() {
+        FRAMES_PRESENTED_COUNT.fetch_add(1, Ordering::Relaxed);
     }
     let body_w_px = body_w_px.round() as i32;
     let body_h_px = body_h_px.round() as i32;
@@ -1989,6 +2030,8 @@ pub(crate) unsafe fn wnd_proc_inner(
                 let _ = KillTimer(hwnd, TRIM_RAM_TIMER_ID);
                 let _ = KillTimer(hwnd, FOCUS_RECAP_TIMER_ID);
                 let _ = KillTimer(hwnd, HOVER_WATCH_TIMER_ID);
+                let _ = KillTimer(hwnd, FRAME_STATS_TIMER_ID);
+                flush_frame_stats();
                 remove_tray_icon(hwnd);
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -2117,6 +2160,9 @@ pub(crate) unsafe fn wnd_proc_inner(
                 }
                 match current_frame_drive_mode(&settings) {
                     FrameDriveMode::Heartbeat => {
+                        if frame_stats_enabled() {
+                            HEARTBEAT_TICKS_COUNT.fetch_add(1, Ordering::Relaxed);
+                        }
                         let now_ms = elapsed_ms_since_start();
                         let last_ms = LAST_MEDIA_POLL_MS.load(Ordering::Acquire);
                         if should_poll_media_on_heartbeat(
@@ -2141,6 +2187,10 @@ pub(crate) unsafe fn wnd_proc_inner(
                         repaint_overlay(hwnd);
                     }
                 }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == FRAME_STATS_TIMER_ID => {
+                flush_frame_stats();
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == PROVIDER_TIMER_ID => {
@@ -3635,7 +3685,7 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
 mod tests {
     use super::{
         AnimatedBackground, FrameDriveInputs, FrameDriveMode, decide_frame_drive,
-        should_poll_media_on_heartbeat,
+        parse_frame_stats_env, should_poll_media_on_heartbeat,
     };
 
     fn base_idle_inputs() -> FrameDriveInputs {
@@ -3765,5 +3815,15 @@ mod tests {
         assert!(should_poll_media_on_heartbeat(0, 2000, false, true));
         assert!(!should_poll_media_on_heartbeat(0, 5000, true, true));
         assert!(!should_poll_media_on_heartbeat(0, 5000, false, false));
+    }
+
+    #[test]
+    fn frame_stats_env_is_opt_in_only_for_one() {
+        use std::ffi::OsStr;
+        assert!(!parse_frame_stats_env(None));
+        assert!(!parse_frame_stats_env(Some(OsStr::new(""))));
+        assert!(!parse_frame_stats_env(Some(OsStr::new("0"))));
+        assert!(!parse_frame_stats_env(Some(OsStr::new("true"))));
+        assert!(parse_frame_stats_env(Some(OsStr::new("1"))));
     }
 }

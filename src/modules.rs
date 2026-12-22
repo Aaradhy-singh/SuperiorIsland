@@ -49,6 +49,10 @@ pub(crate) fn install_panic_hook() {
 }
 
 pub(crate) fn append_bounded_panic_log(path: &Path, line: &str) {
+    append_bounded_log(path, line, MAX_PANIC_LOG_BYTES);
+}
+
+pub(crate) fn append_bounded_log(path: &Path, line: &str, max_bytes: usize) {
     let _guard = PANIC_LOG_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
@@ -56,8 +60,8 @@ pub(crate) fn append_bounded_panic_log(path: &Path, line: &str) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let entry = if line.len() > MAX_PANIC_LOG_BYTES {
-        let mut end = MAX_PANIC_LOG_BYTES - 1;
+    let entry = if line.len() > max_bytes {
+        let mut end = max_bytes.saturating_sub(1);
         while end > 0 && !line.is_char_boundary(end) {
             end -= 1;
         }
@@ -67,7 +71,7 @@ pub(crate) fn append_bounded_panic_log(path: &Path, line: &str) {
     };
 
     let cur_len = fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
-    if cur_len + entry.len() <= MAX_PANIC_LOG_BYTES {
+    if cur_len + entry.len() <= max_bytes {
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
             let _ = file.write_all(entry.as_bytes());
         }
@@ -75,7 +79,7 @@ pub(crate) fn append_bounded_panic_log(path: &Path, line: &str) {
     }
 
     let existing = fs::read(path).unwrap_or_default();
-    let max_keep = MAX_PANIC_LOG_BYTES.saturating_sub(entry.len());
+    let max_keep = max_bytes.saturating_sub(entry.len());
     let tail_start = if existing.len() > max_keep {
         let raw_start = existing.len() - max_keep;
         existing[raw_start..]
@@ -459,6 +463,26 @@ mod tests {
         }
         let bytes = std::fs::read(&path).unwrap();
         assert!(bytes.len() <= super::MAX_PANIC_LOG_BYTES);
+        assert!(!bytes.is_empty());
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.ends_with('\n'));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bounded_frame_stats_log_caps_at_64_kib() {
+        let path = std::env::temp_dir().join("superior_island_frame_stats_test.txt");
+        let _ = std::fs::remove_file(&path);
+        let cap = 64 * 1024;
+        let line = format!(
+            "[10] presented=600 (+600) heartbeat_ticks=0 (+0) {}\n",
+            "y".repeat(2000)
+        );
+        for _ in 0..50 {
+            super::append_bounded_log(&path, &line, cap);
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.len() <= cap);
         assert!(!bytes.is_empty());
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.ends_with('\n'));
