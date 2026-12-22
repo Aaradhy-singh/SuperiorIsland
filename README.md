@@ -5,7 +5,7 @@
 # SuperiorIsland
 
 **A native, GPU-composited Dynamic Island for Windows 10 & Windows 11.**  
-Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,171,904` bytes / `2.1 MiB` at `v0.2.0`, static CRT), measured at **`0.02%–0.03%` avg idle CPU** under `MicaFrost` (`0.52%` peak) and **`76.7–77.9 MiB` median working set** ([benchmarks](docs/BENCHMARKS.md)).
+Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,171,904` bytes / `2.1 MiB` at `v0.2.0`, static CRT), measured at **`0.7505%–0.7740%` avg idle CPU** (`1.5459%` peak) with the default animated `Liquid Glass` theme or **`0.0085%–0.0299%` avg idle CPU** (`0.7699%` peak) under static `MicaFrost` ([benchmarks](docs/BENCHMARKS.md)).
 
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
 [![Built With](https://img.shields.io/badge/Rust_2024-D3D11_%2B_HLSL-A78BFA?style=for-the-badge&logo=rust&logoColor=white)](#build-from-source)
@@ -37,7 +37,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 </div>
 
 - **Hover to open:** Rest your cursor over the capsule to spring-expand (`Fluid`, `Bouncy`, `Snappy`, or `Minimal` physics), and move away to smoothly collapse back (or click **Pin** to keep it open).
-- **Measured idle footprint:** Hardware-composited `WS_EX_NOREDIRECTIONBITMAP` DXGI swapchain with waitable VSync frame pacing and automatic `UpdateLayeredWindow` + GDI fallback; measured at `0.019%–0.028%` average idle CPU (`0.52%` max 1 s peak) and `76.7–77.9 MiB` median working set when collapsed ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+- **Measured idle footprint (theme-dependent):** Hardware-composited `WS_EX_NOREDIRECTIONBITMAP` DXGI swapchain with waitable VSync frame pacing and automatic `UpdateLayeredWindow` + GDI fallback. Near-zero idle CPU applies only to non-animated themes such as `MicaFrost` (`0.0085%–0.0299%` avg idle CPU, `0.7699%` peak, `76.516–77.031 MiB` median working set) or with `Reduced Motion` enabled; the default animated `Liquid Glass` theme keeps the 60 Hz GPU/Direct2D frame loop active even while collapsed and measures `0.7505%–0.7740%` avg idle CPU (`1.5459%` peak, `16.010–72.408 MiB` median working set, up to `95.199 MiB` peak) ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ---
 
@@ -124,6 +124,7 @@ Launch with a specific theme anytime via `--theme <id>` (e.g. `liquid-glass`, `s
 
 - **Unsigned portable binary:** The distributed `.exe` is unsigned, so Windows Defender SmartScreen will show an "Unknown publisher" prompt on first launch.
 - **Notification listener requires MSIX package identity:** `Windows.UI.Notifications.Management.UserNotificationListener` is unavailable to unpackaged desktop EXEs. Even when packaged via [`packaging/build-sparse-msix.ps1`](packaging/build-sparse-msix.ps1) (see [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)), the listener thread is only started under `--probe` and captured OS notifications are not rendered in the overlay UI (`notifications_enabled` and `agents_enabled` remain serde-compatible schema fields with no active GUI toggles).
+- **Default `Liquid Glass` theme runs a continuous 60 Hz idle render loop:** Near-zero idle CPU (`0.0085%–0.0299%`) requires a static shader such as `MicaFrost` (or `reduced_motion`). By default (`Theme::default()` in [`src/theme.rs`](src/theme.rs)), `ShaderEffect::LiquidGlass` returns `true` from `ShaderEffect::is_animated` (`src/theme.rs`), causing `should_drive_vsync_frames` (`src/window.rs`) and `main()` (`src/main.rs`) to hold the high-resolution timer and DXGI waitable loop active at 60 Hz, re-executing `ps_main` (`src/shader.hlsl`) and recreating/presenting the D3D11 + Direct2D target (`src/gpu.rs`) every frame (`0.7505%–0.7740%` avg CPU; see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)).
 - **Unfinished / unchecked items in [`ROADMAP.md`](ROADMAP.md):**
   - Opt-in synced LRC & plain lyrics (`lrclib.net`): `src/lyrics.rs` is compiled only under `#[cfg(test)]`; `lyrics_*` settings and `LyricsModule` are inactive placeholders.
   - Calendar highlights for scheduled tasks (`calendar::open_task_days_in_month` is `#[cfg(test)]` only).

@@ -7,7 +7,7 @@
 - [x] foreground-monitor positioning, dynamic idle sizing, `14` DIP default top-edge spacing (`10/14/18/24` presets), and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
-- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only while animating/active, measured `0.02%–0.03%` avg idle CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
+- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)`; blocks `INFINITE` for static `MicaFrost`/`reduced_motion` at `0.0085%–0.0299%` avg idle CPU, or paces up to 60 Hz while visible under animated shaders such as default `Liquid Glass` at `0.7505%–0.7740%` avg idle CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
 - [x] settings persistence
 - [x] per-user startup toggle
 - [x] notification-area tray menu and Explorer restart recovery
@@ -83,6 +83,7 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 - [ ] unplugged monitor tests (requires physical multi-display hardware)
 - [x] sleep/resume handler (`WM_POWERBROADCAST` suspend/resume recovery; physical hardware check pending)
 - [x] crash and module-failure isolation (`catch_unwind` worker boundary)
+- [ ] reduce default `Liquid Glass` idle CPU (`0.7505%–0.7740%` avg vs `0.0085%–0.0299%` for `MicaFrost`): top suspects are `ShaderEffect::is_animated` (`src/theme.rs:33-45`) returning `true` for `Theme::default()` (`src/theme.rs:78-94`), `should_drive_vsync_frames` (`src/window.rs:420-434`) driving 60 Hz wakeups while collapsed, `main()`'s `set_high_res_timer(true)` + `WaitForSingleObjectEx` + `MsgWaitForMultipleObjectsEx(..., remain_ms)` loop (`src/main.rs:777-835`), and per-tick `GpuCompositor::render_and_present` (`src/window.rs:581-588`, `src/gpu.rs:468-505`, `src/shader.hlsl:55,106-120`)
 
 ## Phase 5: feature suite
 

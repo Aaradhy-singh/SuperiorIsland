@@ -21,8 +21,8 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | --- | --- | --- | --- |
 | D3D11 + DirectComposition + HLSL (`src/shader.hlsl`) glass compositor + D2D/DW + GDI fallback | `src/main.rs:8750` (`gpu::GpuCompositor`), `src/gpu.rs:404`, `src/render.rs:397`, `src/main.rs:4880` | `shipped` | `cargo build --release`, `gpu.rs:650` HLSL test, `--selftest` |
 | Waitable swapchain VSync pacing (`MsgWaitForMultipleObjectsEx` + `WaitForSingleObjectEx`) | `src/main.rs:8996`, `src/main.rs:9016-9027` | `shipped` | Code inspection, idle benchmark (`docs/BENCHMARKS.md`) |
-| Single portable EXE (`+crt-static`, no VC++ redistributables) + embedded `assets/superior-island.ico` | `.cargo/config.toml:2`, `build.rs:43-50`, `Cargo.toml` | `shipped` | `cargo build --release` (`2,173,440` bytes) |
-| Idle CPU / RAM measured claim (`2,171,904` bytes / `2.1 MiB`, `EmptyWorkingSet`) | `src/window.rs` (`EmptyWorkingSet`), `src/main.rs` (`MsgWaitForMultipleObjectsEx`) | `shipped` | `scripts/measure-idle.ps1` × 3 (`docs/BENCHMARKS.md`) |
+| Single portable EXE (`+crt-static`, no VC++ redistributables) + embedded `assets/superior-island.ico` | `.cargo/config.toml:2`, `build.rs:43-50`, `Cargo.toml` | `shipped` | `cargo build --release` (`2,171,904` bytes / `2.1 MiB`) |
+| Idle CPU / RAM measured claim (`Liquid Glass` default `0.7505%–0.7740%` avg vs `MicaFrost` `0.0085%–0.0299%`, `EmptyWorkingSet`) | `src/theme.rs:33-45`, `src/window.rs:420-434,581-588`, `src/main.rs:777-835`, `src/gpu.rs:468-505` | `shipped` | `scripts/measure-idle.ps1` × 3 in both configs (`docs/BENCHMARKS.md`) |
 | Collapsed pill geometry (`204x42` up to `280x42`, `14` DIP gap presets `10/14/18/24`, Slim-on-Maximized `144x30`) | `src/main.rs:123-128`, `647-664`, `4866-4877` | `shipped` | Unit tests (`main.rs:9172-9210`), `--screenshot` |
 | Hover-to-expand + leave collapse + Pin + physics springs (`Fluid`, `Bouncy`, `Snappy`, `Minimal`) | `src/main.rs:3821` (`20 ms`), `3836-3865` (`110 ms`), `4033`, `2655-2668` | `shipped` | Unit tests (`main.rs:9300-9313`) |
 | Collapsed Pill Mode 1: **Time & Media** | `src/main.rs:655`, `5398`, `6962` | `shipped` | `--screenshot` |
