@@ -22,7 +22,7 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | D3D11 + DirectComposition + HLSL (`src/shader.hlsl`) glass compositor + D2D/DW + GDI fallback | `src/main.rs:8750` (`gpu::GpuCompositor`), `src/gpu.rs:404`, `src/render.rs:397`, `src/main.rs:4880` | `shipped` | `cargo build --release`, `gpu.rs:650` HLSL test, `--selftest` |
 | Waitable swapchain VSync pacing (`MsgWaitForMultipleObjectsEx` + `WaitForSingleObjectEx`) | `src/main.rs:8996`, `src/main.rs:9016-9027` | `shipped` | Code inspection, idle benchmark (`docs/BENCHMARKS.md`) |
 | Single portable EXE (`+crt-static`, no VC++ redistributables) + embedded `assets/superior-island.ico` | `.cargo/config.toml:2`, `build.rs:43-50`, `Cargo.toml` | `shipped` | `cargo build --release` (`2,173,440` bytes) |
-| Idle CPU / RAM measured claim (`0.02%-0.03%` avg CPU, `76.7-77.9 MiB` median WS) | `src/main.rs:3316` (`EmptyWorkingSet`), `src/main.rs:8975` | `shipped` | `scripts/measure-idle.ps1` × 3 (`docs/BENCHMARKS.md`) |
+| Idle CPU / RAM measured claim (`2,171,904` bytes / `2.1 MiB`, `EmptyWorkingSet`) | `src/window.rs` (`EmptyWorkingSet`), `src/main.rs` (`MsgWaitForMultipleObjectsEx`) | `shipped` | `scripts/measure-idle.ps1` × 3 (`docs/BENCHMARKS.md`) |
 | Collapsed pill geometry (`204x42` up to `280x42`, `14` DIP gap presets `10/14/18/24`, Slim-on-Maximized `144x30`) | `src/main.rs:123-128`, `647-664`, `4866-4877` | `shipped` | Unit tests (`main.rs:9172-9210`), `--screenshot` |
 | Hover-to-expand + leave collapse + Pin + physics springs (`Fluid`, `Bouncy`, `Snappy`, `Minimal`) | `src/main.rs:3821` (`20 ms`), `3836-3865` (`110 ms`), `4033`, `2655-2668` | `shipped` | Unit tests (`main.rs:9300-9313`) |
 | Collapsed Pill Mode 1: **Time & Media** | `src/main.rs:655`, `5398`, `6962` | `shipped` | `--screenshot` |
@@ -64,8 +64,8 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | Privacy default: Weather network calls off by default | `src/settings.rs:359,414`, `src/main.rs:8818` | `shipped` | `cargo test` (`settings.rs`), `--selftest` |
 | Privacy default: Startup launch off by default | `src/settings.rs:340,398`, `src/main.rs:2835` | `shipped` | `cargo test` (`settings.rs`, `startup.rs`), `--selftest` |
 | Privacy default: Shelf persistence off by default | `src/settings.rs:372,424`, `src/main.rs:2152` | `shipped` | `cargo test` (`settings.rs`, `shelf.rs`), `--selftest` |
-| Privacy default: Notifications off by default (`notifications_enabled`) | `src/settings.rs:345,402`, `src/main.rs:8855` | `shipped` | Listener starts gated by setting (`settings.rs`); **no UI display** (see row below) |
-| Windows `UserNotificationListener` overlay UI display | `src/notifications.rs:184`, `src/main.rs:4693,8325,8855` (never read into `ExpandedSnapshots` `4808` or `paint_*`) | `missing` | `NotificationClient` runs in background & `--probe`, but zero UI code displays captured notifications |
+| Privacy default: Notification listener disabled & unstarted in GUI (`notifications_enabled`) | `src/settings.rs:345`, `src/main.rs:670-690` (`NotificationClient` only started in `probe()`) | `shipped` | `settings::tests::hidden_dead_toggle_fields_still_deserialize_from_legacy_json` |
+| Windows `UserNotificationListener` overlay UI display | `src/notifications.rs`, `src/main.rs:127,153` (`--probe` only; zero GUI thread or UI consumer) | `missing` | Dead `NOTIF LISTENER` UI toggle removed (`546e03e`); listener starts only in `--probe` |
 | Color Picker / Screenshot / OCR / QR fallback UI + Segoe Fluent/MDL2 fallback | `src/render.rs:159-162`, `src/main.rs:6359` | `shipped` | `--screenshot`, unit tests (`main.rs:9409`) |
 | Reference project independence (no code/assets copied from WinUltra/WindyLand/Tomte/Windhawk/FluentFlyout) | `PROVENANCE.md`, `Cargo.toml` | `shipped` | Static source & license audit |
 
@@ -92,12 +92,12 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | 13 | `ShelfModule` | `shelf` | `Shelf` | `has runtime behaviour` | `src/main.rs:3583`, `4492`, `8077` | File shelf, apps, snippets, OLE drag-out |
 | 14 | `TasksModule` | `tasks` | `Calendar & Quick Tasks` | `descriptor only` | None (`src/tasks.rs` is `#[cfg(test)]`) | Unwired placeholder |
 | 15 | `TaskReminderModule` | `task-reminders` | `Task Reminders` | `descriptor only` | None (`src/tasks.rs` is `#[cfg(test)]`) | Unwired placeholder |
-| 16 | `NotificationModule` | `notifications` | `Notifications & DND` | `has runtime behaviour` (DND live; listener background/`--probe`-only) | `src/main.rs:597,4841` (DND), `4693,8855,8325` (`NotificationClient`) | DND suppresses overlays; incoming OS notifications have no UI display |
+| 16 | `NotificationModule` | `notifications` | `Notifications & DND` | `has runtime behaviour` (DND live; listener `--probe`-only) | `src/state.rs` / `src/window.rs` (DND), `src/main.rs` (`--probe`) | DND suppresses overlays; dead GUI listener & UI toggle removed in `546e03e` |
 | 17 | `ControlsModule` | `controls` | `Controls & Night Tint` | `has runtime behaviour` | `src/main.rs:8831`, `4185-4200` | Wi-Fi, BT, Night Tint, Focus Queue |
 | 18 | `ToolsModule` | `tools` | `Color, Shot, OCR & QR` | `has runtime behaviour` | `src/main.rs:6359`, `4417` | `Tools` tab + ISO QR generator |
 | 19 | `OcrModule` | `capture-ocr` | `Color Picker, Shot & OCR` | `has runtime behaviour` | `src/main.rs:4204,4435,4463` | Color Picker, Region Shot, Offline OCR |
 | 20 | `LauncherModule` | `launcher` | `App & Settings Launcher` | `has runtime behaviour` | `src/main.rs:2441,4492,3945` | `>` launcher & Shelf app picker |
-| 21 | `AgentsModule` | `agents` | `Local Agent Watcher` | `has runtime behaviour` (`--probe`-only; toggle in UI has no effect) | `src/main.rs:8327` (`--probe`), `4770,6908` (UI toggle) | **UI toggle (`AI AGENTS`) has no live runtime reader** |
+| 21 | `AgentsModule` | `agents` | `Local Agent Watcher` | `has runtime behaviour` (`--probe`-only) | `src/main.rs` (`--probe` only) | Dead `AI AGENTS` UI toggle removed in `546e03e` |
 
 ---
 
@@ -115,10 +115,9 @@ Fields defined in `struct Settings` (`src/settings.rs:334-388`) with **zero read
 
 > Clarifications:
 > - `per_monitor_offsets` (`settings.rs:387`) has no direct external field reads, **but** is accessed indirectly via `Settings::monitor_offset_dip()` and `Settings::adjust_monitor_offset_dip()` at `src/main.rs:959` and `4717`.
-> - **User-facing toggle bugs (`visible` in Style UI, no live runtime effect):**
->   1. `settings.agents_enabled` (`settings.rs:384`): Toggled by `"AI AGENTS: ON/OFF"` in Style > Shell (`src/main.rs:4770, 6908`) and saved to disk, but never read in `main()`'s event loop, workers, or UI (`sample_local_agents(true)` is called only in `--probe` at `src/main.rs:8327`).
->   2. `settings.notifications_enabled` (`settings.rs:345`): Toggled by `"NOTIF LISTENER: ON/OFF"` in Style > Prefs (`src/main.rs:4693, 6809`) and starts/enables `NotificationClient`, but `NotificationClient::snapshot()` is never read into `ExpandedSnapshots` (`src/main.rs:4808`) or rendered anywhere in the overlay UI (only printed in `--probe` at `src/main.rs:8325`).
->   3. Stale tray menu title: `src/main.rs:2589` labels the theme submenu `"Themes (18)"` while inserting the **16** themes from `Theme::PRESET_NAMES` (`src/theme.rs:97`).
+> - **Previously flagged dead UI toggles & stale submenu label (resolved in Round 2):**
+>   1. `AI AGENTS` (`agents_enabled`) and `NOTIF LISTENER` (`notifications_enabled`) toggles were removed from `Style` (`546e03e`), normal-run `NotificationClient` startup was removed (`546e03e`), and both serde fields remain backward-compatible (`hidden_dead_toggle_fields_still_deserialize_from_legacy_json`).
+>   2. Tray submenu title now reads `"Themes (16)"` dynamically from `Theme::PRESET_NAMES.len()` (`3a54002`).
 
 ---
 

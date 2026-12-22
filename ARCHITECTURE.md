@@ -34,7 +34,7 @@ strict ownership and panic boundaries around native callback code.
 5. A failed provider is isolated and must not shut down the overlay.
 6. Fullscreen apps, lock screen, presentation mode and focus mode can suppress
    the expanded island and all nonessential popups.
-7. Clipboard and notification collection are opt-in.
+7. Clipboard collection is opt-in and local to memory by default.
 8. Clipboard text and image previews are local; no cloud sync by default.
 9. Windows theme, accent, monitor and DPI changes invalidate layout lazily.
 
@@ -45,7 +45,7 @@ There are three states:
 - **Idle:** no frame work; wait for a Win32 message or state event.
 - **Animation:** target refresh rate, optionally adapting to the active monitor.
 - **Ambient:** low-frequency timer for content that visibly changes, such as
-  lyrics or a stopwatch.
+  a running stopwatch or media playback progress.
 
 The frame loop must use high-resolution scheduling and must never poll every
 millisecond. It also must stop ambient timers while hidden or fullscreen.
@@ -56,7 +56,7 @@ Core modules:
 
 - Media
 - Volume and brightness
-- Notifications
+- Focus Assist / DND suppression
 - Clipboard
 - Shelf
 - Timer and stopwatch
@@ -72,15 +72,16 @@ Implemented optional modules:
 - Battery and Bluetooth
 - App shortcuts (Shelf and launcher)
 - File shelf
-- Coding-agent status (metadata only, off by default)
 
-Present in the source tree but not part of the shipped binary (compiled only under cfg(test), or not declared in main.rs):
+Present in the source tree but not part of the shipped binary (compiled only under `cfg(test)`, not declared in `main.rs`, or `--probe`-only):
 
-- Lyrics (src/lyrics.rs)
-- Tasks and reminders (src/tasks.rs)
-- Notes and checklist (src/notes.rs)
+- Coding-agent status (`src/agents.rs`, `--probe`-only; `agents_enabled` preserved for settings backward compatibility)
+- Windows notification listener (`src/notifications.rs`, `--probe`-only; requires MSIX package identity; `notifications_enabled` preserved for settings backward compatibility)
+- Lyrics (`src/lyrics.rs`, `#[cfg(test)]`)
+- Tasks and reminders (`src/tasks.rs`, `#[cfg(test)]`)
+- Notes and checklist (`src/notes.rs`, not declared in `main.rs`)
 
-Settings fields and module descriptors for lyrics and tasks are registered in `settings.rs` and `modules.rs` (and printed by `--selftest`) but no shipped code path uses them.
+Settings fields and module descriptors for lyrics, tasks, coding agents, and notification listening are registered in `settings.rs` and `modules.rs` (and printed by `--selftest`) with no live GUI effect.
 
 Planned, no code yet:
 
@@ -104,7 +105,7 @@ Planned, no code yet:
 - Use a single-instance mutex and named IPC for show/open-tab commands.
 - Coalesce clipboard, volume and battery events.
 - Never mutate UI state from worker threads; post events to the main thread.
-- Add a stale-event generation number for media sessions and notifications.
+- Add a stale-event generation number for media sessions.
 - Hide before moving between monitors and recompute DPI/work-area first.
 - Recreate D3D/D2D resources on device-loss only, with an explicit fallback.
 - Keep popups below a bounded queue and replace same-key alerts.

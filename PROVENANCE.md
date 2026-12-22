@@ -38,6 +38,6 @@ Windows.Devices.Radios, SetDeviceGammaRamp, WinHTTP, and Direct2D/DirectWrite AP
 Architecture and UX concepts (such as dynamic idle sizing, DWM companion backdrop,
 contrast-safe media accent extraction, gated WASAPI spectrum analysis,
 Game HUD, per-app mixer, microphone mute toggle,
-radio/night-tint/focus controls, offline calculator/converter/color-picker/OCR/QR tools,
+radio/night-tint/focus controls, palette calculator/converter and offline color-picker/OCR/QR tools,
 OLE drag-out, and on-demand Command & Lookup palette) draw
 inspiration from the MIT-licensed projects above without copying GPL sources or assets.

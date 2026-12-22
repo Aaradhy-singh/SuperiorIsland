@@ -5,7 +5,7 @@
 # SuperiorIsland
 
 **A native, GPU-composited Dynamic Island for Windows 10 & Windows 11.**  
-Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,173,440` bytes / `2.07 MiB` at `v0.2.0`, static CRT), measured at **`0.02%–0.03%` avg idle CPU** (`0.52%` peak) and **`76.7–77.9 MiB` median working set** ([benchmarks](docs/BENCHMARKS.md)).
+Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,171,904` bytes / `2.1 MiB` at `v0.2.0`, static CRT), measured at **`0.02%–0.03%` avg idle CPU** under `MicaFrost` (`0.52%` peak) and **`76.7–77.9 MiB` median working set** ([benchmarks](docs/BENCHMARKS.md)).
 
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
 [![Built With](https://img.shields.io/badge/Rust_2024-D3D11_%2B_HLSL-A78BFA?style=for-the-badge&logo=rust&logoColor=white)](#build-from-source)
@@ -80,7 +80,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 | Asset | Notes | Link |
 | --- | --- | --- |
-| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (`2,173,440` bytes / `2.07 MiB`), no installer, **zero VC++ redistributables required** | [**Download `v0.2.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe) |
+| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (`2,171,904` bytes / `2.1 MiB`), no installer, **zero VC++ redistributables required** | [**Download `v0.2.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe) |
 | **SHA-256 Checksum** | Verify executable integrity | [`SuperiorIsland-v0.2.0-windows-x64.exe.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe.sha256) |
 | **All Releases** | Full release history & previous previews | [GitHub Releases](https://github.com/Aaradhy-singh/SuperiorIsland/releases) |
 | **Latest CI Builds** | Automated build artifacts on every commit to `main` | [Windows CI Workflow](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml) |
@@ -123,8 +123,7 @@ Launch with a specific theme anytime via `--theme <id>` (e.g. `liquid-glass`, `s
 ## Known Limitations
 
 - **Unsigned portable binary:** The distributed `.exe` is unsigned, so Windows Defender SmartScreen will show an "Unknown publisher" prompt on first launch.
-- **Notification listener requires MSIX package identity:** `Windows.UI.Notifications.Management.UserNotificationListener` is unavailable to unpackaged desktop EXEs. Even when packaged via [`packaging/build-sparse-msix.ps1`](packaging/build-sparse-msix.ps1) (see [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)), incoming OS notifications are only reported by `NotificationClient` / `--probe` and do not yet render in an overlay UI feed.
-- **UI toggles without live GUI output:** In **Style**, **NOTIF LISTENER** only drives background `NotificationClient` / `--probe` status, **AI AGENTS** (`agents_enabled`) is only sampled by `--probe`, and the tray/context submenu title reads `"Themes (18)"` while listing the **16** presets from [`src/theme.rs`](src/theme.rs).
+- **Notification listener requires MSIX package identity:** `Windows.UI.Notifications.Management.UserNotificationListener` is unavailable to unpackaged desktop EXEs. Even when packaged via [`packaging/build-sparse-msix.ps1`](packaging/build-sparse-msix.ps1) (see [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)), the listener thread is only started under `--probe` and captured OS notifications are not rendered in the overlay UI (`notifications_enabled` and `agents_enabled` remain serde-compatible schema fields with no active GUI toggles).
 - **Unfinished / unchecked items in [`ROADMAP.md`](ROADMAP.md):**
   - Opt-in synced LRC & plain lyrics (`lrclib.net`): `src/lyrics.rs` is compiled only under `#[cfg(test)]`; `lyrics_*` settings and `LyricsModule` are inactive placeholders.
   - Calendar highlights for scheduled tasks (`calendar::open_task_days_in_month` is `#[cfg(test)]` only).

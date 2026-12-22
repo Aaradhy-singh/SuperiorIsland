@@ -25,7 +25,7 @@ overlay remains visible on the desktop. Those monitor/fullscreen behaviors
 have geometry unit tests but still need physical multi-monitor and
 fullscreen integration testing. Lock/unlock notifications also suppress and
 restore the overlay; a locked-desktop test remains outstanding. Clipboard is an explicit opt-in bounded
-in-memory history in its own tab with delete/clear/search/pin controls, password-manager exclusion filters, and separate opt-in DIB image thumbnails; capture is disabled
+in-memory history in its own tab with delete/clear/pin controls, password-manager exclusion filters, and separate opt-in DIB image thumbnails; capture is disabled
 by default, clipboard contents are never persisted or logged, and live interactive desktop verification remains open. CPU, GPU, disk, network throughput, and battery
 status are available in the System tab with live sparklines. Sampling runs on a worker and
 is requested once per second only while that tab is visible; CPU and network counters require two samples.
@@ -56,7 +56,7 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 - [x] opt-in clipboard text history (bounded and memory-only)
 - [x] clipboard image history (separate opt-in, bounded DIB thumbnails, memory-only)
 - [x] bounded local file shelf with drag-in and click-to-open
-- [ ] notification opt-in listener overlay UI (`NotificationClient`, Style > Prefs toggle, `--probe`, and sparse MSIX kit in `packaging/` exist, but `NotificationSnapshot` is not yet read or displayed in the overlay UI)
+- [ ] notification opt-in listener overlay UI (`NotificationClient` and sparse MSIX kit in `packaging/` exist and run under `--probe`, but no listener thread starts in normal runs and `NotificationSnapshot` has no GUI display)
 - [x] privacy camera/microphone indicators (event-driven `CapabilityAccessManager` registry watcher in `src/privacy.rs`)
 
 ## Phase 3: polish
@@ -95,7 +95,7 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [x] device status/events
 - [x] event-driven volume/device alerts
 - [ ] lock-key status in System tab (`privacy::read_lock_keys` exists in `src/privacy.rs` and `--probe` output, with no System tab UI yet)
-- [ ] Windows notification listener overlay feed with explicit privacy controls (worker, Style > Prefs toggle, `--probe`, and sparse MSIX kit in `packaging/` exist, with no UI display yet)
+- [ ] Windows notification listener overlay feed with explicit privacy controls (`NotificationClient` runs only under `--probe`, with sparse MSIX kit in `packaging/` and no GUI display yet)
 - [x] clipboard images/snippets with explicit opt-in, limits, and clear controls
 - [x] onboarding, comprehensive settings center, and keyboard navigation
 - [x] reduced-motion option and per-monitor placement
@@ -109,12 +109,12 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [ ] full interactive physical desktop verification (live media players, multi-monitor unplugging, fullscreen games, physical Wi-Fi/BT hardware toggles, OCR language packs)
 
 The Windows notification listener worker (`src/notifications.rs`) and sparse MSIX
-kit (`packaging/`) compile, can be toggled in Style > Prefs (`NOTIF LISTENER`), and
-report status under `--probe`, but captured notifications are not yet rendered in any
-overlay tab or pill, and Microsoft's API requires a manifest capability and user
-permission while portable builds have no package identity. See
-[PACKAGING_SPIKE.md](PACKAGING_SPIKE.md) for the evaluated sparse/full MSIX path
-and signing requirements; do not silently scrape notification contents from other applications.
+kit (`packaging/`) compile and report status under `--probe`, but the listener thread
+is not started in normal interactive runs, captured notifications have no overlay UI,
+and Microsoft's API requires a manifest capability and user permission while portable
+builds have no package identity. See [PACKAGING_SPIKE.md](PACKAGING_SPIKE.md) for the
+evaluated sparse/full MSIX path and signing requirements; do not silently scrape
+notification contents from other applications.
 
 Do not copy source code or assets from reference projects. Preserve the MIT
 license of SuperiorIsland and review third-party licenses before any reuse.
