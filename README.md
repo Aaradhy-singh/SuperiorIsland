@@ -120,6 +120,22 @@ Launch with a specific theme anytime via `--theme <id>` (e.g. `liquid-glass`, `s
 - **Background workers:** GSMTC media, Core Audio, DDC/CI + WMI brightness, Shell icon extraction (`IShellItemImageFactory` + `SHGetFileInfoW`), system telemetry, Bluetooth, weather, and clipboard run asynchronously so UI composition stays responsive.
 - **Standalone PE imports:** Verified via `.cargo/config.toml` (`+crt-static`) to depend solely on inbox Windows OS DLLs (`kernel32`, `user32`, `shell32`, `ole32`, `d3d11`, `d2d1`, `dcomp`, `dwrite`, `d3dcompiler_47`, `winhttp`, etc.) with no external files or runtimes required beside the executable.
 
+## Known Limitations
+
+- **Unsigned portable binary:** The distributed `.exe` is unsigned, so Windows Defender SmartScreen will show an "Unknown publisher" prompt on first launch.
+- **Notification listener requires MSIX package identity:** `Windows.UI.Notifications.Management.UserNotificationListener` is unavailable to unpackaged desktop EXEs. Even when packaged via [`packaging/build-sparse-msix.ps1`](packaging/build-sparse-msix.ps1) (see [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)), incoming OS notifications are only reported by `NotificationClient` / `--probe` and do not yet render in an overlay UI feed.
+- **UI toggles without live GUI output:** In **Style**, **NOTIF LISTENER** only drives background `NotificationClient` / `--probe` status, **AI AGENTS** (`agents_enabled`) is only sampled by `--probe`, and the tray/context submenu title reads `"Themes (18)"` while listing the **16** presets from [`src/theme.rs`](src/theme.rs).
+- **Unfinished / unchecked items in [`ROADMAP.md`](ROADMAP.md):**
+  - Opt-in synced LRC & plain lyrics (`lrclib.net`): `src/lyrics.rs` is compiled only under `#[cfg(test)]`; `lyrics_*` settings and `LyricsModule` are inactive placeholders.
+  - Calendar highlights for scheduled tasks (`calendar::open_task_days_in_month` is `#[cfg(test)]` only).
+  - Bounded local notes and plain-text checklist editor (`src/notes.rs` is not declared as a module in `src/main.rs`).
+  - Explicit UTC due-time task reminders (`src/tasks.rs` is `#[cfg(test)]` only; `TasksModule` / `TaskReminderModule` are inactive placeholders).
+  - Session-only hourly water reminder with tray notification (`timer::WaterReminder` exists in `src/timer.rs` with zero runtime callers).
+  - Lock-key (Caps/Num Lock) indicator in the `System` tab (`privacy::read_lock_keys` is `--probe`-only).
+  - Windows notification listener overlay feed (`NotificationSnapshot` is never read into the overlay UI).
+  - Clipboard history search UI (`clipboard::filter_clips` is `#[cfg(test)]` only).
+  - Physical interactive hardware & multi-display verification (fullscreen integration tests, unplugged monitor tests, live media players, physical Wi-Fi/BT hardware toggles, OCR language packs).
+
 ## Design Inspirations
 
 - [WinUltra](https://github.com/Gxmi2006/WinUltra): simple startup and privacy controls
