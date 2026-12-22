@@ -89,7 +89,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 > **Notes for first-time downloaders:**
 > - **Windows 10 & Windows 11 compatible:** Links the MSVC runtime statically (`+crt-static`) and automatically falls back from `Segoe Fluent Icons` (Windows 11) to `Segoe MDL2 Assets` (Windows 10) and crisp vector geometry.
-> - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, notifications, AI agent status, and startup launch are **off by default** unless explicitly enabled in the island. Windows `UserNotificationListener` is gated at runtime behind package identity (`packaging/build-sparse-msix.ps1` / [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)), reports in `--probe`, and does not yet render an incoming-notification feed in the overlay UI (see [`docs/CLAIMS_AUDIT.md`](docs/CLAIMS_AUDIT.md)).
+> - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, and startup launch are **off by default** unless explicitly enabled in the island. If a caught panic occurs in a worker or FFI callback, the panic message, epoch timestamp, and code location are appended locally to `%LOCALAPPDATA%\SuperiorIsland\panic.log` (size-capped at 256 KB; no network upload, no user data).
 
 ---
 

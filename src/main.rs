@@ -469,6 +469,7 @@ fn screenshot_selftest(out_dir: &str) {
 }
 
 fn main() {
+    modules::install_panic_hook();
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.iter().any(|arg| arg == "--selftest") {
         selftest();
