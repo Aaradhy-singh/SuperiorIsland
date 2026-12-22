@@ -1617,6 +1617,18 @@ pub(crate) unsafe fn wnd_proc_inner(
         let taskbar_created = TASKBAR_CREATED_MESSAGE.load(Ordering::SeqCst);
         if taskbar_created != 0 && message == taskbar_created {
             add_tray_icon(hwnd);
+            invalidate_monitor_cache();
+            update_fullscreen_state(hwnd);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+            repaint_overlay(hwnd);
             return LRESULT(0);
         }
         match message {
