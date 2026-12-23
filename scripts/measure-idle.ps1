@@ -1,6 +1,7 @@
 param(
     [string]$ExePath = "",
-    [int]$Samples = 60
+    [int]$Samples = 60,
+    [int]$WarmupSeconds = 30
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,7 +42,7 @@ function Get-Median([System.Collections.Generic.List[double]]$Values) {
 
 $cores = [Environment]::ProcessorCount
 $proc = Start-Process -FilePath $ExePath -PassThru
-Start-Sleep -Seconds 10
+Start-Sleep -Seconds $WarmupSeconds
 
 $proc.Refresh()
 if ($proc.HasExited) {
@@ -128,5 +129,5 @@ $gpuOut = if ($gpuSamples.Count -eq $Samples -and -not $gpuErrorReason) {
 }
 
 Write-Output ("EXE={0} BYTES={1} SHA256={2}" -f $ExePath, (Get-Item $ExePath).Length, $sha256)
-Write-Output ("CORES={0} SAMPLES={1} WARMUP_SEC=10" -f $cores, $Samples)
+Write-Output ("CORES={0} SAMPLES={1} WARMUP_SEC={2}" -f $cores, $Samples, $WarmupSeconds)
 Write-Output ("AVG_CPU_PCT={0:F4} PEAK_CPU_PCT={1:F4} MEDIAN_PRIVATE_MB={2:F3} PEAK_PRIVATE_MB={3:F3} PEAK_COMMIT_MB={4:F3} MEDIAN_WS_TRIM_AFFECTED_MB={5:F3} PEAK_WS_TRIM_AFFECTED_MB={6:F3} {7}" -f $avgCpu, $peakCpu, $medianPriv, $peakPriv, $peakCommitMb, $medianWs, $peakWs, $gpuOut)
