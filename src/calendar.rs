@@ -34,6 +34,20 @@ pub fn current_local_datetime() -> LocalDateTime {
     }
 }
 
+/// Returns milliseconds remaining until the next local minute boundary (`second == 0`).
+/// Uses only local wall-clock seconds/milliseconds, so DST hour jumps do not affect minute rollover.
+pub fn ms_until_next_minute(second: u8, millis: u16) -> u32 {
+    let sec = second.min(59) as u32;
+    let ms = millis.min(999) as u32;
+    60_000u32.saturating_sub(sec * 1000 + ms)
+}
+
+/// Reads Windows local wall-clock seconds and returns milliseconds until the next minute boundary.
+pub fn ms_until_next_minute_now() -> u32 {
+    let st = unsafe { GetLocalTime() };
+    ms_until_next_minute(st.wSecond as u8, st.wMilliseconds)
+}
+
 pub fn format_clock(dt: LocalDateTime, use_24h: bool, show_seconds: bool) -> String {
     if use_24h {
         if show_seconds {
@@ -244,8 +258,8 @@ pub fn open_and_done_task_counts(tasks_text: &str) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::{
-        LocalDateTime, days_in_month, format_clock, month_grid, open_and_done_task_counts,
-        open_task_days_in_month, weekday_of,
+        LocalDateTime, days_in_month, format_clock, month_grid, ms_until_next_minute,
+        open_and_done_task_counts, open_task_days_in_month, weekday_of,
     };
 
     #[test]
@@ -286,5 +300,38 @@ mod tests {
         assert_eq!(format_clock(dt, false, false), "12:05 AM");
         assert_eq!(format_clock(dt, true, false), "00:05");
         assert_eq!(format_clock(dt, true, true), "00:05:09");
+    }
+
+    #[test]
+    fn ms_until_next_minute_handles_boundaries_and_dst_irrelevant_hours() {
+        assert_eq!(ms_until_next_minute(0, 0), 60_000);
+        assert_eq!(ms_until_next_minute(0, 500), 59_500);
+        assert_eq!(ms_until_next_minute(59, 0), 1_000);
+        assert_eq!(ms_until_next_minute(59, 999), 1);
+        assert_eq!(ms_until_next_minute(60, 0), 1_000);
+        assert_eq!(ms_until_next_minute(30, 250), 29_750);
+
+        // Simulated DST spring-forward (01:59 -> 03:00) and fall-back (01:59 -> 01:00)
+        // wall clocks have identical second/millisecond minute rollover delays.
+        let pre_spring = LocalDateTime {
+            year: 2026,
+            month: 3,
+            day: 8,
+            weekday_sun0: 0,
+            hour: 1,
+            minute: 59,
+            second: 59,
+        };
+        let pre_fallback = LocalDateTime {
+            year: 2026,
+            month: 11,
+            day: 1,
+            weekday_sun0: 0,
+            hour: 1,
+            minute: 59,
+            second: 0,
+        };
+        assert_eq!(ms_until_next_minute(pre_spring.second, 0), 1_000);
+        assert_eq!(ms_until_next_minute(pre_fallback.second, 0), 60_000);
     }
 }

@@ -750,6 +750,7 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         present_overlay(hwnd);
         update_fullscreen_state(hwnd);
+        sync_clock_rollover_timer(hwnd);
 
         let init_hz = target_monitor_info(hwnd, MonitorFollowMode::ForegroundWindow)
             .map(|(_, _, hz)| hz)
@@ -779,6 +780,7 @@ fn main() {
             if !visible_now {
                 was_anim_active = false;
                 stop_heartbeat_timer(hwnd);
+                stop_clock_rollover_timer(hwnd);
                 set_high_res_timer(false);
                 let _ =
                     MsgWaitForMultipleObjectsEx(None, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -788,6 +790,7 @@ fn main() {
             match mode_now {
                 FrameDriveMode::Drive => {
                     stop_heartbeat_timer(hwnd);
+                    stop_clock_rollover_timer(hwnd);
                     set_high_res_timer(true);
                     let anim_now = ANIM_ACTIVE.load(Ordering::SeqCst);
                     let hz = CACHED_MONITOR_HZ.load(Ordering::SeqCst);
@@ -833,6 +836,7 @@ fn main() {
                     }
                     if post_mode == FrameDriveMode::Stopped {
                         set_high_res_timer(false);
+                        sync_clock_rollover_timer(hwnd);
                         let _ = MsgWaitForMultipleObjectsEx(
                             None,
                             INFINITE,
@@ -861,6 +865,7 @@ fn main() {
                 }
                 FrameDriveMode::Heartbeat => {
                     was_anim_active = false;
+                    stop_clock_rollover_timer(hwnd);
                     if !HEARTBEAT_ACTIVE.load(Ordering::Acquire) {
                         enter_heartbeat_mode(hwnd, true);
                     } else if dirty_now {
@@ -878,6 +883,7 @@ fn main() {
                 FrameDriveMode::Stopped => {
                     was_anim_active = false;
                     stop_heartbeat_timer(hwnd);
+                    sync_clock_rollover_timer(hwnd);
                     if dirty_now {
                         NEEDS_PRESENT.store(false, Ordering::Release);
                         let waitable_raw = GPU_WAITABLE_HANDLE.load(Ordering::Acquire);
@@ -901,6 +907,7 @@ fn main() {
             }
         }
         stop_heartbeat_timer(hwnd);
+        stop_clock_rollover_timer(hwnd);
         set_high_res_timer(false);
 
         unregister_hotkeys(hwnd);

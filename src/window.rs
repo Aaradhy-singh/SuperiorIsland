@@ -526,6 +526,92 @@ pub(crate) unsafe fn wake_from_heartbeat(hwnd: HWND) {
     }
 }
 
+pub(crate) fn clock_display_active(
+    settings: &Settings,
+    expanded: bool,
+    active_tab: u32,
+    lookup_open: bool,
+    maximized_slim: bool,
+) -> bool {
+    if lookup_open {
+        return false;
+    }
+    if expanded {
+        active_tab == TAB_PLAN
+    } else {
+        (settings.slim_on_maximized && maximized_slim)
+            || effective_pill_mode(settings).shows_clock()
+    }
+}
+
+pub(crate) fn should_arm_clock_rollover(
+    visible: bool,
+    fullscreen_suppressed: bool,
+    session_locked: bool,
+    suspended: bool,
+    drive_mode: FrameDriveMode,
+    clock_visible: bool,
+) -> bool {
+    visible
+        && !fullscreen_suppressed
+        && !session_locked
+        && !suspended
+        && drive_mode == FrameDriveMode::Stopped
+        && clock_visible
+}
+
+pub(crate) fn should_arm_clock_rollover_now(hwnd: HWND, settings: &Settings) -> bool {
+    let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    let clock_visible = clock_display_active(
+        settings,
+        EXPANDED.load(Ordering::SeqCst),
+        ACTIVE_TAB.load(Ordering::SeqCst),
+        LOOKUP_UI_OPEN.load(Ordering::SeqCst),
+        MAXIMIZED_SLIM.load(Ordering::SeqCst),
+    );
+    should_arm_clock_rollover(
+        visible,
+        FULLSCREEN_SUPPRESSED.load(Ordering::SeqCst),
+        SESSION_LOCKED.load(Ordering::SeqCst),
+        SYSTEM_SUSPENDED.load(Ordering::SeqCst),
+        current_frame_drive_mode(settings),
+        clock_visible,
+    )
+}
+
+pub(crate) unsafe fn stop_clock_rollover_timer(hwnd: HWND) {
+    if CLOCK_ROLLOVER_ARMED.swap(false, Ordering::AcqRel) {
+        unsafe {
+            let _ = KillTimer(hwnd, CLOCK_ROLLOVER_TIMER_ID);
+        }
+    }
+}
+
+pub(crate) unsafe fn arm_clock_rollover_timer(hwnd: HWND) {
+    // Target ~15 ms past the next minute boundary so Win32 timer jitter rarely wakes at :59.99x.
+    let delay_ms = crate::calendar::ms_until_next_minute_now()
+        .saturating_add(15)
+        .clamp(15, 60_050);
+    unsafe {
+        if SetTimer(hwnd, CLOCK_ROLLOVER_TIMER_ID, delay_ms, None) != 0 {
+            CLOCK_ROLLOVER_ARMED.store(true, Ordering::Release);
+        } else {
+            CLOCK_ROLLOVER_ARMED.store(false, Ordering::Release);
+        }
+    }
+}
+
+pub(crate) unsafe fn sync_clock_rollover_timer(hwnd: HWND) {
+    let settings = settings_snapshot().unwrap_or_default();
+    if should_arm_clock_rollover_now(hwnd, &settings) {
+        if !CLOCK_ROLLOVER_ARMED.load(Ordering::Acquire) {
+            unsafe { arm_clock_rollover_timer(hwnd) };
+        }
+    } else {
+        unsafe { stop_clock_rollover_timer(hwnd) };
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameDriveMode {
     Drive,
@@ -1327,6 +1413,7 @@ pub(crate) unsafe fn update_fullscreen_state(hwnd: HWND) {
                 update_active_provider_timer(hwnd, false);
                 sync_spectrum_gate(hwnd, false);
                 stop_heartbeat_timer(hwnd);
+                stop_clock_rollover_timer(hwnd);
                 set_high_res_timer(false);
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 sync_backdrop(hwnd, 0, 0, 1, 1);
@@ -1343,6 +1430,7 @@ pub(crate) unsafe fn update_fullscreen_state(hwnd: HWND) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
         }
+        sync_clock_rollover_timer(hwnd);
     }
 }
 
@@ -1357,6 +1445,7 @@ pub(crate) unsafe fn update_session_lock_state(hwnd: HWND, locked: bool) {
                 update_active_provider_timer(hwnd, false);
                 sync_spectrum_gate(hwnd, false);
                 stop_heartbeat_timer(hwnd);
+                stop_clock_rollover_timer(hwnd);
                 set_high_res_timer(false);
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 sync_backdrop(hwnd, 0, 0, 1, 1);
@@ -2020,6 +2109,7 @@ pub(crate) unsafe fn wnd_proc_inner(
             WM_DESTROY => {
                 set_high_res_timer(false);
                 stop_heartbeat_timer(hwnd);
+                stop_clock_rollover_timer(hwnd);
                 let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
                 let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
                 let _ = KillTimer(hwnd, AUDIO_ALERT_TIMER_ID);
@@ -2193,6 +2283,15 @@ pub(crate) unsafe fn wnd_proc_inner(
                 flush_frame_stats();
                 LRESULT(0)
             }
+            WM_TIMER if wparam.0 == CLOCK_ROLLOVER_TIMER_ID => {
+                stop_clock_rollover_timer(hwnd);
+                let settings = settings_snapshot().unwrap_or_default();
+                if should_arm_clock_rollover_now(hwnd, &settings) {
+                    present_overlay(hwnd);
+                    arm_clock_rollover_timer(hwnd);
+                }
+                LRESULT(0)
+            }
             WM_TIMER if wparam.0 == PROVIDER_TIMER_ID => {
                 let expanded = EXPANDED.load(Ordering::SeqCst);
                 let tab = ACTIVE_TAB.load(Ordering::SeqCst);
@@ -2249,6 +2348,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                         update_active_provider_timer(hwnd, false);
                         sync_spectrum_gate(hwnd, false);
                         stop_heartbeat_timer(hwnd);
+                        stop_clock_rollover_timer(hwnd);
                         set_high_res_timer(false);
                         let _ = ShowWindow(hwnd, SW_HIDE);
                         sync_backdrop(hwnd, 0, 0, 1, 1);
@@ -2421,6 +2521,7 @@ pub(crate) unsafe fn wnd_proc_inner(
             }
             WM_SHOWWINDOW => {
                 update_countdown_timer(hwnd);
+                sync_clock_rollover_timer(hwnd);
                 LRESULT(0)
             }
             WM_FOREGROUND_CHANGED | WM_DISPLAYCHANGE => {
@@ -2443,16 +2544,20 @@ pub(crate) unsafe fn wnd_proc_inner(
             WM_POWERBROADCAST => {
                 let event = wparam.0 as u32;
                 if event == PBT_APMSUSPEND {
+                    SYSTEM_SUSPENDED.store(true, Ordering::SeqCst);
                     update_active_provider_timer(hwnd, false);
                     sync_spectrum_gate(hwnd, false);
                     stop_heartbeat_timer(hwnd);
+                    stop_clock_rollover_timer(hwnd);
                     set_high_res_timer(false);
                 } else if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+                    SYSTEM_SUSPENDED.store(false, Ordering::SeqCst);
                     FULLSCREEN_SUPPRESSED.store(false, Ordering::SeqCst);
                     wake_from_heartbeat(hwnd);
                     position_overlay(hwnd);
                     update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
                     update_countdown_timer(hwnd);
+                    sync_clock_rollover_timer(hwnd);
                     repaint_overlay(hwnd);
                 }
                 LRESULT(1)
@@ -3684,9 +3789,12 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnimatedBackground, FrameDriveInputs, FrameDriveMode, decide_frame_drive,
-        parse_frame_stats_env, should_poll_media_on_heartbeat,
+        AnimatedBackground, FrameDriveInputs, FrameDriveMode, clock_display_active,
+        decide_frame_drive, parse_frame_stats_env, should_arm_clock_rollover,
+        should_poll_media_on_heartbeat,
     };
+    use crate::settings::{CollapsedPillMode, Settings};
+    use crate::state::{TAB_MEDIA, TAB_PLAN};
 
     fn base_idle_inputs() -> FrameDriveInputs {
         FrameDriveInputs {
@@ -3825,5 +3933,83 @@ mod tests {
         assert!(!parse_frame_stats_env(Some(OsStr::new("0"))));
         assert!(!parse_frame_stats_env(Some(OsStr::new("true"))));
         assert!(parse_frame_stats_env(Some(OsStr::new("1"))));
+    }
+
+    #[test]
+    fn clock_rollover_arms_only_in_stopped_visible_clock_states() {
+        let mut s = Settings {
+            pill_mode: CollapsedPillMode::ClockMedia,
+            ..Default::default()
+        };
+        assert!(clock_display_active(&s, false, TAB_MEDIA, false, false));
+
+        s.pill_mode = CollapsedPillMode::Weather;
+        assert!(clock_display_active(&s, false, TAB_MEDIA, false, false));
+
+        s.pill_mode = CollapsedPillMode::Telemetry;
+        assert!(!clock_display_active(&s, false, TAB_MEDIA, false, false));
+        s.slim_on_maximized = true;
+        assert!(clock_display_active(&s, false, TAB_MEDIA, false, true));
+
+        assert!(!clock_display_active(&s, true, TAB_MEDIA, false, false));
+        assert!(clock_display_active(&s, true, TAB_PLAN, false, false));
+        assert!(!clock_display_active(&s, false, TAB_PLAN, true, false));
+
+        assert!(should_arm_clock_rollover(
+            true,
+            false,
+            false,
+            false,
+            FrameDriveMode::Stopped,
+            true
+        ));
+        assert!(!should_arm_clock_rollover(
+            false,
+            false,
+            false,
+            false,
+            FrameDriveMode::Stopped,
+            true
+        ));
+        assert!(!should_arm_clock_rollover(
+            true,
+            true,
+            false,
+            false,
+            FrameDriveMode::Stopped,
+            true
+        ));
+        assert!(!should_arm_clock_rollover(
+            true,
+            false,
+            true,
+            false,
+            FrameDriveMode::Stopped,
+            true
+        ));
+        assert!(!should_arm_clock_rollover(
+            true,
+            false,
+            false,
+            true,
+            FrameDriveMode::Stopped,
+            true
+        ));
+        assert!(!should_arm_clock_rollover(
+            true,
+            false,
+            false,
+            false,
+            FrameDriveMode::Heartbeat,
+            true
+        ));
+        assert!(!should_arm_clock_rollover(
+            true,
+            false,
+            false,
+            false,
+            FrameDriveMode::Stopped,
+            false
+        ));
     }
 }

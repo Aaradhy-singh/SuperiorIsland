@@ -293,6 +293,10 @@ impl CollapsedPillMode {
         matches!(self, Self::ClockMedia)
     }
 
+    pub const fn shows_clock(self) -> bool {
+        matches!(self, Self::ClockMedia | Self::Weather)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::ClockMedia => "Time & Media",
@@ -824,5 +828,14 @@ mod tests {
             "ANIMATED BG: ALWAYS"
         );
         assert_eq!(super::AnimatedBackground::Off.label(), "ANIMATED BG: OFF");
+    }
+
+    #[test]
+    fn pill_mode_clock_visibility_matches_rendered_modes() {
+        assert!(super::CollapsedPillMode::ClockMedia.shows_clock());
+        assert!(super::CollapsedPillMode::Weather.shows_clock());
+        assert!(!super::CollapsedPillMode::Telemetry.shows_clock());
+        assert!(!super::CollapsedPillMode::NetSpeed.shows_clock());
+        assert!(!super::CollapsedPillMode::Battery.shows_clock());
     }
 }

@@ -4,9 +4,10 @@ use crate::state::*;
 use crate::tools::{convert_text_query, evaluate_expression, format_calc_result};
 use crate::{
     begin_expand_transition, copy_unicode_text_to_clipboard, present_overlay, repaint_overlay,
-    set_high_res_timer, set_hover_pos, settings_snapshot, stop_heartbeat_timer, sync_backdrop,
-    sync_spectrum_gate, update_active_provider_timer, update_click_through_style,
-    update_countdown_timer, update_fullscreen_state, update_saved_settings, wake_from_heartbeat,
+    set_high_res_timer, set_hover_pos, settings_snapshot, stop_clock_rollover_timer,
+    stop_heartbeat_timer, sync_backdrop, sync_clock_rollover_timer, sync_spectrum_gate,
+    update_active_provider_timer, update_click_through_style, update_countdown_timer,
+    update_fullscreen_state, update_saved_settings, wake_from_heartbeat,
 };
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -59,6 +60,7 @@ pub(crate) unsafe fn toggle_overlay(hwnd: HWND) {
             update_active_provider_timer(hwnd, false);
             sync_spectrum_gate(hwnd, false);
             stop_heartbeat_timer(hwnd);
+            stop_clock_rollover_timer(hwnd);
             set_high_res_timer(false);
             let _ = ShowWindow(hwnd, SW_HIDE);
             sync_backdrop(hwnd, 0, 0, 1, 1);
@@ -69,6 +71,7 @@ pub(crate) unsafe fn toggle_overlay(hwnd: HWND) {
             present_overlay(hwnd);
             update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
             update_fullscreen_state(hwnd);
+            sync_clock_rollover_timer(hwnd);
         }
     }
 }
@@ -186,6 +189,7 @@ pub(crate) unsafe fn toggle_game_hud(hwnd: HWND) {
             wake_from_heartbeat(hwnd);
             begin_expand_transition(hwnd, EXPANDED.load(Ordering::SeqCst));
             update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
+            sync_clock_rollover_timer(hwnd);
         }
     }
 }
@@ -202,6 +206,7 @@ pub(crate) unsafe fn reveal_overlay(hwnd: HWND) {
         update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst));
         update_countdown_timer(hwnd);
         update_fullscreen_state(hwnd);
+        sync_clock_rollover_timer(hwnd);
         repaint_overlay(hwnd);
     }
 }
