@@ -5,7 +5,7 @@
 # SuperiorIsland
 
 **A native, GPU-composited Dynamic Island for Windows 10 & Windows 11.**  
-Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,189,824` bytes / `2.1 MiB` at `v0.2.0`, static CRT), with low idle CPU when nothing is playing and the default `ActiveOnly` mode is on (`0.0276%–0.0465%` avg CPU, `0.0744%–0.0768%` GPU, `47.984–48.861 MiB` median Private Bytes); playing media with a visible visualizer returns to about 50 fps ([benchmarks](docs/BENCHMARKS.md)).
+Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (`2,189,824` bytes / `2.1 MiB` at `v0.3.0`, static CRT), with low idle CPU when nothing is playing and the default `ActiveOnly` mode is on (`0.0276%–0.0465%` avg CPU, `0.0744%–0.0768%` GPU, `47.984–48.861 MiB` median Private Bytes); playing media with a visible visualizer returns to about 50 fps ([benchmarks](docs/BENCHMARKS.md)).
 
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
 [![Built With](https://img.shields.io/badge/Rust_2024-D3D11_%2B_HLSL-A78BFA?style=for-the-badge&logo=rust&logoColor=white)](#build-from-source)
@@ -15,7 +15,7 @@ Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D
 <h3>
   <a href="https://github.com/Aaradhy-singh/SuperiorIsland/releases/latest">Download Latest Release (Portable .EXE)</a>
   &nbsp;&middot;&nbsp;
-  <a href="https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe">Direct v0.2.0 Download</a>
+  <a href="https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe">Direct v0.3.0 Download</a>
   &nbsp;&middot;&nbsp;
   <a href="https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml">Windows CI Builds</a>
 </h3>
@@ -80,8 +80,8 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 | Asset | Notes | Link |
 | --- | --- | --- |
-| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (`2,189,824` bytes / `2.1 MiB`), no installer, **zero VC++ redistributables required** | [**Download `v0.2.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe) |
-| **SHA-256 Checksum** | Verify executable integrity | [`SuperiorIsland-v0.2.0-windows-x64.exe.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.2.0/SuperiorIsland-v0.2.0-windows-x64.exe.sha256) |
+| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (`2,189,824` bytes / `2.1 MiB`), no installer, **zero VC++ redistributables required** | [**Download `v0.3.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe) |
+| **SHA-256 Checksum** | Verify executable integrity | [`SuperiorIsland-v0.3.0-windows-x64.exe.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe.sha256) |
 | **All Releases** | Full release history & previous previews | [GitHub Releases](https://github.com/Aaradhy-singh/SuperiorIsland/releases) |
 | **Latest CI Builds** | Automated build artifacts on every commit to `main` | [Windows CI Workflow](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml) |
 
