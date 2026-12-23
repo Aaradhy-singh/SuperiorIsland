@@ -629,21 +629,34 @@ pub(crate) struct FrameDriveInputs {
     pub(crate) media_playing: bool,
     pub(crate) spectrum_enabled: bool,
     pub(crate) on_media_tab: bool,
+    pub(crate) pill_shows_media: bool,
+    pub(crate) lookup_open: bool,
     pub(crate) pointer_over_island: bool,
     pub(crate) hover_glow_settling: bool,
     pub(crate) transition_running: bool,
     pub(crate) animated_background: AnimatedBackground,
 }
 
+pub(crate) fn visualizer_visible(inputs: FrameDriveInputs) -> bool {
+    if !inputs.spectrum_ready
+        || !inputs.media_playing
+        || !inputs.spectrum_enabled
+        || inputs.lookup_open
+    {
+        return false;
+    }
+    if inputs.expanded {
+        inputs.on_media_tab
+    } else {
+        inputs.pill_shows_media
+    }
+}
+
 pub(crate) fn decide_frame_drive(inputs: FrameDriveInputs) -> FrameDriveMode {
     if inputs.anim_active || inputs.transition_running || inputs.hover_glow_settling {
         return FrameDriveMode::Drive;
     }
-    let visualizer_active = inputs.spectrum_ready
-        && inputs.media_playing
-        && inputs.spectrum_enabled
-        && (!inputs.expanded || inputs.on_media_tab);
-    if visualizer_active {
+    if visualizer_visible(inputs) {
         return FrameDriveMode::Drive;
     }
     if inputs.reduced_motion || !inputs.shader_animated {
@@ -665,6 +678,7 @@ pub(crate) fn decide_frame_drive(inputs: FrameDriveInputs) -> FrameDriveMode {
 pub(crate) fn current_frame_drive_inputs(settings: &Settings) -> FrameDriveInputs {
     let expanded = EXPANDED.load(Ordering::SeqCst);
     let anim_active = ANIM_ACTIVE.load(Ordering::SeqCst);
+    let slim_active = settings.slim_on_maximized && MAXIMIZED_SLIM.load(Ordering::SeqCst);
     let (hover_glow_settling, transition_running) = SPRING_RIG
         .get()
         .and_then(|m| {
@@ -688,6 +702,8 @@ pub(crate) fn current_frame_drive_inputs(settings: &Settings) -> FrameDriveInput
             .is_some_and(|m| m.snapshot().playback == PlaybackState::Playing),
         spectrum_enabled: settings.spectrum_style != SpectrumStyle::Off,
         on_media_tab: ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA,
+        pill_shows_media: !slim_active && effective_pill_mode(settings).shows_media(),
+        lookup_open: LOOKUP_UI_OPEN.load(Ordering::SeqCst),
         pointer_over_island,
         hover_glow_settling,
         transition_running,
@@ -1527,12 +1543,16 @@ pub(crate) unsafe fn sync_spectrum_gate(hwnd: HWND, expanded: bool) {
     let playing = MEDIA
         .get()
         .is_some_and(|m| m.snapshot().playback == PlaybackState::Playing);
-    let tab_wants = !expanded || ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA;
+    let slim_active = settings.slim_on_maximized && MAXIMIZED_SLIM.load(Ordering::SeqCst);
+    let surface_wants = if expanded {
+        ACTIVE_TAB.load(Ordering::SeqCst) == TAB_MEDIA
+    } else {
+        !slim_active && effective_pill_mode(&settings).shows_media()
+    };
     let active = visible
         && playing
-        && tab_wants
+        && surface_wants
         && !LOOKUP_UI_OPEN.load(Ordering::SeqCst)
-        && effective_pill_mode(&settings) == CollapsedPillMode::ClockMedia
         && settings.spectrum_style != SpectrumStyle::Off;
     if let Some(spectrum) = SPECTRUM.get() {
         spectrum.set_active(active);
@@ -3766,10 +3786,12 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
                 let next_mode = settings_snapshot()
                     .map(|s| effective_pill_mode(&s).next())
                     .unwrap_or_default();
-                let _ = update_saved_settings(|s| {
+                if update_saved_settings(|s| {
                     s.pill_mode = next_mode;
                     s.game_overlay_enabled = next_mode == CollapsedPillMode::Telemetry;
-                });
+                }) {
+                    unsafe { update_active_provider_timer(hwnd, EXPANDED.load(Ordering::SeqCst)) };
+                }
             } else if SHELL_FOCUS_BUTTON.contains(x, y) {
                 toggle_focus_mode(hwnd);
             } else if SHELL_HIDE_NOW_BUTTON.contains(x, y) {
@@ -3791,7 +3813,7 @@ mod tests {
     use super::{
         AnimatedBackground, FrameDriveInputs, FrameDriveMode, clock_display_active,
         decide_frame_drive, parse_frame_stats_env, should_arm_clock_rollover,
-        should_poll_media_on_heartbeat,
+        should_poll_media_on_heartbeat, visualizer_visible,
     };
     use crate::settings::{CollapsedPillMode, Settings};
     use crate::state::{TAB_MEDIA, TAB_PLAN};
@@ -3806,6 +3828,8 @@ mod tests {
             media_playing: false,
             spectrum_enabled: true,
             on_media_tab: false,
+            pill_shows_media: true,
+            lookup_open: false,
             pointer_over_island: false,
             hover_glow_settling: false,
             transition_running: false,
@@ -3906,6 +3930,15 @@ mod tests {
                 },
                 FrameDriveMode::Stopped,
             ),
+            (
+                "collapsed Weather pill with media playing (ActiveOnly)",
+                FrameDriveInputs {
+                    media_playing: true,
+                    pill_shows_media: false,
+                    ..base_idle_inputs()
+                },
+                FrameDriveMode::Heartbeat,
+            ),
         ];
 
         for (label, inputs, expected) in cases {
@@ -3913,6 +3946,121 @@ mod tests {
                 decide_frame_drive(inputs),
                 expected,
                 "case `{label}` mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn visualizer_visibility_table_matches_all_scenarios() {
+        let cases = [
+            (
+                "collapsed ClockMedia with Bars",
+                FrameDriveInputs {
+                    media_playing: true,
+                    pill_shows_media: true,
+                    spectrum_enabled: true,
+                    ..base_idle_inputs()
+                },
+                true,
+                FrameDriveMode::Drive,
+            ),
+            (
+                "collapsed Weather mode with media playing",
+                FrameDriveInputs {
+                    media_playing: true,
+                    pill_shows_media: false,
+                    spectrum_enabled: true,
+                    ..base_idle_inputs()
+                },
+                false,
+                FrameDriveMode::Heartbeat,
+            ),
+            (
+                "collapsed ClockMedia with spectrum Off",
+                FrameDriveInputs {
+                    media_playing: true,
+                    pill_shows_media: true,
+                    spectrum_enabled: false,
+                    ..base_idle_inputs()
+                },
+                false,
+                FrameDriveMode::Heartbeat,
+            ),
+            (
+                "collapsed ClockMedia while lookup open",
+                FrameDriveInputs {
+                    media_playing: true,
+                    pill_shows_media: true,
+                    spectrum_enabled: true,
+                    lookup_open: true,
+                    ..base_idle_inputs()
+                },
+                false,
+                FrameDriveMode::Heartbeat,
+            ),
+            (
+                "expanded on TAB_MEDIA (even when pill is Weather)",
+                FrameDriveInputs {
+                    expanded: true,
+                    on_media_tab: true,
+                    media_playing: true,
+                    pill_shows_media: false,
+                    spectrum_enabled: true,
+                    ..base_idle_inputs()
+                },
+                true,
+                FrameDriveMode::Drive,
+            ),
+            (
+                "expanded on another tab (static/Off background)",
+                FrameDriveInputs {
+                    expanded: true,
+                    on_media_tab: false,
+                    media_playing: true,
+                    pill_shows_media: true,
+                    spectrum_enabled: true,
+                    animated_background: AnimatedBackground::Off,
+                    ..base_idle_inputs()
+                },
+                false,
+                FrameDriveMode::Stopped,
+            ),
+            (
+                "Always animated background on Weather pill with media playing",
+                FrameDriveInputs {
+                    media_playing: true,
+                    pill_shows_media: false,
+                    spectrum_enabled: true,
+                    animated_background: AnimatedBackground::Always,
+                    ..base_idle_inputs()
+                },
+                false,
+                FrameDriveMode::Drive,
+            ),
+            (
+                "Off animated background on Weather pill with media playing",
+                FrameDriveInputs {
+                    media_playing: true,
+                    pill_shows_media: false,
+                    spectrum_enabled: true,
+                    animated_background: AnimatedBackground::Off,
+                    ..base_idle_inputs()
+                },
+                false,
+                FrameDriveMode::Stopped,
+            ),
+        ];
+
+        for (label, inputs, exp_vis, exp_mode) in cases {
+            assert_eq!(
+                visualizer_visible(inputs),
+                exp_vis,
+                "visualizer_visible mismatch for `{label}`"
+            );
+            assert_eq!(
+                decide_frame_drive(inputs),
+                exp_mode,
+                "decide_frame_drive mismatch for `{label}`"
             );
         }
     }
