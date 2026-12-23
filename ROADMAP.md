@@ -7,7 +7,7 @@
 - [x] foreground-monitor positioning, dynamic idle sizing, `14` DIP default top-edge spacing (`10/14/18/24` presets), and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
-- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only in `FrameDriveMode::Drive`; `ActiveOnly` default freezes collapsed idle `Liquid Glass` onto a `1000 ms` static heartbeat measured at `0.0422%–0.1098%` avg CPU / `0.0776%–0.2433%` GPU, `Always` drives `0.9197%–0.9649%` avg CPU / `3.5580%–3.5937%` GPU, and static `MicaFrost` blocks `INFINITE` at `0.0359%–0.1826%` avg CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
+- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only in `FrameDriveMode::Drive`; when nothing is playing and `ActiveOnly` default is on, `Liquid Glass` freezes onto a `1000 ms` static heartbeat measured at `0.0276%–0.0465%` avg CPU / `0.0744%–0.0768%` GPU, playing media with a visible visualizer returns to about 50 fps (`1.5787%–1.6937%` avg CPU / `3.2309%–3.3193%` GPU, while `Weather` pill or `SPECTRUM: OFF` stays in `Heartbeat`), and static `MicaFrost` blocks `INFINITE` with one-shot `CLOCK_ROLLOVER_TIMER_ID` wakeups at `0.0138%–0.0255%` avg CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
 - [x] settings persistence
 - [x] per-user startup toggle
 - [x] notification-area tray menu and Explorer restart recovery
@@ -83,7 +83,7 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 - [ ] unplugged monitor tests (requires physical multi-display hardware)
 - [x] sleep/resume handler (`WM_POWERBROADCAST` suspend/resume recovery; physical hardware check pending)
 - [x] crash and module-failure isolation (`catch_unwind` worker boundary)
-- [x] reduce default `Liquid Glass` idle CPU via `AnimatedBackground::ActiveOnly` (`src/settings.rs`, `src/window.rs`, `src/main.rs`): collapsed idle drops from `0.9197%–0.9649%` avg CPU / `3.5580%–3.5937%` GPU (`3,103` frames in `60 s` under `Always`) to **`0.0422%–0.1098%` avg CPU / `0.0776%–0.2433%` GPU** (`60` static `1 Hz` heartbeat frames in `60 s` with `2 s` collapsed media polling in `ClockMedia`; `47.869–56.758 MiB` median Private Bytes; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
+- [x] reduce default `Liquid Glass` idle CPU via `AnimatedBackground::ActiveOnly` (`src/settings.rs`, `src/window.rs`, `src/main.rs`): collapsed idle drops from `0.9197%–0.9649%` avg CPU / `3.5580%–3.5937%` GPU (`3,103` frames in `60 s` under `Always`) to **`0.0276%–0.0465%` avg CPU / `0.0744%–0.0768%` GPU** (`60` static `1 Hz` heartbeat frames in `60 s`; `47.984–48.861 MiB` median Private Bytes; playing media with a visible visualizer returns to about 50 fps, while `SPECTRUM: OFF` or `Weather` mode stays in `Heartbeat`; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
 
 ## Phase 5: feature suite
 

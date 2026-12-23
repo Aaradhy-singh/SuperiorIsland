@@ -1,4 +1,4 @@
-# SuperiorIsland Idle Benchmarks
+# SuperiorIsland Idle Benchmarks (Round 4)
 
 Measured with [`scripts/measure-idle.ps1`](../scripts/measure-idle.ps1) against the final `target\release\superior-island.exe` (`v0.2.0`, unwind panics, `+crt-static`).
 
@@ -7,75 +7,90 @@ Measured with [`scripts/measure-idle.ps1`](../scripts/measure-idle.ps1) against 
 - **OS:** Microsoft Windows 11 Home Single Language (Build `26300`, `64-bit`)
 - **CPU:** `12th Gen Intel(R) Core(TM) i7-1255U` (`12` logical processors)
 - **GPU:** `Intel(R) Iris(R) Xe Graphics`
-- **Executable:** `target\release\superior-island.exe` (`2,188,800` bytes / `2.1 MiB`)
-- **SHA-256:** `DCA7D7441D5C4CF8D0BC06951A0FD50CAE902279A66F958D31E97A1F4B4B8418`
-- **Protocol:** Stop any running `superior-island` instance, park the cursor at `(640, 520)` away from the top-edge collapsed capsule before start and once per sample, warm up for `10 s`, then take `60` samples (`~1.0–1.35 s` per sample using actual elapsed `$dtWall`) of:
+- **Executable:** `target\release\superior-island.exe` (`2,189,824` bytes / `2.1 MiB`)
+- **SHA-256:** `BDEBE246202D6B6B93983CF2647140227718B8F3844D59408175BC28AA13125A`
+- **Protocol:** Stop any running `superior-island` instance, park the cursor at `(640, 520)` away from the top-edge collapsed capsule before start and once per sample, warm up for **`30 s`** (Run 1 kept in every table), then take `60` samples (`~1.0–1.35 s` per sample using actual elapsed `$dtWall`) of:
   - CPU%: `(delta_TotalProcessorTime / ($dtWall * 12)) * 100` (normalized by all 12 logical processors)
   - Primary memory: `PrivateMemorySize64` (Private Bytes median/peak) and `PeakPagedMemorySize64` (Peak Commit)
   - Working set (trim-affected): `WorkingSet64` (labeled trim-affected because OS page trimming and post-collapse `EmptyWorkingSet` alter resident working-set size without changing Private Bytes)
   - GPU%: sum of Windows performance counter `\GPU Engine(pid_<pid>*)\Utilization Percentage` across all active GPU engine instances for the process
-- **Frame counts:** Measured in separate `70 s` runs with `SUPERIORISLAND_FRAME_STATS=1` (`t = 10..70 s`, after the `10 s` warmup window), logging `%LOCALAPPDATA%\SuperiorIsland\frame-stats.txt` every `10 s` so diagnostic file writes do not alter idle benchmark CPU/memory numbers.
+- **Frame counts:** Measured separately with `SUPERIORISLAND_FRAME_STATS=1` (`t = 30..90 s` for Scenarios 1, 3, 4, 5 and `t = 30..330 s` for Scenario 2's 5-minute clock-rollover capture), logging `%LOCALAPPDATA%\SuperiorIsland\frame-stats.txt` every `10 s` so file writes do not perturb CPU/GPU runs.
 
 ---
 
-## Scenario 1: Default `ActiveOnly` (`Liquid Glass`, Fresh `settings.json`)
+## Scenario 1: `ActiveOnly` Default, Idle (`Liquid Glass`, Fresh `settings.json`)
 
-Measured with `%LOCALAPPDATA%\SuperiorIsland\settings.json` deleted prior to each run (`theme.effect = LiquidGlass`, `animated_background = ActiveOnly`, `pill_mode = ClockMedia`, `spectrum_style = Bars`, `reduced_motion = false`, `target_fps = 60`, privacy toggles off; verified via `--selftest`).
+Measured with `%LOCALAPPDATA%\SuperiorIsland\settings.json` deleted prior to each run (`theme.effect = LiquidGlass`, `animated_background = ActiveOnly`, `pill_mode = ClockMedia`, `spectrum_style = Bars`, `reduced_motion = false`, `target_fps = 60`, playback `Paused`; verified via `--selftest` and `--probe`).
 
 | Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Run 1 | `0.1098%` | `2.4111%` | `56.758` | `69.898` | `72.043` | `15.480` | `104.758` | `0.2433%` | `6.2578%` |
-| Run 2 | `0.0423%` | `0.5051%` | `47.869` | `48.703` | `48.773` | `72.154` | `72.516` | `0.0783%` | `0.1639%` |
-| Run 3 | `0.0422%` | `0.3799%` | `48.508` | `48.828` | `48.926` | `72.391` | `72.602` | `0.0776%` | `0.1505%` |
+| Run 1 | `0.0276%` | `0.3823%` | `48.861` | `48.977` | `49.008` | `74.189` | `74.258` | `0.0761%` | `0.1151%` |
+| Run 2 | `0.0361%` | `0.3847%` | `47.984` | `48.813` | `48.836` | `73.854` | `74.254` | `0.0768%` | `0.1408%` |
+| Run 3 | `0.0465%` | `0.3815%` | `48.242` | `48.887` | `49.078` | `73.879` | `74.320` | `0.0744%` | `0.1098%` |
 
-- **Frame counter (`t = 10.2..70.3 s`):** `60` frames presented (`+10` per `10 s`, `1.0 FPS`), `60` heartbeat ticks (`+10` per `10 s`), plus `20` startup/warmup frames (`9` heartbeat ticks) in `0..10.2 s`.
+- **Frame counter (`t = 30.2..90.2 s`):** `60` frames presented (`42 -> 102`, `+10` per `10 s`, `1.0 FPS`), `60` heartbeat ticks (`29 -> 89`), plus `42` frames / `29` heartbeat ticks during `0..30.2 s` warmup.
 
 ---
 
-## Scenario 2: `Always` (`Liquid Glass`, `animated_background = "always"`)
+## Scenario 2: Static Theme (`MicaFrost`), Pill `ClockMedia`, Idle (+ 5-Minute Clock Rollover Capture)
 
-Measured with `{"animated_background":"always","ui_version":6}` written BOM-free (defaults otherwise identical to Scenario 1; verified `animated_background: Always` via `--selftest`).
+Measured with `obsidian-interface` static palette (`theme.effect = MicaFrost`, `animated_background = ActiveOnly`, `pill_mode = ClockMedia`, `spectrum_style = Bars`, `weather_enabled = false`, playback `Paused`).
 
 | Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Run 1 | `0.9197%` | `1.3992%` | `48.273` | `48.910` | `49.012` | `72.449` | `72.793` | `3.5580%` | `4.1104%` |
-| Run 2 | `0.9649%` | `1.6501%` | `48.629` | `48.863` | `48.906` | `72.598` | `72.680` | `3.5640%` | `3.8707%` |
-| Run 3 | `0.9400%` | `1.6645%` | `48.277` | `48.523` | `48.879` | `72.486` | `72.715` | `3.5937%` | `3.8914%` |
+| Run 1 | `0.0138%` | `0.2568%` | `47.406` | `47.844` | `48.309` | `71.605` | `72.016` | `0.0012%` | `0.0720%` |
+| Run 2 | `0.0255%` | `0.5062%` | `47.621` | `48.422` | `48.645` | `73.039` | `73.109` | `0.0013%` | `0.0759%` |
+| Run 3 | `0.0149%` | `0.2578%` | `47.547` | `48.008` | `48.609` | `71.891` | `71.902` | `0.0015%` | `0.0891%` |
 
-- **Frame counter (`t = 10.2..70.3 s`):** `3,103` frames presented (`+505` to `+560` per `10 s`, `~51.6 FPS`), `0` heartbeat ticks, plus `516` frames in `0..10.2 s`.
+- **5-minute frame counter (`t = 30.2..330.4 s`, `300.2 s` window after `30 s` warmup):** **`5` frames presented (`12 -> 17`: `+1` every 60 s at `t=90.3 s`, `150.3 s`, `210.4 s`, `270.4 s`, and `330.4 s`), following `+1` at the `t=30.2 s` boundary (`11 -> 12`), `0` heartbeat ticks across all `330.4 s`** (`>= 5` verified).
 
 ---
 
-## Scenario 3: `MicaFrost` (`settings.json`)
+## Scenario 3: `ActiveOnly`, Media Playing, Spectrum `Bars`, Pill `ClockMedia`
 
-Measured with saved `%LOCALAPPDATA%\SuperiorIsland\settings.json` (`theme.effect = MicaFrost`, `animated_background = ActiveOnly`, `pill_mode = Weather`, `weather_enabled = true`, `weather_city = "Delhi"`, `clipboard_enabled = true`, `clipboard_images_enabled = true`, `bluetooth_enabled = true`).
+Measured with `theme.effect = LiquidGlass`, `animated_background = ActiveOnly`, `pill_mode = ClockMedia`, `spectrum_style = Bars`, while media playback is `Playing` (`--probe` verified). Runs 1–3 were captured during live `Comet` web playback; the uninterrupted `60 s` frame-stats run used a looped silent local WAV via `Windows.Media.Playback.MediaPlayer` (`Volume = 0.0`).
 
 | Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Run 1 | `0.1826%` | `3.2872%` | `64.844` | `73.934` | `74.156` | `15.793` | `103.711` | `0.4538%` | `5.7042%` |
-| Run 2 | `0.0359%` | `0.3808%` | `49.551` | `49.664` | `49.730` | `76.969` | `77.406` | `0.0000%` | `0.0000%` |
-| Run 3 | `0.0935%` | `0.8746%` | `49.422` | `49.672` | `49.703` | `76.914` | `77.391` | `0.0000%` | `0.0000%` |
+| Run 1 | `1.5787%` | `2.4058%` | `50.895` | `51.598` | `51.664` | `76.711` | `77.152` | `3.2828%` | `3.5663%` |
+| Run 2 | `1.6839%` | `2.2831%` | `50.746` | `51.031` | `51.723` | `77.145` | `77.211` | `3.3193%` | `3.6656%` |
+| Run 3 | `1.6937%` | `2.2752%` | `50.570` | `51.477` | `51.668` | `76.648` | `77.320` | `3.2309%` | `3.5659%` |
 
-- **Frame counter (`t = 10.4..70.4 s`):** `1` frame presented (`13 -> 14` on the `60 s` weather refresh wakeup), `0` heartbeat ticks.
+- **Frame counter (`t = 30.2..90.3 s`):** **`3,064` frames presented (`1447 -> 4511`, `+509` to `+513` per `10 s`, `51.0 FPS`)**, `heartbeat_ticks` stopped at `2` during `0..10.2 s` once the initial `2000 ms` poll entered `Drive`. (For comparison, Round 3 `Always` without WASAPI audio capture ran `3,103` frames/60 s at `~51.6 FPS` and `0.9197%–0.9649%` CPU.)
 
 ---
 
-## Scenario 4: `ActiveOnly` with Media Playing While Collapsed
+## Scenario 4: `ActiveOnly`, Media Playing, Spectrum `Off`, Pill `ClockMedia`
 
-Measured with fresh default `settings.json` (`theme.effect = LiquidGlass`, `animated_background = ActiveOnly`, `pill_mode = ClockMedia`, `spectrum_style = Bars`) while a looped silent local PCM `.wav` stream (`Volume = 0.0`) plays through WinRT `Windows.Media.Playback.MediaPlayer`, verified via `--probe` (`availability: Ready, playback: Playing`). Because `spectrum_style = Bars` is active in `ClockMedia` mode, the collapsed `2 s` heartbeat media poll detects `Playing` and switches to `FrameDriveMode::Drive`.
+Measured with `theme.effect = LiquidGlass`, `animated_background = ActiveOnly`, `pill_mode = ClockMedia`, `spectrum_style = Off` during live `Comet` (`Playing`) playback (`visualizer_visible == false` -> stays in `Heartbeat`).
 
 | Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Run 1 | `0.8715%` | `1.4073%` | `48.551` | `48.859` | `49.238` | `73.332` | `73.445` | `3.5387%` | `3.8138%` |
-| Run 2 | `0.8041%` | `1.5365%` | `48.293` | `48.801` | `49.211` | `72.805` | `72.840` | `3.5670%` | `3.8870%` |
-| Run 3 | `0.7872%` | `1.5154%` | `48.527` | `49.141` | `49.168` | `73.039` | `73.270` | `3.5474%` | `3.8071%` |
+| Run 1 | `0.0673%` | `0.5057%` | `49.617` | `50.363` | `50.363` | `75.340` | `75.598` | `0.0612%` | `0.1686%` |
+| Run 2 | `0.0633%` | `0.5054%` | `49.756` | `50.129` | `50.215` | `75.574` | `75.727` | `0.0593%` | `0.1838%` |
+| Run 3 | `0.0737%` | `0.6333%` | `49.713` | `50.301` | `50.320` | `75.621` | `75.898` | `0.0605%` | `0.1662%` |
 
-- **Frame counter (`t = 10.2..70.2 s`):** `heartbeat_ticks` stopped at `2` during `0..10.2 s` (right when the initial `2000 ms` `MEDIA_COLLAPSED_POLL_MS` check detected `Playing`), then presented **`2,991` frames (`+478` to `+510` per `10 s`, `~49.9 FPS`)** with `0` additional heartbeat ticks across `10.2..70.2 s`.
+- **Frame counter (`t = 30.6..90.7 s`):** **`76` frames presented (`42 -> 118`)**, `60` heartbeat ticks (`29 -> 89`), `~1.27 FPS` (`+10` baseline heartbeat frames per `10 s`, plus `+8` event-driven frames in `t=70..90 s` when live track state updates fired `WM_PROVIDER_UPDATED` on `2 s` polls and immediately returned to `Heartbeat`).
+
+---
+
+## Scenario 5: `ActiveOnly`, Media Playing, Spectrum `Bars`, Pill `Weather` Mode
+
+Measured with `theme.effect = LiquidGlass`, `animated_background = ActiveOnly`, `pill_mode = Weather`, `spectrum_style = Bars`, `weather_enabled = false` during live `Comet` (`Playing`) playback (`visualizer_visible == false` -> stays in `Heartbeat`).
+
+| Run | Avg CPU (%) | Peak CPU (%) | Median Private (MiB) | Peak Private (MiB) | Peak Commit (MiB) | Median WS [trim-affected] (MiB) | Peak WS [trim-affected] (MiB) | Avg GPU (%) | Peak GPU (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Run 1 | `0.0506%` | `0.5075%` | `48.969` | `49.129` | `49.203` | `72.875` | `73.016` | `0.0484%` | `0.0869%` |
+| Run 2 | `0.0611%` | `0.5061%` | `48.508` | `48.711` | `48.734` | `72.598` | `72.652` | `0.0533%` | `0.0986%` |
+| Run 3 | `0.0484%` | `0.5068%` | `48.465` | `48.840` | `48.949` | `72.813` | `72.871` | `0.0527%` | `0.0979%` |
+
+- **Frame counter (`t = 30.5..90.6 s`):** **`60` frames presented (`40 -> 100`, `+10` per `10 s`, `1.0 FPS`)**, `60` heartbeat ticks (`29 -> 89`).
 
 ---
 
 ## Summary & Notes
 
-- **Idle reduction (`Always` -> `ActiveOnly` default):** Freezing the animated `Liquid Glass` shader while collapsed and idle drops 60-second idle averages from `0.9197%–0.9649%` CPU and `3.5580%–3.5937%` GPU (`3,103` frames/60 s) down to **`0.0422%–0.1098%` CPU and `0.0776%–0.2433%` GPU** (`60` static `1 Hz` heartbeat frames/60 s), while `MicaFrost` idle Run 2–3 measured `0.0359%–0.0935%` CPU and `0.0000%` GPU (`1` frame/60 s; Run 1 saw `0.1826%` CPU / `0.4538%` GPU during startup settling/trim).
-- **Memory figures:** Steady-state **Private Bytes** stayed around `47.869–56.758 MiB` (`47.775–49.551 MiB` in Scenarios 2, 4, and settled Scenario 3; Run 1 bursts peaked at `69.898–74.156 MiB` commit). Resident Working Set (`15.480–76.969 MiB` median, `104.758 MiB` peak) fluctuates due to OS memory-manager trimming and post-collapse `EmptyWorkingSet` ([`src/window.rs`](../src/window.rs)), so Private Bytes is the reliable memory metric.
-- **Binary size:** Compiling with Rust default `panic = "unwind"` (so `std::panic::catch_unwind` works across workers and FFI callbacks) plus `+crt-static` and Round 3 hardening yields `2,188,800` bytes (`2.1 MiB`), compared to `1,608,192` bytes (`1.5 MiB`) prior to `v0.2.0`.
+- **Visualizer gating (`visualizer_visible`):** Even when media is actively playing, setting `spectrum_style = Off` (Scenario 4: `0.0633%–0.0737%` avg CPU, `0.0593%–0.0612%` GPU, `76` frames/60 s) or switching to a non-visualizer collapsed pill mode like `Weather` with `Bars` still configured (Scenario 5: `0.0484%–0.0611%` avg CPU, `0.0484%–0.0533%` GPU, `60` frames/60 s) remains in `1 Hz` `Heartbeat` instead of driving `~51 FPS` (`1.5787%–1.6937%` CPU, `3.2309%–3.3193%` GPU, `3,064` frames/60 s).
+- **`Stopped` clock rollover:** Static `MicaFrost` idle measured `0.0138%–0.0255%` avg CPU and `0.0012%–0.0015%` avg GPU across three `60 s` runs while waking once per minute boundary (`5` frames over `300.2 s` in `ClockMedia` mode via `CLOCK_ROLLOVER_TIMER_ID`, `0` heartbeat ticks).
+- **Memory figures:** Steady-state **Private Bytes** stayed at `47.406–50.895 MiB` across Scenarios 1–5 (`48.309–51.723 MiB` peak commit). Resident Working Set (`71.605–77.145 MiB` median, `77.320 MiB` peak) is labeled trim-affected due to OS memory-manager trimming and post-collapse `EmptyWorkingSet` ([`src/window.rs`](../src/window.rs)).
+- **Binary size:** `target\release\superior-island.exe` is `2,189,824` bytes (`2.1 MiB`) with default unwind panics and `+crt-static`.
