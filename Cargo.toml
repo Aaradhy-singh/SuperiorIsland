@@ -3,12 +3,18 @@ name = "superior-island"
 version = "0.3.0"
 edition = "2024"
 license = "MIT"
-description = "A smooth, privacy-first Dynamic Island for Windows"
+description = "A smooth, privacy-first Dynamic Island overlay for Windows, Linux, and macOS"
 repository = "https://github.com/Aaradhy-singh/SuperiorIsland"
 
+[workspace]
+members = ["crates/superior-core"]
+
 [dependencies]
+superior-core = { path = "crates/superior-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
 windows-core = "0.58"
 windows = { version = "0.58", features = [
     "implement",

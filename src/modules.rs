@@ -1,106 +1,18 @@
 use crate::settings::Settings;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+pub(crate) use superior_core::panic_log::MAX_PANIC_LOG_BYTES;
+pub(crate) use superior_core::panic_log::{
+    append_bounded_log, append_bounded_panic_log, install_panic_hook,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const MAX_WATCHDOG_RESTARTS: u32 = 3;
-pub(crate) const MAX_PANIC_LOG_BYTES: usize = 256 * 1024;
-static PANIC_LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
-
-pub(crate) fn install_panic_hook() {
-    PANIC_HOOK_INSTALLED.get_or_init(|| {
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
-                *s
-            } else if let Some(s) = info.payload().downcast_ref::<String>() {
-                s.as_str()
-            } else {
-                "unknown panic"
-            };
-            let clean_msg: String = msg
-                .chars()
-                .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
-                .take(300)
-                .collect();
-            let loc = info
-                .location()
-                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-                .unwrap_or_else(|| "unknown".to_owned());
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let line = format!("[{ts}] {loc}: {clean_msg}\n");
-            let log_path = Settings::dir().join("panic.log");
-            append_bounded_panic_log(&log_path, &line);
-            prev(info);
-        }));
-    });
-}
-
-pub(crate) fn append_bounded_panic_log(path: &Path, line: &str) {
-    append_bounded_log(path, line, MAX_PANIC_LOG_BYTES);
-}
-
-pub(crate) fn append_bounded_log(path: &Path, line: &str, max_bytes: usize) {
-    let _guard = PANIC_LOG_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let entry = if line.len() > max_bytes {
-        let mut end = max_bytes.saturating_sub(1);
-        while end > 0 && !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}\n", &line[..end])
-    } else {
-        line.to_owned()
-    };
-
-    let cur_len = fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
-    if cur_len + entry.len() <= max_bytes {
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = file.write_all(entry.as_bytes());
-        }
-        return;
-    }
-
-    let existing = fs::read(path).unwrap_or_default();
-    let max_keep = max_bytes.saturating_sub(entry.len());
-    let tail_start = if existing.len() > max_keep {
-        let raw_start = existing.len() - max_keep;
-        existing[raw_start..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map(|rel| raw_start + rel + 1)
-            .unwrap_or_else(|| {
-                let mut pos = raw_start;
-                while pos < existing.len() && (existing[pos] & 0b1100_0000) == 0b1000_0000 {
-                    pos += 1;
-                }
-                pos
-            })
-    } else {
-        0
-    };
-    if let Ok(mut file) = fs::File::create(path) {
-        let _ = file.write_all(&existing[tail_start..]);
-        let _ = file.write_all(entry.as_bytes());
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProviderHealthState {

@@ -1,102 +1,186 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
+#[cfg(target_os = "windows")]
 mod agents;
+#[cfg(target_os = "windows")]
 mod audio;
+#[cfg(target_os = "windows")]
 mod backdrop;
+#[cfg(target_os = "windows")]
 mod bluetooth;
+#[cfg(target_os = "windows")]
 mod brightness;
+#[cfg(target_os = "windows")]
 mod calendar;
+#[cfg(target_os = "windows")]
 mod capture;
+#[cfg(target_os = "windows")]
 mod clipboard;
+#[cfg(target_os = "windows")]
 mod controls;
+#[cfg(target_os = "windows")]
 mod dnd;
+#[cfg(target_os = "windows")]
 mod gpu;
+#[cfg(target_os = "windows")]
 mod hotkey;
+#[cfg(target_os = "windows")]
 mod i18n;
+#[cfg(target_os = "windows")]
 mod icons;
+#[cfg(target_os = "windows")]
 mod launcher;
+#[cfg(target_os = "windows")]
 mod lookup;
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod lyrics;
+#[cfg(target_os = "windows")]
 mod media;
+#[cfg(target_os = "windows")]
 mod modules;
+#[cfg(target_os = "windows")]
 mod net;
+#[cfg(target_os = "windows")]
 mod notifications;
+#[cfg(target_os = "windows")]
 mod privacy;
+#[cfg(target_os = "windows")]
 mod qr;
+#[cfg(target_os = "windows")]
 mod render;
+#[cfg(target_os = "windows")]
 mod settings;
+#[cfg(target_os = "windows")]
 mod shelf;
+#[cfg(target_os = "windows")]
 mod spectrum;
+#[cfg(target_os = "windows")]
 mod startup;
+#[cfg(target_os = "windows")]
 mod state;
+#[cfg(target_os = "windows")]
 mod system;
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tasks;
+#[cfg(target_os = "windows")]
 mod theme;
+#[cfg(target_os = "windows")]
 mod timer;
+#[cfg(target_os = "windows")]
 mod tools;
+#[cfg(target_os = "windows")]
 mod tray;
+#[cfg(target_os = "windows")]
 mod ui;
+#[cfg(target_os = "windows")]
 mod weather;
+#[cfg(target_os = "windows")]
 mod window;
 
+#[cfg(target_os = "windows")]
 use agents::sample_local_agents;
+#[cfg(target_os = "windows")]
 use audio::{AudioClient, AudioSnapshot};
+#[cfg(target_os = "windows")]
 use backdrop::BackdropManager;
+#[cfg(target_os = "windows")]
 use bluetooth::BluetoothClient;
+#[cfg(target_os = "windows")]
 use brightness::BrightnessClient;
+#[cfg(target_os = "windows")]
 use clipboard::ClipboardClient;
+#[cfg(target_os = "windows")]
 use controls::ControlsClient;
+#[cfg(target_os = "windows")]
 use gpu::{GpuCompositor, ShaderBmpSpec, render_shader_bmp};
+#[cfg(target_os = "windows")]
 pub(crate) use hotkey::*;
+#[cfg(target_os = "windows")]
 use icons::IconCache;
+#[cfg(target_os = "windows")]
 use launcher::search_targets;
+#[cfg(target_os = "windows")]
 use lookup::LookupClient;
+#[cfg(target_os = "windows")]
 use media::{Availability, MediaClient, MediaSnapshot, PlaybackState};
+#[cfg(target_os = "windows")]
 use modules::with_watchdog;
+#[cfg(target_os = "windows")]
 use notifications::NotificationClient;
+#[cfg(target_os = "windows")]
 use privacy::{PrivacyClient, read_lock_keys};
+#[cfg(target_os = "windows")]
 use render::{adaptive_frame_interval_ms, render_to_bmp};
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 use render::{colorref, rgb_from_colorref, scale_for_dpi};
+#[cfg(target_os = "windows")]
 use settings::{
     AccentMode, CollapsedPillMode, MonitorFollowMode, OverlayShape, SCALE_PRESETS, Settings,
 };
+#[cfg(target_os = "windows")]
 use shelf::{MAX_SHELF_ITEMS, ShelfItem};
+#[cfg(target_os = "windows")]
 use spectrum::SpectrumClient;
+#[cfg(target_os = "windows")]
 pub(crate) use state::*;
+#[cfg(target_os = "windows")]
 use std::mem::size_of;
+#[cfg(target_os = "windows")]
 use std::path::PathBuf;
+#[cfg(target_os = "windows")]
 use std::sync::Mutex;
+#[cfg(target_os = "windows")]
 use std::sync::atomic::Ordering;
+#[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
+#[cfg(target_os = "windows")]
 use system::{BatteryStatus, SystemClient};
+#[cfg(target_os = "windows")]
 use timer::FocusPhase;
+#[cfg(target_os = "windows")]
 pub(crate) use tray::*;
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 use ui::paint_layered_overlay;
+#[cfg(target_os = "windows")]
 use ui::{
     ExpandedSnapshots, effective_theme, paint_layered_overlay_with_snaps,
     paint_overlay_surface_with_snaps,
 };
+#[cfg(target_os = "windows")]
 use weather::{WeatherClient, WeatherSnapshot, WeatherStatus};
+#[cfg(target_os = "windows")]
 pub(crate) use window::*;
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::*;
+#[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::*;
+#[cfg(target_os = "windows")]
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, RemoveClipboardFormatListener,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+#[cfg(target_os = "windows")]
 use windows::Win32::System::RemoteDesktop::*;
+#[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, WaitForSingleObjectEx};
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::Accessibility::*;
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::HiDpi::*;
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::Shell::DragAcceptFiles;
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::*;
+#[cfg(target_os = "windows")]
 use windows::core::*;
 
+#[cfg(target_os = "windows")]
 fn selftest() {
     println!("SuperiorIsland self-test");
     println!("Settings: {:?}", Settings::load());
@@ -107,6 +191,7 @@ fn selftest() {
     println!("RESULT: self-test completed");
 }
 
+#[cfg(target_os = "windows")]
 fn probe() {
     println!("SuperiorIsland live Windows provider probe");
     let primary_monitor =
@@ -179,6 +264,7 @@ fn probe() {
     println!("RESULT: probe completed");
 }
 
+#[cfg(target_os = "windows")]
 fn render_preview_bmp(
     path: &std::path::Path,
     width_dip: i32,
@@ -191,6 +277,7 @@ fn render_preview_bmp(
     render_preview_bmp_with_snaps(path, width_dip, height_dip, dpi, expanded, settings, &snaps)
 }
 
+#[cfg(target_os = "windows")]
 fn render_preview_bmp_with_snaps(
     path: &std::path::Path,
     width_dip: i32,
@@ -226,6 +313,7 @@ fn render_preview_bmp_with_snaps(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "windows")]
 fn screenshot_selftest(out_dir: &str) {
     let dir = PathBuf::from(out_dir);
     let _ = std::fs::create_dir_all(&dir);
@@ -468,7 +556,8 @@ fn screenshot_selftest(out_dir: &str) {
     }
 }
 
-fn main() {
+#[cfg(target_os = "windows")]
+fn platform_main() {
     modules::install_panic_hook();
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.iter().any(|arg| arg == "--selftest") {
@@ -976,7 +1065,29 @@ fn main() {
     let _ = feature_modules;
 }
 
-#[cfg(test)]
+#[cfg(not(target_os = "windows"))]
+fn platform_main() {
+    superior_core::panic_log::install_panic_hook();
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|arg| arg == "--selftest") {
+        println!("SuperiorIsland self-test");
+        println!(
+            "Settings dir: {}",
+            superior_core::settings::Settings::dir().display()
+        );
+        println!("RESULT: self-test completed");
+        return;
+    }
+    eprintln!(
+        "SuperiorIsland non-Windows shell wiring in progress (run with --selftest or use superior-linux/superior-macos crates)."
+    );
+}
+
+fn main() {
+    platform_main();
+}
+
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::{
         ACTIVE_TAB, COLLAPSED_HEIGHT, COLLAPSED_WIDTH, EXPANDED_HEIGHT, EXPANDED_WIDTH,
