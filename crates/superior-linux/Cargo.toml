@@ -1,0 +1,15 @@
+[package]
+name = "superior-linux"
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+description = "Linux Wayland/X11 + wgpu + D-Bus/MPRIS/PipeWire/sysfs shell for SuperiorIsland"
+
+[dependencies]
+superior-core = { path = "../superior-core" }
+superior-wgpu = { path = "../superior-wgpu" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+zbus = "5"

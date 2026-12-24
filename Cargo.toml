@@ -10,6 +10,7 @@ repository = "https://github.com/Aaradhy-singh/SuperiorIsland"
 members = [
     "crates/superior-core",
     "crates/superior-wgpu",
+    "crates/superior-linux",
 ]
 
 [dependencies]
