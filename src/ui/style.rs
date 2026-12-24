@@ -1,4 +1,6 @@
+use super::ExpandedSnapshots;
 use super::common::{draw_button, draw_icon_label_pill};
+use crate::notifications::NotificationAccess;
 use crate::render::{DrawSurface, VectorIcon};
 use crate::settings::{
     AccentMode, AnimatedBackground, BackdropMaterial, MonitorFollowMode, Settings, SpectrumStyle,
@@ -8,22 +10,23 @@ use crate::{
     PREFS_FOLLOW_BUTTON, PREFS_LANG_BUTTON, PREFS_MOTION_BUTTON, PREFS_OFFSET_LEFT_BUTTON,
     PREFS_OFFSET_RIGHT_BUTTON, PREFS_SHELF_PERSIST_BUTTON, PREFS_WEEKDAY_BUTTON, SCALE_PRESETS,
     SETTINGS_SAVE_ERROR, SHELL_EDGE_BUTTON, SHELL_FOCUS_BUTTON, SHELL_HIDE_NOW_BUTTON,
-    SHELL_HOVER_BUTTON, SHELL_PILL_MODE_BUTTON, SHELL_QUIT_NOW_BUTTON, SHELL_REMOVE_STARTUP_BUTTON,
-    SHELL_SLIM_MAX_BUTTON, SHELL_TOP_GAP_BUTTON, STARTUP_SETTING_ERROR, STYLE_ACCENT_MODE_BUTTON,
-    STYLE_ANIM_BUTTON, STYLE_BACKDROP_BUTTON, STYLE_COLORS_BUTTON, STYLE_CUSTOM_ACCENT_BUTTON,
-    STYLE_DND_BUTTON, STYLE_FULLSCREEN_BUTTON, STYLE_GAME_HUD_BUTTON, STYLE_OPTIONS_BUTTON,
-    STYLE_PAGE, STYLE_PAGE_COLORS, STYLE_PAGE_OPTIONS, STYLE_PAGE_PREFS, STYLE_PAGE_SHELL,
-    STYLE_PREFS_BUTTON, STYLE_SHAPE_BUTTON, STYLE_SHELL_BUTTON, STYLE_SOUND_BUTTON,
-    STYLE_SPECTRUM_BUTTON, STYLE_STARTUP_BUTTON, STYLE_THEME_SCROLL_PX, STYLE_WEATHER_BUTTON,
-    THEME_CARD_H, THEME_CARD_STRIDE_X, THEME_CARD_STRIDE_Y, THEME_CARD_W, THEME_GRID_COLS,
-    THEME_VIEWPORT_BOTTOM, THEME_VIEWPORT_TOP, effective_pill_mode, i18n, is_cursor_hovering,
-    max_theme_scroll_px, theme,
+    SHELL_HOVER_BUTTON, SHELL_NOTIF_BUTTON, SHELL_PILL_MODE_BUTTON, SHELL_QUIT_NOW_BUTTON,
+    SHELL_REMOVE_STARTUP_BUTTON, SHELL_SLIM_MAX_BUTTON, SHELL_TOP_GAP_BUTTON,
+    STARTUP_SETTING_ERROR, STYLE_ACCENT_MODE_BUTTON, STYLE_ANIM_BUTTON, STYLE_BACKDROP_BUTTON,
+    STYLE_COLORS_BUTTON, STYLE_CUSTOM_ACCENT_BUTTON, STYLE_DND_BUTTON, STYLE_FULLSCREEN_BUTTON,
+    STYLE_GAME_HUD_BUTTON, STYLE_OPTIONS_BUTTON, STYLE_PAGE, STYLE_PAGE_COLORS, STYLE_PAGE_OPTIONS,
+    STYLE_PAGE_PREFS, STYLE_PAGE_SHELL, STYLE_PREFS_BUTTON, STYLE_SHAPE_BUTTON, STYLE_SHELL_BUTTON,
+    STYLE_SOUND_BUTTON, STYLE_SPECTRUM_BUTTON, STYLE_STARTUP_BUTTON, STYLE_THEME_SCROLL_PX,
+    STYLE_WEATHER_BUTTON, THEME_CARD_H, THEME_CARD_STRIDE_X, THEME_CARD_STRIDE_Y, THEME_CARD_W,
+    THEME_GRID_COLS, THEME_VIEWPORT_BOTTOM, THEME_VIEWPORT_TOP, effective_pill_mode, i18n,
+    is_cursor_hovering, max_theme_scroll_px, theme,
 };
 use std::sync::atomic::Ordering;
 
 pub(crate) fn paint_settings_tab(
     surface: &mut DrawSurface<'_>,
     settings: &Settings,
+    snaps: &ExpandedSnapshots,
     strings: &i18n::Strings,
     theme: theme::Theme,
 ) {
@@ -399,6 +402,25 @@ pub(crate) fn paint_settings_tab(
             SHELL_FOCUS_BUTTON,
             theme,
             settings.focus_mode,
+        );
+        let notif_label = match snaps.notifications.access {
+            NotificationAccess::RequiresPackageIdentity => "NOTIF: MSIX ID",
+            NotificationAccess::PermissionDenied => "NOTIF: DENIED",
+            NotificationAccess::Unavailable => "NOTIF: N/A OS",
+            NotificationAccess::Allowed | NotificationAccess::Disabled => {
+                if settings.notifications_enabled {
+                    "NOTIFS: ON"
+                } else {
+                    "NOTIFS: OFF"
+                }
+            }
+        };
+        draw_button(
+            surface,
+            notif_label,
+            SHELL_NOTIF_BUTTON,
+            theme,
+            settings.notifications_enabled,
         );
         draw_button(surface, "HIDE PILL", SHELL_HIDE_NOW_BUTTON, theme, false);
         draw_icon_label_pill(

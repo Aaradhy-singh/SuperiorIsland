@@ -773,6 +773,12 @@ fn platform_main() {
         let (privacy_client, _privacy_worker) =
             PrivacyClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = PRIVACY.set(privacy_client);
+        let (notif_client, _notif_worker) = NotificationClient::start_with_notify(
+            settings.notifications_enabled,
+            notify_hwnd,
+            WM_PROVIDER_UPDATED,
+        );
+        let _ = NOTIFICATIONS.set(notif_client);
         let (icon_cache, _icon_worker) =
             IconCache::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = ICON_CACHE.set(icon_cache);
@@ -1050,6 +1056,9 @@ fn platform_main() {
         }
         if let Some(privacy) = PRIVACY.get() {
             privacy.shutdown();
+        }
+        if let Some(notifs) = NOTIFICATIONS.get() {
+            notifs.shutdown();
         }
         if let Some(holder) = GPU_COMPOSITOR.get()
             && let Ok(mut guard) = holder.lock()

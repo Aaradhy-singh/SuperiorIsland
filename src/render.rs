@@ -274,6 +274,7 @@ const fn fluent_glyph_for(icon: VectorIcon) -> Option<u16> {
         VectorIcon::TabSystem => Some(0xE9D9),
         VectorIcon::TabPlan => Some(0xE787),
         VectorIcon::TabShelf => Some(0xE8B7),
+        VectorIcon::Bell => Some(0xEA8F),
         VectorIcon::LapFlag | VectorIcon::Startup => None,
     }
 }
@@ -533,6 +534,7 @@ pub enum VectorIcon {
     TabPlan,
     TabShelf,
     TabStyle,
+    Bell,
 }
 
 pub enum DrawSurface<'a> {
@@ -2846,6 +2848,28 @@ impl DrawSurface<'_> {
                     rgb,
                     alpha,
                 );
+            }
+            VectorIcon::Bell => {
+                self.draw_rounded_rect_f(
+                    cx - r * 0.42,
+                    cy - r * 0.48,
+                    r * 0.84,
+                    r * 0.78,
+                    r * 0.36,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.draw_line_alpha(
+                    cx - r * 0.56,
+                    cy + r * 0.30,
+                    cx + r * 0.56,
+                    cy + r * 0.30,
+                    s,
+                    rgb,
+                    alpha,
+                );
+                self.fill_circle_alpha(cx, cy + r * 0.48, (r * 0.16).max(1.4), rgb, alpha);
             }
         }
     }

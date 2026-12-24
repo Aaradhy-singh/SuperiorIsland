@@ -629,7 +629,7 @@ pub(crate) fn paint_overlay_surface_with_snaps(
         TAB_PLAN => paint_plan_tab(surface, settings, snaps, strings, theme),
         TAB_TOOLS => paint_tools_tab(surface, snaps, strings, theme),
         TAB_SHELF => paint_shelf_tab(surface, settings, snaps, strings, theme),
-        TAB_SETTINGS => paint_settings_tab(surface, settings, strings, theme),
+        TAB_SETTINGS => paint_settings_tab(surface, settings, snaps, strings, theme),
         _ => {
             ACTIVE_TAB.store(TAB_MEDIA, Ordering::SeqCst);
         }

@@ -6,10 +6,10 @@ use crate::weather::WeatherStatus;
 use crate::{
     AUDIO_ALERT_ACTIVE, AUDIO_ALERT_TEXT, Availability, BT_ALERT_ACTIVE, BT_ALERT_TEXT,
     FOCUS_RECAP_ACTIVE, FOCUS_RECAP_TEXT, FocusPhase, LOOKUP_UI_OPEN, MAXIMIZED_SLIM,
-    PlaybackState, SLIM_COLLAPSED_WIDTH, SPRING_RIG, TIMER_MODE, TIMER_MODE_POMODORO,
-    TIMER_MODE_STOPWATCH, calendar, countdown_status, effective_pill_mode, format_network_rate,
-    format_stopwatch, format_timer, i18n, media_title, stopwatch_status, theme, truncate_text,
-    weather, with_pomodoro,
+    NOTIF_ALERT_ACTIVE, NOTIF_ALERT_DATA, PlaybackState, SLIM_COLLAPSED_WIDTH, SPRING_RIG,
+    TIMER_MODE, TIMER_MODE_POMODORO, TIMER_MODE_STOPWATCH, calendar, countdown_status,
+    effective_pill_mode, format_network_rate, format_stopwatch, format_timer, i18n, media_title,
+    stopwatch_status, theme, truncate_text, weather, with_pomodoro,
 };
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -24,6 +24,30 @@ pub(crate) fn paint_collapsed_overlay(
     strings: &i18n::Strings,
 ) {
     if !LOOKUP_UI_OPEN.load(Ordering::SeqCst) {
+        if !(settings.slim_on_maximized && MAXIMIZED_SLIM.load(Ordering::SeqCst))
+            && NOTIF_ALERT_ACTIVE.load(Ordering::SeqCst)
+            && let Some(banner) = NOTIF_ALERT_DATA
+                .get()
+                .and_then(|m| m.lock().ok().and_then(|g| g.clone()))
+        {
+            surface.fill_circle_alpha(22.0, 21.0, 12.0, theme.accent, 0.20);
+            surface.draw_icon(VectorIcon::Bell, 22.0, 21.0, 15.0, theme.accent, 0.98);
+            let title = banner.banner_title();
+            let sub = banner.banner_subtitle();
+            let has_sub = !sub.is_empty() && sub != title;
+            let text_w = (width_dip - 92).max(110);
+            if has_sub {
+                surface.draw_text(&truncate_text(&title, 26), 40, 5, text_w, theme.text, true);
+                surface.draw_caption(&truncate_text(&sub, 34), 40, 22, text_w, theme.muted);
+            } else {
+                surface.draw_text(&truncate_text(&title, 26), 40, 12, text_w, theme.text, true);
+            }
+            let badge_x = (width_dip - 48) as f32;
+            surface.fill_rounded_rect_f(badge_x, 12.0, 36.0, 18.0, 9.0, theme.accent, 0.22);
+            surface.draw_rounded_rect_f(badge_x, 12.0, 36.0, 18.0, 9.0, 1.0, theme.accent, 0.55);
+            surface.draw_caption_centered("NEW", badge_x as i32, 13, 36, 16, theme.accent);
+            return;
+        }
         match effective_pill_mode(settings) {
             CollapsedPillMode::Telemetry => {
                 let cpu = snaps.system.cpu_percent.unwrap_or(0);

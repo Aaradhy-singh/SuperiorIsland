@@ -10,6 +10,7 @@ use crate::gpu::{
 use crate::launcher::{execute_target, search_targets};
 use crate::lookup::LookupStatus;
 use crate::media::{MediaSnapshot, PlaybackState, TransportAction, ensure_contrast_against_bg};
+use crate::notifications::{AppNotification, NotificationAccess, has_package_identity};
 use crate::render::{
     Renderer, adaptive_frame_interval_ms, colorref, rgb_from_colorref, scale_for_dpi,
 };
@@ -1978,6 +1979,83 @@ pub(crate) fn check_bt_alert(hwnd: HWND) {
     }
 }
 
+pub(crate) fn show_pill_notification_banner(
+    hwnd: HWND,
+    id: u32,
+    app: &str,
+    title: &str,
+    body: &str,
+    duration_ms: u32,
+) {
+    let banner = AppNotification {
+        id,
+        app: app.to_owned(),
+        title: title.to_owned(),
+        body: body.to_owned(),
+    };
+    *NOTIF_ALERT_DATA
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(banner);
+    NOTIF_ALERT_ACTIVE.store(true, Ordering::SeqCst);
+    unsafe {
+        let _ = SetTimer(hwnd, NOTIF_ALERT_TIMER_ID, duration_ms.max(1000), None);
+        if !EXPANDED.load(Ordering::SeqCst) {
+            begin_expand_transition(hwnd, false);
+        } else {
+            repaint_overlay(hwnd);
+        }
+    }
+}
+
+pub(crate) fn check_notification_alert(hwnd: HWND) {
+    let Some(notifs) = NOTIFICATIONS.get() else {
+        return;
+    };
+    let snap = notifs.snapshot();
+    if !snap.enabled || snap.access != NotificationAccess::Allowed {
+        if !snap.enabled {
+            NOTIF_BASELINE_SEEDED.store(false, Ordering::SeqCst);
+            SEEN_NOTIF_KEYS
+                .get_or_init(|| Mutex::new(Vec::new()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+        }
+        return;
+    }
+
+    let seen_slot = SEEN_NOTIF_KEYS.get_or_init(|| Mutex::new(Vec::new()));
+    let mut seen = seen_slot.lock().unwrap_or_else(|p| p.into_inner());
+    if !NOTIF_BASELINE_SEEDED.swap(true, Ordering::SeqCst) {
+        *seen = snap.items;
+        seen.truncate(32);
+        return;
+    }
+    let newest_unseen = snap.items.iter().find(|n| !seen.contains(n)).cloned();
+    if let Some(item) = newest_unseen {
+        for entry in snap.items {
+            if !seen.contains(&entry) {
+                seen.insert(0, entry);
+            }
+        }
+        seen.truncate(32);
+        drop(seen);
+
+        let focus_label = item.banner_title();
+        if should_display_alert_with_focus(hwnd, &focus_label, false) {
+            show_pill_notification_banner(
+                hwnd,
+                item.id,
+                &item.app,
+                &item.title,
+                &item.body,
+                NOTIF_ALERT_MS,
+            );
+        }
+    }
+}
+
 pub(crate) unsafe fn sync_provider_driven_ui(hwnd: HWND) {
     if let Some(sys) = SYSTEM.get() {
         let s = sys.snapshot();
@@ -2046,6 +2124,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                 wake_from_heartbeat(hwnd);
                 check_audio_alert(hwnd);
                 check_bt_alert(hwnd);
+                check_notification_alert(hwnd);
                 sync_provider_driven_ui(hwnd);
                 refresh_cached_snapshots();
                 repaint_overlay(hwnd);
@@ -2134,6 +2213,7 @@ pub(crate) unsafe fn wnd_proc_inner(
                 let _ = KillTimer(hwnd, ANIMATION_TIMER_ID);
                 let _ = KillTimer(hwnd, AUDIO_ALERT_TIMER_ID);
                 let _ = KillTimer(hwnd, BT_ALERT_TIMER_ID);
+                let _ = KillTimer(hwnd, NOTIF_ALERT_TIMER_ID);
                 let _ = KillTimer(hwnd, SPECTRUM_TIMER_ID);
                 let _ = KillTimer(hwnd, HOVER_OPEN_TIMER_ID);
                 let _ = KillTimer(hwnd, HOVER_CLOSE_TIMER_ID);
@@ -2170,6 +2250,21 @@ pub(crate) unsafe fn wnd_proc_inner(
                 BT_ALERT_ACTIVE.store(false, Ordering::SeqCst);
                 let _ = KillTimer(hwnd, BT_ALERT_TIMER_ID);
                 repaint_overlay(hwnd);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == NOTIF_ALERT_TIMER_ID => {
+                wake_from_heartbeat(hwnd);
+                NOTIF_ALERT_ACTIVE.store(false, Ordering::SeqCst);
+                *NOTIF_ALERT_DATA
+                    .get_or_init(|| Mutex::new(None))
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = None;
+                let _ = KillTimer(hwnd, NOTIF_ALERT_TIMER_ID);
+                if !EXPANDED.load(Ordering::SeqCst) {
+                    begin_expand_transition(hwnd, false);
+                } else {
+                    repaint_overlay(hwnd);
+                }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == SPECTRUM_TIMER_ID => {
@@ -2350,9 +2445,33 @@ pub(crate) unsafe fn wnd_proc_inner(
                     && settings_snapshot()
                         .map(|settings| settings.timer_alerts_enabled)
                         .unwrap_or(false)
-                    && let Err(error) = MessageBeep(MB_ICONASTERISK)
                 {
-                    eprintln!("Could not play the timer completion sound: {error}");
+                    if let Err(error) = MessageBeep(MB_ICONASTERISK) {
+                        eprintln!("Could not play the timer completion sound: {error}");
+                    }
+                    if countdown_finished {
+                        show_pill_notification_banner(
+                            hwnd,
+                            0,
+                            "Timer",
+                            "Countdown Complete",
+                            "Your SuperiorIsland timer finished.",
+                            NOTIF_ALERT_MS,
+                        );
+                    } else if focus_phase_changed {
+                        let phase_title = match with_pomodoro(|p| p.phase()) {
+                            crate::timer::FocusPhase::Focus => "Focus Session",
+                            crate::timer::FocusPhase::Break => "Break Time",
+                        };
+                        show_pill_notification_banner(
+                            hwnd,
+                            0,
+                            "Pomodoro",
+                            phase_title,
+                            "Cycle phase updated.",
+                            NOTIF_ALERT_MS,
+                        );
+                    }
                 }
                 update_countdown_timer(hwnd);
                 repaint_overlay(hwnd);
@@ -3000,6 +3119,17 @@ pub(crate) unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
     }
 
     if !EXPANDED.load(Ordering::SeqCst) {
+        if NOTIF_ALERT_ACTIVE.swap(false, Ordering::SeqCst) {
+            *NOTIF_ALERT_DATA
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            unsafe {
+                let _ = KillTimer(hwnd, NOTIF_ALERT_TIMER_ID);
+                begin_expand_transition(hwnd, false);
+            }
+            return;
+        }
         unsafe {
             begin_expand_transition(hwnd, true);
             update_active_provider_timer(hwnd, true);
@@ -3794,6 +3924,32 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
                 }
             } else if SHELL_FOCUS_BUTTON.contains(x, y) {
                 toggle_focus_mode(hwnd);
+            } else if SHELL_NOTIF_BUTTON.contains(x, y) {
+                let next = !settings_snapshot().is_some_and(|s| s.notifications_enabled);
+                if update_saved_settings(|s| s.notifications_enabled = next) {
+                    if let Some(notifs) = NOTIFICATIONS.get() {
+                        if !next {
+                            NOTIF_BASELINE_SEEDED.store(false, Ordering::SeqCst);
+                            SEEN_NOTIF_KEYS
+                                .get_or_init(|| Mutex::new(Vec::new()))
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .clear();
+                        }
+                        notifs.set_enabled(next);
+                        notifs.refresh();
+                    }
+                    if next && !has_package_identity() {
+                        show_pill_notification_banner(
+                            hwnd,
+                            0,
+                            "Notifications",
+                            "MSIX Identity Needed",
+                            "Build sparse MSIX for Windows toast access",
+                            NOTIF_ALERT_MS,
+                        );
+                    }
+                }
             } else if SHELL_HIDE_NOW_BUTTON.contains(x, y) {
                 unsafe { toggle_overlay(hwnd) };
             } else if SHELL_REMOVE_STARTUP_BUTTON.contains(x, y) {

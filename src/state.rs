@@ -10,6 +10,7 @@ use crate::icons::IconCache;
 use crate::launcher::{LaunchTarget, build_launch_index};
 use crate::lookup::LookupClient;
 use crate::media::{Availability, MediaClient, MediaSnapshot};
+use crate::notifications::{self, NotificationClient};
 use crate::privacy::PrivacyClient;
 use crate::render::{Renderer, SpringValue, scale_for_dpi};
 use crate::settings::{AnimationStyle, CollapsedPillMode, Settings};
@@ -47,6 +48,7 @@ pub(crate) const SLIM_COLLAPSED_WIDTH: i32 = 144;
 pub(crate) const SLIM_COLLAPSED_HEIGHT: i32 = 30;
 pub(crate) const GAME_HUD_WIDTH: i32 = 272;
 pub(crate) const GAME_HUD_HEIGHT: i32 = 42;
+pub(crate) const NOTIFICATION_PILL_WIDTH: i32 = 304;
 pub(crate) const TAB_MEDIA: u32 = 0;
 pub(crate) const TAB_VOLUME: u32 = 1;
 pub(crate) const TAB_CLIPBOARD: u32 = 2;
@@ -71,6 +73,7 @@ pub(crate) const HOVER_WATCH_TIMER_ID: usize = 13;
 pub(crate) const HEARTBEAT_TIMER_ID: usize = 14;
 pub(crate) const FRAME_STATS_TIMER_ID: usize = 15;
 pub(crate) const CLOCK_ROLLOVER_TIMER_ID: usize = 16;
+pub(crate) const NOTIF_ALERT_TIMER_ID: usize = 17;
 pub(crate) const PROVIDER_REFRESH_MS: u32 = 750;
 pub(crate) const SYSTEM_REFRESH_MS: u32 = 1000;
 pub(crate) const SPECTRUM_REFRESH_MS: u32 = 40;
@@ -80,6 +83,7 @@ pub(crate) const FRAME_STATS_FLUSH_MS: u32 = 10_000;
 pub(crate) const FRAME_STATS_MAX_BYTES: usize = 64 * 1024;
 pub(crate) const AUDIO_ALERT_MS: u32 = 2200;
 pub(crate) const BT_ALERT_MS: u32 = 3200;
+pub(crate) const NOTIF_ALERT_MS: u32 = 6000;
 pub(crate) const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
 pub(crate) const WM_SHELF_OPEN_RESULT: u32 = WM_APP + 2;
 pub(crate) const WM_TRAY_CALLBACK: u32 = WM_APP + 3;
@@ -203,8 +207,9 @@ pub(crate) const SHELL_TOP_GAP_BUTTON: ButtonRect = ButtonRect::new(340, 130, 13
 pub(crate) const SHELL_EDGE_BUTTON: ButtonRect = ButtonRect::new(20, 166, 146, 28);
 pub(crate) const SHELL_HOVER_BUTTON: ButtonRect = ButtonRect::new(175, 166, 146, 28);
 pub(crate) const SHELL_SLIM_MAX_BUTTON: ButtonRect = ButtonRect::new(330, 166, 146, 28);
-pub(crate) const SHELL_PILL_MODE_BUTTON: ButtonRect = ButtonRect::new(20, 202, 222, 28);
-pub(crate) const SHELL_FOCUS_BUTTON: ButtonRect = ButtonRect::new(254, 202, 222, 28);
+pub(crate) const SHELL_PILL_MODE_BUTTON: ButtonRect = ButtonRect::new(20, 202, 146, 28);
+pub(crate) const SHELL_FOCUS_BUTTON: ButtonRect = ButtonRect::new(175, 202, 146, 28);
+pub(crate) const SHELL_NOTIF_BUTTON: ButtonRect = ButtonRect::new(330, 202, 146, 28);
 pub(crate) const SHELL_HIDE_NOW_BUTTON: ButtonRect = ButtonRect::new(20, 240, 146, 28);
 pub(crate) const SHELL_REMOVE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(175, 240, 146, 28);
 pub(crate) const SHELL_QUIT_NOW_BUTTON: ButtonRect = ButtonRect::new(330, 240, 146, 28);
@@ -377,6 +382,13 @@ pub(crate) static AUDIO_ALERT_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
 pub(crate) static BT_ALERT_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) static BT_ALERT_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
 pub(crate) static LAST_BT_ALERT_KEY: OnceLock<Mutex<Option<bluetooth::BluetoothAlert>>> =
+    OnceLock::new();
+pub(crate) static NOTIFICATIONS: OnceLock<NotificationClient> = OnceLock::new();
+pub(crate) static NOTIF_ALERT_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(crate) static NOTIF_ALERT_DATA: OnceLock<Mutex<Option<notifications::AppNotification>>> =
+    OnceLock::new();
+pub(crate) static NOTIF_BASELINE_SEEDED: AtomicBool = AtomicBool::new(false);
+pub(crate) static SEEN_NOTIF_KEYS: OnceLock<Mutex<Vec<notifications::AppNotification>>> =
     OnceLock::new();
 pub(crate) static IS_SCRUBBING: AtomicBool = AtomicBool::new(false);
 pub(crate) static LOOKUP_UI_OPEN: AtomicBool = AtomicBool::new(false);
@@ -830,6 +842,10 @@ pub(crate) fn build_snapshots_now() -> ExpandedSnapshots {
             .map(WeatherClient::snapshot)
             .unwrap_or_default(),
         dnd: dnd::query_dnd_status(),
+        notifications: NOTIFICATIONS
+            .get()
+            .map(NotificationClient::snapshot)
+            .unwrap_or_default(),
         shelf_items: with_file_shelf(|shelf| shelf.items().to_vec()),
     }
 }
@@ -860,6 +876,9 @@ pub(crate) fn active_collapsed_dims_from_snaps(
 ) -> (i32, i32) {
     if settings.slim_on_maximized && MAXIMIZED_SLIM.load(Ordering::SeqCst) {
         return (SLIM_COLLAPSED_WIDTH, SLIM_COLLAPSED_HEIGHT);
+    }
+    if NOTIF_ALERT_ACTIVE.load(Ordering::SeqCst) {
+        return (NOTIFICATION_PILL_WIDTH, COLLAPSED_HEIGHT);
     }
     if effective_pill_mode(settings) == CollapsedPillMode::Telemetry {
         return (GAME_HUD_WIDTH, GAME_HUD_HEIGHT);

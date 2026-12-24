@@ -15,8 +15,8 @@ pub(crate) mod volume;
 use crate::clipboard::ClipboardSnapshot;
 use crate::system::SystemSnapshot;
 use crate::{
-    AudioSnapshot, MediaSnapshot, ShelfItem, WeatherSnapshot, brightness, controls, dnd, privacy,
-    spectrum,
+    AudioSnapshot, MediaSnapshot, ShelfItem, WeatherSnapshot, brightness, controls, dnd,
+    notifications, privacy, spectrum,
 };
 
 pub(crate) struct ExpandedSnapshots {
@@ -30,6 +30,7 @@ pub(crate) struct ExpandedSnapshots {
     pub(crate) spectrum: spectrum::SpectrumSnapshot,
     pub(crate) weather: WeatherSnapshot,
     pub(crate) dnd: dnd::DndStatus,
+    pub(crate) notifications: notifications::NotificationSnapshot,
     pub(crate) shelf_items: Vec<ShelfItem>,
 }
 
