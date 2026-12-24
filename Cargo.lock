@@ -1919,6 +1919,8 @@ dependencies = [
  "serde",
  "serde_json",
  "superior-core",
+ "superior-linux",
+ "superior-macos",
  "windows",
  "windows-core",
 ]
