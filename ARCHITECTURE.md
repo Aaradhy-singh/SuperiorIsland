@@ -100,10 +100,10 @@ Planned, no code yet:
 
 ## Cross-platform workspace architecture
 
-- `crates/superior-core`: platform-neutral core (settings, themes, springs, layouts, `Canvas2d`, shared UI painter, timers, tools, weather, `IslandController`).
-- `crates/superior-wgpu`: `wgpu` swapchain compositor, 9-mode WGSL shader (`shader.wgsl`), and `tiny-skia` + `fontdue` foreground rasterizer (`SkiaCanvas`) with offline software BMP export.
-- `crates/superior-linux`: `winit` Wayland/X11 floating overlay shell and Linux providers (`zbus` MPRIS2, `pactl` PipeWire/PulseAudio, `sysfs`/`brightnessctl`/`ddcutil`, `/proc` telemetry, `wl-paste`/`xclip` clipboard, Open-Meteo `curl`, XDG `.desktop` apps/autostart, `$XDG_RUNTIME_DIR` single-instance socket).
-- `crates/superior-macos`: `winit` + `objc2-app-kit` translucent `NSWindow` shell (notch-safe clearance) and macOS providers (Apple Music/Spotify/CoreAudio AppleScript, `ioreg`/`brightness`, `pmset`/`vm_stat`/`top`/`netstat`, `NSPasteboard`, `/Applications`, `LaunchAgents`, `$TMPDIR` single-instance socket).
+- `crates/superior-core`: platform-neutral core (settings, themes, springs, layouts, `Canvas2d`, shared UI painter, Quick Lookup command palette, PNG thumbnailing/accenting, timers, tools, weather/lookup parsers, `IslandController`).
+- `crates/superior-wgpu`: `wgpu` swapchain compositor (with software adapter fallback), 9-mode WGSL shader (`shader.wgsl`), DPI scaling (`effective_dpi`), and `tiny-skia` + `fontdue` foreground rasterizer (`SkiaCanvas`) with offline software BMP export.
+- `crates/superior-linux`: `winit` Wayland/X11 floating utility overlay (`click-through`, multi-monitor cursor follow) and Linux providers (`zbus` MPRIS2 + art + seek, `pactl` PipeWire/PulseAudio, `sysfs`/`brightnessctl`/`ddcutil`, `nmcli`/`bluetoothctl`/Night Tint, `gsettings` DND & accent, `/proc` telemetry, `wl-paste`/`xclip` text/PNG clipboard, `grim`/`slurp`/`maim`/`tesseract` tools, Open-Meteo & Lookup `curl`, XDG `.desktop` apps/autostart, `$XDG_RUNTIME_DIR` single-instance socket).
+- `crates/superior-macos`: `winit` + `objc2-app-kit` `Accessory` translucent `NSWindow` shell (notch & Dock clearance, non-hiding, `first-mouse`, click-through collapsed) and macOS providers (Apple Music/Spotify/CoreAudio AppleScript + `sips` art + seek + per-app sliders, `ioreg`/`brightness`, `networksetup`/Focus/`AppleAccentColor`, `pmset`/`vm_stat`/`top`/`netstat`, `NSPasteboard` text/PNG clipboard, `screencapture` + Vision `swift`/`tesseract` OCR & color picker, `/Applications`, `LaunchAgents`, `$TMPDIR` single-instance socket).
 - Root crate (`src/main.rs`): dispatches the native Win32/D3D11/Direct2D shell on Windows (`#[cfg(target_os = "windows")]`) and `superior-linux` / `superior-macos` shells on Linux and macOS.
 
 ## Glitch prevention rules

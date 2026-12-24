@@ -113,7 +113,7 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 
 - [x] extract shared core crate (`crates/superior-core`) for settings, themes, springs, layout, vector painter, timers, QR/tools, weather, and `IslandController`
 - [x] add `crates/superior-wgpu` with 9-mode WGSL backdrop shader (`shader.wgsl`), `WgpuCompositor`, and `tiny-skia` + `fontdue` software `SkiaCanvas`
-- [x] implement Linux (`crates/superior-linux`) and macOS (`crates/superior-macos`) shells, native providers, CLI `--selftest`/`--probe`/`--screenshot`, and unified `src/main.rs` dispatch passing 3-target `cargo clippy --workspace --all-targets -- -D warnings`
+- [x] implement Linux (`crates/superior-linux`) and macOS (`crates/superior-macos`) shells (album art, seek, Wi-Fi/BT/Night Tint controls, text+PNG clipboard, screenshot/color picker/OCR tools, live DPI scaling, Quick Lookup, timer alerts, CLI `--selftest`/`--probe`/`--screenshot`), and unified `src/main.rs` dispatch passing 3-target `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] live interactive desktop verification on physical Linux (Wayland & X11, MPRIS2, PipeWire, sysfs/ddcutil, wl-paste/xclip) and macOS (Apple Silicon notch + Metal/AppKit, Apple Music/Spotify, CoreAudio, `NSPasteboard`) hardware
 - [ ] native Linux `StatusNotifierItem` tray + XDG GlobalShortcuts portal, macOS `NSStatusItem` menu bar extra + global shortcut monitor, and signed `.app` / `.dmg` / `.deb` / AppImage packaging
 
