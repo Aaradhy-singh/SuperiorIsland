@@ -8,6 +8,7 @@ pub mod instance;
 pub mod launcher;
 pub mod lookup;
 pub mod media;
+pub mod notifications;
 #[cfg(target_os = "linux")]
 pub mod shell;
 pub mod spectrum;
@@ -38,6 +39,10 @@ pub fn handle_cli_args(args: &[String]) -> bool {
         println!("Controls: {:?}", controls::poll_controls_snapshot(false));
         println!("Privacy: {:?}", controls::poll_privacy_snapshot());
         println!("DND: {:?}", controls::poll_dnd_status());
+        println!(
+            "Notifications (D-Bus BecomeMonitor): {:?}",
+            notifications::probe_dbus_monitor_access()
+        );
         let mut sys = system::LinuxSystemSampler::new();
         let _ = sys.sample();
         std::thread::sleep(std::time::Duration::from_millis(120));

@@ -7,6 +7,7 @@ use crate::instance;
 use crate::launcher;
 use crate::lookup;
 use crate::media;
+use crate::notifications;
 use crate::spectrum;
 use crate::system::LinuxSystemSampler;
 use crate::tools;
@@ -20,7 +21,8 @@ use superior_core::layout::{
     scale_for_dpi,
 };
 use superior_core::models::{
-    ControlsSnapshot, DndStatus, ExpandedSnapshots, LookupSnapshot, PlaybackState, PrivacySnapshot,
+    AppNotification, ControlsSnapshot, DndStatus, ExpandedSnapshots, LookupSnapshot,
+    NotificationAccess, PlaybackState, PrivacySnapshot,
 };
 use superior_core::settings::{
     AccentMode, CollapsedPillMode, EdgePosition, MonitorFollowMode, Settings, SpectrumStyle,
@@ -33,7 +35,7 @@ use superior_wgpu::{
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::x11::{WindowAttributesExtX11, WindowType as XWindowType};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
@@ -41,6 +43,7 @@ use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 #[derive(Clone, Copy, Debug)]
 enum UserEvent {
     RevealWindow,
+    IncomingNotification,
 }
 
 #[derive(Default)]
@@ -79,6 +82,7 @@ struct AppState {
     async_updates: Arc<Mutex<AsyncUpdates>>,
     clipboard_buf: Arc<Mutex<ClipboardBuffer>>,
     geo_cache: Arc<Mutex<Option<GeoCache>>>,
+    notifs: notifications::LinuxNotificationClient,
     cached_ui: Option<(u32, u32, Vec<u8>)>,
     last_dims_px: (u32, u32),
     last_pos_px: (i32, i32),
@@ -86,13 +90,19 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(settings: Settings) -> Self {
+    fn new(settings: Settings, proxy: EventLoopProxy<UserEvent>) -> Self {
         let targets = launcher::scan_desktop_applications();
         let auto = autostart::is_enabled();
         let mut clip_buf = ClipboardBuffer::default();
         clip_buf.set_enabled(settings.clipboard_enabled);
         clip_buf.set_images_enabled(settings.clipboard_images_enabled);
-        let controller = IslandController::new(settings, targets, auto);
+        let initial_notifs = settings.notifications_enabled;
+        let mut controller = IslandController::new(settings, targets, auto);
+        let notifs = notifications::LinuxNotificationClient::start(initial_notifs, move || {
+            let _ = proxy.send_event(UserEvent::IncomingNotification);
+        });
+        controller.snapshots.notifications.enabled = initial_notifs;
+        controller.set_notification_access(notifs.access());
         let now = Instant::now();
         Self {
             window: None,
@@ -115,6 +125,7 @@ impl AppState {
             async_updates: Arc::new(Mutex::new(AsyncUpdates::default())),
             clipboard_buf: Arc::new(Mutex::new(clip_buf)),
             geo_cache: Arc::new(Mutex::new(None)),
+            notifs,
             cached_ui: None,
             last_dims_px: (0, 0),
             last_pos_px: (i32::MIN, i32::MIN),
@@ -480,7 +491,37 @@ impl AppState {
                     });
                 }
                 UiAction::NotifyTimerAlert { title, body } => {
+                    self.controller.push_incoming_notification(
+                        AppNotification {
+                            id: 0,
+                            app: "Timer".to_owned(),
+                            title: title.clone(),
+                            body: body.clone(),
+                        },
+                        6,
+                    );
                     std::thread::spawn(move || controls::send_timer_notification(&title, &body));
+                }
+                UiAction::SetNotificationsEnabled(en) => {
+                    self.notifs.set_enabled(en);
+                    let access = self.notifs.access();
+                    self.controller.set_notification_access(access);
+                    if en
+                        && matches!(
+                            access,
+                            NotificationAccess::PermissionDenied | NotificationAccess::Unavailable
+                        )
+                    {
+                        self.controller.push_incoming_notification(
+                            AppNotification {
+                                id: 0,
+                                app: "Notifications".to_owned(),
+                                title: "D-Bus Monitor Restricted".to_owned(),
+                                body: "Session bus denied BecomeMonitor".to_owned(),
+                            },
+                            6,
+                        );
+                    }
                 }
                 UiAction::UpdateAutostart(en) => {
                     let _ = autostart::set_enabled(en);
@@ -501,11 +542,34 @@ impl AppState {
         }
     }
 
+    fn drain_incoming_notifications(&mut self) {
+        self.controller
+            .set_notification_access(self.notifs.access());
+        for notif in self.notifs.drain_incoming() {
+            if self.controller.settings.focus_mode
+                || (self.controller.settings.respect_dnd && self.controller.snapshots.dnd.active)
+            {
+                continue;
+            }
+            self.controller.push_incoming_notification(notif, 6);
+        }
+    }
+
     fn poll_background_if_due(&mut self) {
+        self.drain_incoming_notifications();
         let pending_alerts = self.controller.drain_pending_actions();
         if !pending_alerts.is_empty() {
             for act in pending_alerts {
                 if let UiAction::NotifyTimerAlert { title, body } = act {
+                    self.controller.push_incoming_notification(
+                        AppNotification {
+                            id: 0,
+                            app: "Timer".to_owned(),
+                            title: title.clone(),
+                            body: body.clone(),
+                        },
+                        6,
+                    );
                     std::thread::spawn(move || controls::send_timer_notification(&title, &body));
                 }
             }
@@ -789,6 +853,12 @@ impl ApplicationHandler<UserEvent> for AppState {
                     win.request_redraw();
                 }
             }
+            UserEvent::IncomingNotification => {
+                self.drain_incoming_notifications();
+                if let Some(win) = &self.window {
+                    win.request_redraw();
+                }
+            }
         }
     }
 
@@ -1045,8 +1115,9 @@ pub fn run() {
         }
     };
     let proxy = event_loop.create_proxy();
+    let reveal_proxy = proxy.clone();
     let Some(_instance_guard) = instance::acquire_or_signal_existing(move || {
-        let _ = proxy.send_event(UserEvent::RevealWindow);
+        let _ = reveal_proxy.send_event(UserEvent::RevealWindow);
     }) else {
         return;
     };
@@ -1055,6 +1126,6 @@ pub fn run() {
     if migrated {
         let _ = settings.save();
     }
-    let mut app = AppState::new(settings);
+    let mut app = AppState::new(settings, proxy);
     let _ = event_loop.run_app(&mut app);
 }
