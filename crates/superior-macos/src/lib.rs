@@ -2,13 +2,16 @@ pub mod audio;
 pub mod autostart;
 pub mod brightness;
 pub mod clipboard;
+pub mod controls;
 #[cfg(target_os = "macos")]
 pub mod instance;
 pub mod launcher;
+pub mod lookup;
 pub mod media;
 #[cfg(target_os = "macos")]
 pub mod shell;
 pub mod system;
+pub mod tools;
 pub mod weather;
 
 use std::path::Path;
@@ -61,6 +64,8 @@ pub fn handle_cli_args(args: &[String]) -> bool {
             audio::poll_macos_audio()
         );
         println!("Brightness: {:?}", brightness::poll_macos_brightness());
+        println!("Controls: {:?}", controls::poll_controls_snapshot(false));
+        println!("DND: {:?}", controls::poll_dnd_status());
         let mut sys = system::MacSystemSampler::new();
         println!("System: {:?}", sys.sample());
         println!(

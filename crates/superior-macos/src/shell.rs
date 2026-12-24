@@ -2,20 +2,32 @@ use crate::audio;
 use crate::autostart;
 use crate::brightness;
 use crate::clipboard::{self, ClipboardBuffer};
+use crate::controls;
 use crate::instance;
 use crate::launcher;
+use crate::lookup;
 use crate::media;
 use crate::system::MacSystemSampler;
+use crate::tools;
 use crate::weather;
-use objc2_app_kit::{NSColor, NSScreen, NSView, NSWindowCollectionBehavior};
+use objc2_app_kit::{NSColor, NSEvent, NSScreen, NSView, NSWindowCollectionBehavior};
 use objc2_foundation::MainThreadMarker;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use superior_core::controller::{IslandController, UiAction};
-use superior_core::layout::{FrameDriveMode, SHADOW_PAD, TAB_MEDIA, TAB_SYSTEM, scale_for_dpi};
-use superior_core::models::ExpandedSnapshots;
-use superior_core::settings::{EdgePosition, Settings};
+use superior_core::layout::{
+    FrameDriveMode, SHADOW_PAD, TAB_MEDIA, TAB_SYSTEM, TOOL_COLOR, TOOL_SHOT_OCR, effective_dpi,
+    scale_for_dpi,
+};
+use superior_core::models::{
+    ControlsSnapshot, DndStatus, ExpandedSnapshots, LookupSnapshot, PlaybackState, SpectrumSnapshot,
+};
+use superior_core::settings::{
+    AccentMode, CollapsedPillMode, EdgePosition, MonitorFollowMode, Settings, SpectrumStyle,
+};
+use superior_core::tools::ColorPickResult;
 use superior_core::weather::GeoCache;
 use superior_wgpu::{
     SkiaFontAtlas, WgpuCompositor, build_frame_params_for_controller, render_ui_foreground_rgba,
@@ -25,6 +37,9 @@ use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::platform::macos::{
+    ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS,
+};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 #[derive(Clone, Copy, Debug)]
@@ -58,18 +73,19 @@ pub(crate) fn compute_overlay_origin(layout: MacScreenLayout) -> (i32, i32) {
     )
 }
 
-fn current_menu_bar_height_dip() -> i32 {
+fn current_menu_bar_and_dock_dip() -> (i32, i32) {
     let Some(mtm) = MainThreadMarker::new() else {
-        return 26;
+        return (26, 4);
     };
     let Some(screen) = NSScreen::mainScreen(mtm) else {
-        return 26;
+        return (26, 4);
     };
     let frame = screen.frame();
     let vis = screen.visibleFrame();
-    let inset =
+    let top_inset =
         (frame.size.height - (vis.origin.y - frame.origin.y + vis.size.height)).round() as i32;
-    inset.clamp(0, 64)
+    let bottom_inset = (vis.origin.y - frame.origin.y).round() as i32;
+    (top_inset.clamp(0, 64), bottom_inset.clamp(0, 120))
 }
 
 fn configure_macos_overlay_window(win: &Window) {
@@ -79,7 +95,8 @@ fn configure_macos_overlay_window(win: &Window) {
         unsafe {
             let ns_view: &NSView = handle.ns_view.cast().as_ref();
             if let Some(ns_win) = ns_view.window() {
-                ns_win.setLevel(25); // NSStatusWindowLevel: clears standard chrome cleanly
+                ns_win.setLevel(25); // NSStatusWindowLevel: clears standard chrome & floats cleanly
+                ns_win.setHidesOnDeactivate(false);
                 ns_win.setOpaque(false);
                 ns_win.setHasShadow(false);
                 ns_win.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -93,6 +110,20 @@ fn configure_macos_overlay_window(win: &Window) {
     }
 }
 
+#[derive(Default)]
+struct AsyncUpdates {
+    color_pick: Option<ColorPickResult>,
+    ocr_text: Option<String>,
+    shot_message: Option<String>,
+    shot_shelf_path: Option<PathBuf>,
+    switch_tool_page: Option<u32>,
+    custom_accent: Option<u32>,
+    lookup_result: Option<LookupSnapshot>,
+    system_accent: Option<Option<u32>>,
+    controls: Option<ControlsSnapshot>,
+    dnd: Option<DndStatus>,
+}
+
 struct MacAppState {
     window: Option<Arc<Window>>,
     compositor: Option<WgpuCompositor>,
@@ -101,17 +132,23 @@ struct MacAppState {
     start_instant: Instant,
     last_step: Instant,
     last_provider_poll: Instant,
+    last_controls_poll: Instant,
     last_weather_poll: Instant,
     last_sys_poll: Instant,
     modifiers: ModifiersState,
     cursor_dip: Option<(i32, i32)>,
     dpi: u32,
+    night_tint_on: bool,
+    preferred_media_source: Option<String>,
     shared_snaps: Arc<Mutex<ExpandedSnapshots>>,
+    async_updates: Arc<Mutex<AsyncUpdates>>,
     clipboard_buf: Arc<Mutex<ClipboardBuffer>>,
     clip_change_count: isize,
     geo_cache: Arc<Mutex<Option<GeoCache>>>,
     cached_ui: Option<(u32, u32, Vec<u8>)>,
-    last_dims_dip: (i32, i32),
+    last_dims_px: (u32, u32),
+    last_pos_px: (i32, i32),
+    last_hittest: bool,
 }
 
 impl MacAppState {
@@ -131,61 +168,120 @@ impl MacAppState {
             start_instant: now,
             last_step: now,
             last_provider_poll: now - Duration::from_secs(5),
+            last_controls_poll: now - Duration::from_secs(5),
             last_weather_poll: now - Duration::from_secs(1800),
             last_sys_poll: now - Duration::from_secs(2),
             modifiers: ModifiersState::empty(),
             cursor_dip: None,
-            dpi: 192, // Retina default scaled dynamically per monitor
+            dpi: 192,
+            night_tint_on: false,
+            preferred_media_source: None,
             shared_snaps: Arc::new(Mutex::new(ExpandedSnapshots::default())),
+            async_updates: Arc::new(Mutex::new(AsyncUpdates::default())),
             clipboard_buf: Arc::new(Mutex::new(clip_buf)),
             clip_change_count: -1,
             geo_cache: Arc::new(Mutex::new(None)),
             cached_ui: None,
-            last_dims_dip: (0, 0),
+            last_dims_px: (0, 0),
+            last_pos_px: (i32::MIN, i32::MIN),
+            last_hittest: true,
         }
+    }
+
+    fn effective_dpi_now(&self) -> u32 {
+        effective_dpi(self.dpi, self.controller.settings.scale_percent)
+    }
+
+    fn pick_target_monitor(&self, win: &Window) -> Option<winit::monitor::MonitorHandle> {
+        if self.controller.settings.follow_mode == MonitorFollowMode::MouseCursor {
+            // Convert macOS global Cocoa mouseLocation (bottom-left pts) or check screens via NSEvent
+            let _pt = unsafe { NSEvent::mouseLocation() };
+            if let Some(mtm) = MainThreadMarker::new() {
+                for (idx, screen) in NSScreen::screens(mtm).iter().enumerate() {
+                    let frame = screen.frame();
+                    if _pt.x >= frame.origin.x
+                        && _pt.x < frame.origin.x + frame.size.width
+                        && _pt.y >= frame.origin.y
+                        && _pt.y < frame.origin.y + frame.size.height
+                        && let Some(mon) = win.available_monitors().nth(idx)
+                    {
+                        return Some(mon);
+                    }
+                }
+            }
+        }
+        win.current_monitor().or_else(|| win.primary_monitor())
     }
 
     fn sync_window_geometry(&mut self) {
         let Some(win) = &self.window else {
             return;
         };
+        let target_mon = self.pick_target_monitor(win);
+        if let Some(ref mon) = target_mon {
+            self.dpi = (mon.scale_factor() * 96.0).round().max(96.0) as u32;
+        }
+        let eff_dpi = self.effective_dpi_now();
         let (body_w, body_h) = self.controller.current_dims();
         let total_w = body_w + SHADOW_PAD * 2;
         let total_h = body_h + SHADOW_PAD * 2;
-        if self.last_dims_dip != (total_w, total_h) {
-            self.last_dims_dip = (total_w, total_h);
-            let _ = win.request_inner_size(LogicalSize::new(total_w as f64, total_h as f64));
-            if let Some(mon) = win.current_monitor().or_else(|| win.primary_monitor()) {
-                let scale = mon.scale_factor();
-                self.dpi = (scale * 96.0).round().max(96.0) as u32;
-                let mon_pos = mon.position();
-                let mon_size = mon.size();
-                let win_w_px = scale_for_dpi(total_w, self.dpi);
-                let win_h_px = scale_for_dpi(total_h, self.dpi);
-                let pad_px = scale_for_dpi(SHADOW_PAD, self.dpi);
-                let gap_px =
-                    scale_for_dpi(self.controller.settings.effective_top_gap_dip(), self.dpi);
-                let menu_bar_px = scale_for_dpi(current_menu_bar_height_dip(), self.dpi);
-                let (x, y) = compute_overlay_origin(MacScreenLayout {
-                    mon_x: mon_pos.x,
-                    mon_y: mon_pos.y,
-                    mon_w: mon_size.width as i32,
-                    mon_h: mon_size.height as i32,
-                    menu_bar_px,
-                    win_w: win_w_px,
-                    win_h: win_h_px,
-                    pad: pad_px,
-                    gap: gap_px,
-                    edge: self.controller.settings.edge,
-                });
-                win.set_outer_position(PhysicalPosition::new(x, y));
-            }
+        let win_w_px = scale_for_dpi(total_w, eff_dpi).max(1) as u32;
+        let win_h_px = scale_for_dpi(total_h, eff_dpi).max(1) as u32;
+        if self.last_dims_px != (win_w_px, win_h_px) {
+            self.last_dims_px = (win_w_px, win_h_px);
+            let scale = eff_dpi as f64 / 96.0;
+            let logical_w = (total_w as f64 * (scale / win.scale_factor())).max(1.0);
+            let logical_h = (total_h as f64 * (scale / win.scale_factor())).max(1.0);
+            let _ = win.request_inner_size(LogicalSize::new(logical_w, logical_h));
             if let Some(comp) = &mut self.compositor {
-                let px_w = scale_for_dpi(total_w, self.dpi).max(1) as u32;
-                let px_h = scale_for_dpi(total_h, self.dpi).max(1) as u32;
-                comp.resize(px_w, px_h);
+                comp.resize(win_w_px, win_h_px);
             }
             self.controller.needs_repaint = true;
+        }
+        if let Some(mon) = target_mon {
+            let mon_pos = mon.position();
+            let mon_size = mon.size();
+            let w_px = scale_for_dpi(total_w, eff_dpi);
+            let h_px = scale_for_dpi(total_h, eff_dpi);
+            let pad_px = scale_for_dpi(SHADOW_PAD, eff_dpi);
+            let gap_px = scale_for_dpi(self.controller.settings.effective_top_gap_dip(), eff_dpi);
+            let (menu_dip, dock_dip) = current_menu_bar_and_dock_dip();
+            let menu_bar_px = scale_for_dpi(menu_dip, eff_dpi);
+            let bottom_gap = if self.controller.settings.edge == EdgePosition::Bottom {
+                gap_px.max(scale_for_dpi(dock_dip + 4, eff_dpi))
+            } else {
+                gap_px
+            };
+            let (mut x, mut y) = compute_overlay_origin(MacScreenLayout {
+                mon_x: mon_pos.x,
+                mon_y: mon_pos.y,
+                mon_w: mon_size.width as i32,
+                mon_h: mon_size.height as i32,
+                menu_bar_px,
+                win_w: w_px,
+                win_h: h_px,
+                pad: pad_px,
+                gap: bottom_gap,
+                edge: self.controller.settings.edge,
+            });
+            let off_px = scale_for_dpi(
+                self.controller.settings.monitor_offset_dip("default"),
+                eff_dpi,
+            );
+            match self.controller.settings.edge {
+                EdgePosition::Top | EdgePosition::Bottom => x += off_px,
+                EdgePosition::Left | EdgePosition::Right => y += off_px,
+            }
+            if self.last_pos_px != (x, y) {
+                self.last_pos_px = (x, y);
+                win.set_outer_position(PhysicalPosition::new(x, y));
+            }
+        }
+        let want_hittest =
+            self.controller.expanded || !self.controller.settings.click_through_collapsed;
+        if want_hittest != self.last_hittest {
+            self.last_hittest = want_hittest;
+            let _ = win.set_cursor_hittest(want_hittest);
         }
     }
 
@@ -195,6 +291,20 @@ impl MacAppState {
                 UiAction::MediaTransport(t) => {
                     let src = self.controller.snapshots.media.source_id.clone();
                     std::thread::spawn(move || media::send_macos_transport(&src, t));
+                }
+                UiAction::MediaSeek(pos_ms) => {
+                    let src = self.controller.snapshots.media.source_id.clone();
+                    std::thread::spawn(move || media::send_macos_seek(&src, pos_ms));
+                }
+                UiAction::MediaSelectSource(src) => {
+                    self.preferred_media_source = src.clone();
+                    let snaps = Arc::clone(&self.shared_snaps);
+                    std::thread::spawn(move || {
+                        let m = media::poll_macos_media(src.as_deref());
+                        if let Ok(mut g) = snaps.lock() {
+                            g.media = m;
+                        }
+                    });
                 }
                 UiAction::Audio(a) => {
                     let snaps = Arc::clone(&self.shared_snaps);
@@ -213,6 +323,23 @@ impl MacAppState {
                         let updated = brightness::poll_macos_brightness();
                         if let Ok(mut g) = snaps.lock() {
                             g.brightness = updated;
+                        }
+                    });
+                }
+                UiAction::Controls(c) => {
+                    let prev_night = self.night_tint_on;
+                    if matches!(c, superior_core::models::ControlsAction::ToggleNightTint) {
+                        self.night_tint_on = !prev_night;
+                        self.controller.snapshots.controls.night_tint_on = self.night_tint_on;
+                        self.controller.needs_repaint = true;
+                    }
+                    let updates = Arc::clone(&self.async_updates);
+                    std::thread::spawn(move || {
+                        let mut n = prev_night;
+                        controls::apply_controls_action(c, &mut n);
+                        let snap = controls::poll_controls_snapshot(n);
+                        if let Ok(mut u) = updates.lock() {
+                            u.controls = Some(snap);
                         }
                     });
                 }
@@ -257,6 +384,21 @@ impl MacAppState {
                 UiAction::ClipboardDeleteText(i) => {
                     if let Ok(mut cb) = self.clipboard_buf.lock() {
                         cb.delete_item(i);
+                        self.controller.snapshots.clipboard = cb.snapshot();
+                    }
+                }
+                UiAction::ClipboardCopyImage(i) => {
+                    if let Ok(cb) = self.clipboard_buf.lock()
+                        && let Some(png) = cb.image_png(i).map(|s| s.to_vec())
+                    {
+                        std::thread::spawn(move || {
+                            let _ = clipboard::write_os_clipboard_png(&png);
+                        });
+                    }
+                }
+                UiAction::ClipboardDeleteImage(i) => {
+                    if let Ok(mut cb) = self.clipboard_buf.lock() {
+                        cb.delete_image(i);
                         self.controller.snapshots.clipboard = cb.snapshot();
                     }
                 }
@@ -329,6 +471,92 @@ impl MacAppState {
                 UiAction::SaveShelf(shelf) => {
                     shelf.save_if_enabled(self.controller.settings.shelf_persist);
                 }
+                UiAction::ColorPickerCapture => {
+                    let updates = Arc::clone(&self.async_updates);
+                    std::thread::spawn(move || match tools::pick_screen_color() {
+                        Ok(picked) => {
+                            if let Ok(mut u) = updates.lock() {
+                                u.color_pick = Some(picked);
+                                u.switch_tool_page = Some(TOOL_COLOR);
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut u) = updates.lock() {
+                                u.shot_message = Some(err);
+                            }
+                        }
+                    });
+                }
+                UiAction::ScreenshotCapture => {
+                    let updates = Arc::clone(&self.async_updates);
+                    std::thread::spawn(move || match tools::capture_region_screenshot() {
+                        Ok((path, w, h)) => {
+                            if let Ok(mut u) = updates.lock() {
+                                u.shot_message = Some(format!(
+                                    "Saved {w}x{h} to {}",
+                                    path.file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("Pictures/SuperiorIsland")
+                                ));
+                                u.shot_shelf_path = Some(path);
+                                u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut u) = updates.lock() {
+                                u.shot_message = Some(err);
+                                u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                            }
+                        }
+                    });
+                }
+                UiAction::OcrCapture => {
+                    let updates = Arc::clone(&self.async_updates);
+                    std::thread::spawn(move || match tools::capture_region_ocr() {
+                        Ok(text) => {
+                            if let Ok(mut u) = updates.lock() {
+                                u.ocr_text = Some(text);
+                                u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut u) = updates.lock() {
+                                u.shot_message = Some(err);
+                                u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                            }
+                        }
+                    });
+                }
+                UiAction::LockWorkstation => {
+                    std::thread::spawn(controls::lock_workstation);
+                }
+                UiAction::PickCustomAccent => {
+                    let updates = Arc::clone(&self.async_updates);
+                    std::thread::spawn(move || {
+                        if let Some(rgb) = controls::pick_custom_color_dialog()
+                            && let Ok(mut u) = updates.lock()
+                        {
+                            u.custom_accent = Some(rgb);
+                        }
+                    });
+                }
+                UiAction::QuickLookupQuery(query) => {
+                    let updates = Arc::clone(&self.async_updates);
+                    std::thread::spawn(move || {
+                        let res = lookup::run_online_lookup(&query);
+                        if let Ok(mut u) = updates.lock() {
+                            u.lookup_result = Some(res);
+                        }
+                    });
+                }
+                UiAction::LaunchTarget(target) => {
+                    std::thread::spawn(move || {
+                        let _ = launcher::launch_target_command(&target);
+                    });
+                }
+                UiAction::NotifyTimerAlert { title, body } => {
+                    std::thread::spawn(move || controls::send_timer_notification(&title, &body));
+                }
                 UiAction::UpdateAutostart(en) => {
                     let _ = autostart::set_enabled(en);
                 }
@@ -344,12 +572,73 @@ impl MacAppState {
                 UiAction::RequestQuit => {
                     event_loop.exit();
                 }
-                _ => {}
             }
         }
     }
 
     fn poll_background_if_due(&mut self) {
+        let pending_alerts = self.controller.drain_pending_actions();
+        if !pending_alerts.is_empty() {
+            for act in pending_alerts {
+                if let UiAction::NotifyTimerAlert { title, body } = act {
+                    std::thread::spawn(move || controls::send_timer_notification(&title, &body));
+                }
+            }
+        }
+
+        if let Ok(mut u) = self.async_updates.lock() {
+            if let Some(picked) = u.color_pick.take() {
+                self.controller.color_pick_preview = Some(picked);
+                self.controller.needs_repaint = true;
+            }
+            if let Some(ocr) = u.ocr_text.take() {
+                self.controller.ocr_text = ocr;
+                self.controller.needs_repaint = true;
+            }
+            if let Some(msg) = u.shot_message.take() {
+                self.controller.shot_message = msg;
+                self.controller.needs_repaint = true;
+            }
+            if let Some(path) = u.shot_shelf_path.take() {
+                let _ = self.controller.shelf.add([path]);
+                self.controller
+                    .shelf
+                    .save_if_enabled(self.controller.settings.shelf_persist);
+                self.controller.snapshots.shelf_items = self.controller.shelf.items().to_vec();
+                self.controller.needs_repaint = true;
+            }
+            if let Some(tp) = u.switch_tool_page.take() {
+                self.controller.tool_page = tp;
+                self.controller.needs_repaint = true;
+            }
+            if let Some(rgb) = u.custom_accent.take() {
+                self.controller.settings.theme.accent = rgb;
+                self.controller.settings.accent_mode = AccentMode::Theme;
+                let _ = self.controller.settings.save();
+                self.controller.needs_repaint = true;
+            }
+            if let Some(res) = u.lookup_result.take() {
+                self.controller.lookup_snapshot = res;
+                self.controller.needs_repaint = true;
+            }
+            if let Some(sys_acc) = u.system_accent.take()
+                && self.controller.system_accent != sys_acc
+            {
+                self.controller.system_accent = sys_acc;
+                self.controller.needs_repaint = true;
+            }
+            if let Some(ctrl_snap) = u.controls.take() {
+                self.controller.snapshots.controls = ctrl_snap;
+                self.controller.needs_repaint = true;
+            }
+            if let Some(dnd) = u.dnd.take()
+                && self.controller.snapshots.dnd != dnd
+            {
+                self.controller.snapshots.dnd = dnd;
+                self.controller.needs_repaint = true;
+            }
+        }
+
         let now = Instant::now();
         if let Ok(g) = self.shared_snaps.lock() {
             if self.controller.snapshots.audio != g.audio {
@@ -384,8 +673,9 @@ impl MacAppState {
             let snaps = Arc::clone(&self.shared_snaps);
             let expand = self.controller.expanded;
             let active_tab = self.controller.active_tab;
+            let pref = self.preferred_media_source.clone();
             std::thread::spawn(move || {
-                let m = media::poll_macos_media(None);
+                let m = media::poll_macos_media(pref.as_deref());
                 let (a, b) = if expand && active_tab == superior_core::layout::TAB_VOLUME {
                     (
                         Some(audio::poll_macos_audio()),
@@ -401,6 +691,30 @@ impl MacAppState {
                     }
                     if let Some(b) = b {
                         g.brightness = b;
+                    }
+                }
+            });
+        }
+
+        if now.duration_since(self.last_controls_poll) >= Duration::from_secs(3) {
+            self.last_controls_poll = now;
+            let updates = Arc::clone(&self.async_updates);
+            let night = self.night_tint_on;
+            let poll_ctrl = self.controller.expanded
+                && self.controller.active_tab == superior_core::layout::TAB_VOLUME;
+            std::thread::spawn(move || {
+                let dnd = controls::poll_dnd_status();
+                let acc = controls::poll_system_accent();
+                let ctrl = if poll_ctrl {
+                    Some(controls::poll_controls_snapshot(night))
+                } else {
+                    None
+                };
+                if let Ok(mut u) = updates.lock() {
+                    u.dnd = Some(dnd);
+                    u.system_accent = Some(acc);
+                    if let Some(c) = ctrl {
+                        u.controls = Some(c);
                     }
                 }
             });
@@ -439,23 +753,54 @@ impl MacAppState {
 
         if self.controller.settings.clipboard_enabled
             && let Ok(mut cb) = self.clipboard_buf.lock()
-            && clipboard::poll_clipboard_text(&mut cb, &mut self.clip_change_count)
+            && clipboard::poll_clipboard(&mut cb, &mut self.clip_change_count)
         {
             self.controller.snapshots.clipboard = cb.snapshot();
+            self.controller.needs_repaint = true;
+        }
+
+        let playing = self.controller.snapshots.media.playback == PlaybackState::Playing;
+        let vis_enabled = self.controller.settings.spectrum_style != SpectrumStyle::Off;
+        let want_spectrum = playing
+            && vis_enabled
+            && (if self.controller.expanded {
+                self.controller.active_tab == TAB_MEDIA
+            } else {
+                self.controller.settings.pill_mode == CollapsedPillMode::ClockMedia
+            });
+        if want_spectrum {
+            let phase = self.start_instant.elapsed().as_secs_f32();
+            self.controller.snapshots.spectrum = SpectrumSnapshot::synthesize_playing(phase);
+            self.controller.needs_repaint = true;
+        } else if self.controller.snapshots.spectrum.active {
+            self.controller.snapshots.spectrum = SpectrumSnapshot::default();
             self.controller.needs_repaint = true;
         }
     }
 
     fn render_now(&mut self) {
         self.sync_window_geometry();
+        let eff_dpi = self.effective_dpi_now();
         if self.controller.needs_repaint || self.cached_ui.is_none() {
             let (uw, uh, rgba) =
                 render_ui_foreground_rgba(&mut self.controller, &mut self.atlas, self.dpi);
             self.cached_ui = Some((uw, uh, rgba));
         }
         let elapsed = self.start_instant.elapsed().as_secs_f32();
-        let params = build_frame_params_for_controller(&self.controller, self.dpi, elapsed);
+        let mut params = build_frame_params_for_controller(&self.controller, self.dpi, elapsed);
         if let Some(comp) = &mut self.compositor {
+            let (sw, sh) = comp.surface_size();
+            if sw > 0 && sh > 0 {
+                let scale = eff_dpi as f32 / 96.0;
+                params.canvas = [sw as f32, sh as f32, sw as f32, sh as f32];
+                let (bw, bh) = self.controller.current_dims();
+                params.body = [
+                    SHADOW_PAD as f32 * scale,
+                    SHADOW_PAD as f32 * scale,
+                    bw as f32 * scale,
+                    bh as f32 * scale,
+                ];
+            }
             let ui_ref = self
                 .cached_ui
                 .as_ref()
@@ -480,7 +825,9 @@ impl ApplicationHandler<UserEvent> for MacAppState {
             .with_resizable(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_position(LogicalPosition::new(400.0, 32.0))
-            .with_inner_size(LogicalSize::new(total_w as f64, total_h as f64));
+            .with_inner_size(LogicalSize::new(total_w as f64, total_h as f64))
+            .with_has_shadow(false)
+            .with_accepts_first_mouse(true);
         match event_loop.create_window(attrs) {
             Ok(win) => {
                 configure_macos_overlay_window(&win);
@@ -514,13 +861,30 @@ impl ApplicationHandler<UserEvent> for MacAppState {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(new_size) => {
+                if let Some(comp) = &mut self.compositor {
+                    comp.resize(new_size.width.max(1), new_size.height.max(1));
+                }
+                self.controller.needs_repaint = true;
+                if let Some(win) = &self.window {
+                    win.request_redraw();
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.dpi = (scale_factor * 96.0).round().max(96.0) as u32;
+                self.last_dims_px = (0, 0);
+                self.sync_window_geometry();
+                if let Some(win) = &self.window {
+                    win.request_redraw();
+                }
+            }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.dpi.max(96) as f64 / 96.0;
-                let x_dip = ((position.x / scale).round() as i32) - SHADOW_PAD;
-                let y_dip = ((position.y / scale).round() as i32) - SHADOW_PAD;
+                let eff_scale = self.effective_dpi_now().max(72) as f64 / 96.0;
+                let x_dip = ((position.x / eff_scale).round() as i32) - SHADOW_PAD;
+                let y_dip = ((position.y / eff_scale).round() as i32) - SHADOW_PAD;
                 let (bw, bh) = self.controller.current_dims();
                 if x_dip >= 0 && x_dip < bw && y_dip >= 0 && y_dip < bh {
                     self.cursor_dip = Some((x_dip, y_dip));
@@ -551,6 +915,25 @@ impl ApplicationHandler<UserEvent> for MacAppState {
                     if let Some(win) = &self.window {
                         win.request_redraw();
                     }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if self.controller.expanded {
+                    self.controller.pinned = false;
+                    self.controller.lookup_open = false;
+                    self.controller.set_expanded(false);
+                } else {
+                    self.controller.visible = false;
+                    if let Some(win) = &self.window {
+                        win.set_visible(false);
+                    }
+                }
+                if let Some(win) = &self.window {
+                    win.request_redraw();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -588,6 +971,54 @@ impl ApplicationHandler<UserEvent> for MacAppState {
                     if let Some(win) = &self.window {
                         win.set_visible(self.controller.visible);
                     }
+                } else if cmd_or_ctrl && matches!(event.logical_key, Key::Named(NamedKey::Space)) {
+                    self.controller.toggle_lookup();
+                } else if cmd_or_ctrl
+                    && let Key::Character(ref c) = event.logical_key
+                    && c.eq_ignore_ascii_case("g")
+                {
+                    let next = if self.controller.settings.pill_mode == CollapsedPillMode::Telemetry
+                    {
+                        CollapsedPillMode::ClockMedia
+                    } else {
+                        CollapsedPillMode::Telemetry
+                    };
+                    self.controller.settings.pill_mode = next;
+                    self.controller.settings.game_overlay_enabled =
+                        next == CollapsedPillMode::Telemetry;
+                    let _ = self.controller.settings.save();
+                    self.controller.needs_repaint = true;
+                } else if cmd_or_ctrl
+                    && let Key::Character(ref c) = event.logical_key
+                    && c.eq_ignore_ascii_case("m")
+                {
+                    self.dispatch_actions(
+                        vec![UiAction::Audio(
+                            superior_core::models::AudioAction::ToggleMicMute,
+                        )],
+                        event_loop,
+                    );
+                } else if self.controller.lookup_open {
+                    match event.logical_key {
+                        Key::Named(NamedKey::Escape) => {
+                            self.controller.lookup_open = false;
+                            self.controller.needs_repaint = true;
+                        }
+                        Key::Named(NamedKey::Backspace) => {
+                            self.controller.on_lookup_backspace();
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            let acts = self.controller.submit_lookup();
+                            self.dispatch_actions(acts, event_loop);
+                        }
+                        _ => {
+                            if let Some(text) = event.text {
+                                for ch in text.chars() {
+                                    self.controller.on_lookup_char(ch);
+                                }
+                            }
+                        }
+                    }
                 } else if self.controller.expanded {
                     match event.logical_key {
                         Key::Named(NamedKey::Tab | NamedKey::ArrowRight) => {
@@ -599,6 +1030,23 @@ impl ApplicationHandler<UserEvent> for MacAppState {
                         Key::Named(NamedKey::Escape) => {
                             self.controller.pinned = false;
                             self.controller.set_expanded(false);
+                        }
+                        Key::Named(NamedKey::Space) => {
+                            self.dispatch_actions(
+                                vec![UiAction::MediaTransport(
+                                    superior_core::models::TransportAction::TogglePlayback,
+                                )],
+                                event_loop,
+                            );
+                        }
+                        Key::Character(ref ch) if ch == "/" => {
+                            self.controller.toggle_lookup();
+                        }
+                        Key::Character(ref ch)
+                            if ch.len() == 1 && matches!(ch.as_bytes()[0], b'1'..=b'9') =>
+                        {
+                            let idx = (ch.as_bytes()[0] - b'1') as u32;
+                            self.controller.set_active_tab(idx);
                         }
                         _ => {}
                     }
@@ -648,7 +1096,11 @@ impl ApplicationHandler<UserEvent> for MacAppState {
 
 pub fn run() {
     superior_core::panic_log::install_panic_hook();
-    let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
+    let event_loop = match EventLoop::<UserEvent>::with_user_event()
+        .with_activation_policy(ActivationPolicy::Accessory)
+        .with_default_menu(false)
+        .build()
+    {
         Ok(el) => el,
         Err(e) => {
             eprintln!("Could not start macOS Cocoa loop: {e}");

@@ -1,4 +1,4 @@
-use superior_core::models::{AudioAction, AudioAvailability, AudioSnapshot};
+use superior_core::models::{AppAudioSession, AudioAction, AudioAvailability, AudioSnapshot};
 
 pub fn parse_osascript_volume_settings(raw: &str) -> AudioSnapshot {
     let mut vol = None;
@@ -38,6 +38,48 @@ pub fn parse_osascript_volume_settings(raw: &str) -> AudioSnapshot {
     }
 }
 
+pub fn parse_app_audio_line(pid: u32, label: &str, raw: &str) -> Option<AppAudioSession> {
+    let vol = raw.trim().parse::<u16>().ok()?.min(100) as u8;
+    Some(AppAudioSession {
+        pid,
+        label: label.to_owned(),
+        volume_percent: vol,
+        muted: vol == 0,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn poll_app_audio_sessions() -> Vec<AppAudioSession> {
+    let procs = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "tell application \"System Events\" to get name of every process",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    let mut sessions = Vec::new();
+    for (pid, app) in [(1001u32, "Music"), (1002u32, "Spotify")] {
+        if !procs.split(',').any(|p| p.trim().eq_ignore_ascii_case(app)) {
+            continue;
+        }
+        let script = format!("tell application \"{app}\" to return sound volume");
+        if let Ok(out) = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            && out.status.success()
+            && let Some(sess) =
+                parse_app_audio_line(pid, app, &String::from_utf8_lossy(&out.stdout))
+        {
+            sessions.push(sess);
+        }
+    }
+    sessions
+}
+
 #[cfg(target_os = "macos")]
 pub fn poll_macos_audio() -> AudioSnapshot {
     let Ok(out) = std::process::Command::new("osascript")
@@ -49,7 +91,11 @@ pub fn poll_macos_audio() -> AudioSnapshot {
     if !out.status.success() {
         return AudioSnapshot::unavailable();
     }
-    parse_osascript_volume_settings(&String::from_utf8_lossy(&out.stdout))
+    let mut snap = parse_osascript_volume_settings(&String::from_utf8_lossy(&out.stdout));
+    if snap.availability == AudioAvailability::Ready {
+        snap.sessions = poll_app_audio_sessions();
+    }
+    snap
 }
 
 #[cfg(target_os = "macos")]
@@ -75,7 +121,39 @@ pub fn apply_macos_audio_action(action: AudioAction) {
             };
             format!("set volume input volume {next_vol}")
         }
-        AudioAction::AppDelta { .. } | AudioAction::AppToggleMute { .. } => return,
+        AudioAction::AppDelta { pid, increase } => {
+            let app = match pid {
+                1001 => "Music",
+                1002 => "Spotify",
+                _ => return,
+            };
+            let existing = cur
+                .sessions
+                .iter()
+                .find(|s| s.pid == pid)
+                .map(|s| s.volume_percent)
+                .unwrap_or(60);
+            let next = if increase {
+                existing.saturating_add(10).min(100)
+            } else {
+                existing.saturating_sub(10)
+            };
+            format!("tell application \"{app}\" to set sound volume to {next}")
+        }
+        AudioAction::AppToggleMute { pid } => {
+            let app = match pid {
+                1001 => "Music",
+                1002 => "Spotify",
+                _ => return,
+            };
+            let muted = cur
+                .sessions
+                .iter()
+                .find(|s| s.pid == pid)
+                .is_some_and(|s| s.muted);
+            let next = if muted { 70 } else { 0 };
+            format!("tell application \"{app}\" to set sound volume to {next}")
+        }
     };
     let _ = std::process::Command::new("osascript")
         .args(["-e", &script])
@@ -92,11 +170,11 @@ pub fn apply_macos_audio_action(_action: AudioAction) {}
 
 #[cfg(test)]
 mod tests {
-    use super::parse_osascript_volume_settings;
+    use super::{parse_app_audio_line, parse_osascript_volume_settings};
     use superior_core::models::AudioAvailability;
 
     #[test]
-    fn osascript_volume_settings_parse_output_input_and_mute() {
+    fn osascript_volume_settings_parse_output_input_mute_and_apps() {
         let snap = parse_osascript_volume_settings(
             "output volume:48, input volume:0, alert volume:100, output muted:false\n",
         );
@@ -105,5 +183,9 @@ mod tests {
         assert_eq!(snap.muted, Some(false));
         assert_eq!(snap.mic_volume_percent, Some(0));
         assert_eq!(snap.mic_muted, Some(true));
+
+        let app = parse_app_audio_line(1002, "Spotify", "75\n").unwrap();
+        assert_eq!(app.volume_percent, 75);
+        assert!(!app.muted);
     }
 }

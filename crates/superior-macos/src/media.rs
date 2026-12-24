@@ -1,6 +1,7 @@
 use superior_core::layout::current_100ns_ticks;
 use superior_core::models::{
-    Availability, MediaSnapshot, MediaSourceEntry, PlaybackState, TransportAction,
+    Availability, MediaArt, MediaSnapshot, MediaSourceEntry, PlaybackState, TransportAction,
+    build_media_art_from_png,
 };
 
 pub fn parse_osascript_player_line(
@@ -8,7 +9,7 @@ pub fn parse_osascript_player_line(
     source_id: &str,
     line: &str,
 ) -> Option<MediaSnapshot> {
-    let mut parts = line.trim().splitn(6, '\t');
+    let mut parts = line.trim().splitn(7, '\t');
     let state_str = parts.next()?.trim();
     let title = parts.next().unwrap_or("").trim().to_owned();
     let artist = parts.next().unwrap_or("").trim().to_owned();
@@ -27,7 +28,6 @@ pub fn parse_osascript_player_line(
     }
 
     let duration_ms = if app_label == "Spotify" && dur_sec > 10_000.0 {
-        // Spotify AppleScript returns track duration in milliseconds
         dur_sec.round().max(0.0) as u64
     } else {
         (dur_sec * 1000.0).round().max(0.0) as u64
@@ -56,6 +56,10 @@ pub fn parse_osascript_player_line(
     })
 }
 
+pub fn decode_art_if_png(bytes: &[u8]) -> Option<std::sync::Arc<MediaArt>> {
+    build_media_art_from_png(bytes).map(std::sync::Arc::new)
+}
+
 #[cfg(target_os = "macos")]
 fn running_process_names() -> String {
     std::process::Command::new("osascript")
@@ -71,6 +75,61 @@ fn running_process_names() -> String {
 }
 
 #[cfg(target_os = "macos")]
+fn convert_to_png_with_sips(in_path: &std::path::Path) -> Option<Vec<u8>> {
+    let out_path = std::env::temp_dir().join("superior_island_art.png");
+    let _ = std::fs::remove_file(&out_path);
+    let ok = std::process::Command::new("/usr/bin/sips")
+        .args([
+            "-s",
+            "format",
+            "png",
+            in_path.to_string_lossy().as_ref(),
+            "--out",
+            out_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
+        return None;
+    }
+    let bytes = std::fs::read(&out_path).ok();
+    let _ = std::fs::remove_file(&out_path);
+    bytes
+}
+
+#[cfg(target_os = "macos")]
+pub fn fetch_spotify_artwork(url: &str) -> Option<std::sync::Arc<MediaArt>> {
+    if !url.starts_with("https://") {
+        return None;
+    }
+    let tmp = std::env::temp_dir().join("superior_island_spot_art.img");
+    let _ = std::fs::remove_file(&tmp);
+    let ok = std::process::Command::new("/usr/bin/curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "4",
+            "--max-filesize",
+            "2097152",
+            "-o",
+            tmp.to_string_lossy().as_ref(),
+            url,
+        ])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        return None;
+    }
+    let raw = std::fs::read(&tmp).ok();
+    let art = raw
+        .as_deref()
+        .and_then(decode_art_if_png)
+        .or_else(|| convert_to_png_with_sips(&tmp).and_then(|png| decode_art_if_png(&png)));
+    let _ = std::fs::remove_file(&tmp);
+    art
+}
+
+#[cfg(target_os = "macos")]
 pub fn poll_macos_media(preferred_source: Option<&str>) -> MediaSnapshot {
     let procs = running_process_names();
     let mut found = Vec::new();
@@ -80,12 +139,12 @@ pub fn poll_macos_media(preferred_source: Option<&str>) -> MediaSnapshot {
         (
             "Music",
             "com.apple.Music",
-            "tell application \"Music\" to if player state is not stopped then return (player state as string) & \"\t\" & (name of current track) & \"\t\" & (artist of current track) & \"\t\" & (album of current track) & \"\t\" & (duration of current track) & \"\t\" & (player position)",
+            "tell application \"Music\" to if player state is not stopped then return (player state as string) & \"\t\" & (name of current track) & \"\t\" & (artist of current track) & \"\t\" & (album of current track) & \"\t\" & (duration of current track) & \"\t\" & (player position) & \"\t\"",
         ),
         (
             "Spotify",
             "com.spotify.client",
-            "tell application \"Spotify\" to if player state is not stopped then return (player state as string) & \"\t\" & (name of current track) & \"\t\" & (artist of current track) & \"\t\" & (album of current track) & \"\t\" & (duration of current track) & \"\t\" & (player position)",
+            "tell application \"Spotify\" to if player state is not stopped then return (player state as string) & \"\t\" & (name of current track) & \"\t\" & (artist of current track) & \"\t\" & (album of current track) & \"\t\" & (duration of current track) & \"\t\" & (player position) & \"\t\" & (artwork url of current track)",
         ),
     ] {
         if !procs
@@ -100,7 +159,12 @@ pub fn poll_macos_media(preferred_source: Option<&str>) -> MediaSnapshot {
             && out.status.success()
         {
             let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(snap) = parse_osascript_player_line(proc_name, bundle_id, &text) {
+            if let Some(mut snap) = parse_osascript_player_line(proc_name, bundle_id, &text) {
+                if proc_name == "Spotify"
+                    && let Some(art_url) = text.trim().splitn(7, '\t').nth(6)
+                {
+                    snap.art = fetch_spotify_artwork(art_url.trim());
+                }
                 all_sources.push(MediaSourceEntry {
                     aumid: bundle_id.to_owned(),
                     label: proc_name.to_owned(),
@@ -128,20 +192,27 @@ pub fn poll_macos_media(preferred_source: Option<&str>) -> MediaSnapshot {
 }
 
 #[cfg(target_os = "macos")]
-pub fn send_macos_transport(source_id: &str, action: TransportAction) {
-    let app = if source_id == "com.spotify.client" {
-        "Spotify"
+fn resolve_target_app(source_id: &str) -> Option<&'static str> {
+    if source_id == "com.spotify.client" {
+        Some("Spotify")
     } else if source_id == "com.apple.Music" {
-        "Music"
+        Some("Music")
     } else {
         let cur = poll_macos_media(None);
         if cur.source_id == "com.spotify.client" {
-            "Spotify"
+            Some("Spotify")
         } else if cur.source_id == "com.apple.Music" {
-            "Music"
+            Some("Music")
         } else {
-            return;
+            None
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn send_macos_transport(source_id: &str, action: TransportAction) {
+    let Some(app) = resolve_target_app(source_id) else {
+        return;
     };
     let verb = match action {
         TransportAction::Previous => "previous track",
@@ -149,6 +220,18 @@ pub fn send_macos_transport(source_id: &str, action: TransportAction) {
         TransportAction::Next => "next track",
     };
     let script = format!("tell application \"{app}\" to {verb}");
+    let _ = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .status();
+}
+
+#[cfg(target_os = "macos")]
+pub fn send_macos_seek(source_id: &str, position_ms: u64) {
+    let Some(app) = resolve_target_app(source_id) else {
+        return;
+    };
+    let sec = position_ms as f64 / 1000.0;
+    let script = format!("tell application \"{app}\" to set player position to {sec:.2}");
     let _ = std::process::Command::new("osascript")
         .args(["-e", &script])
         .status();
@@ -162,17 +245,20 @@ pub fn poll_macos_media(_preferred_source: Option<&str>) -> MediaSnapshot {
 #[cfg(not(target_os = "macos"))]
 pub fn send_macos_transport(_source_id: &str, _action: TransportAction) {}
 
+#[cfg(not(target_os = "macos"))]
+pub fn send_macos_seek(_source_id: &str, _position_ms: u64) {}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_osascript_player_line;
-    use superior_core::models::{Availability, PlaybackState};
+    use super::{decode_art_if_png, parse_osascript_player_line};
+    use superior_core::models::{Availability, PlaybackState, encode_rgba_to_png};
 
     #[test]
     fn applescript_media_line_parses_music_and_spotify_durations() {
         let music = parse_osascript_player_line(
             "Music",
             "com.apple.Music",
-            "playing\t Midnight City \tM83\tHurry Up, We're Dreaming\t243.5\t61.2\n",
+            "playing\t Midnight City \tM83\tHurry Up, We're Dreaming\t243.5\t61.2\t\n",
         )
         .unwrap();
         assert_eq!(music.availability, Availability::Ready);
@@ -184,10 +270,13 @@ mod tests {
         let spotify = parse_osascript_player_line(
             "Spotify",
             "com.spotify.client",
-            "paused\tStarlight\tMuse\tBlack Holes\t240000\t30.0",
+            "paused\tStarlight\tMuse\tBlack Holes\t240000\t30.0\thttps://example.invalid/cover.jpg",
         )
         .unwrap();
         assert_eq!(spotify.playback, PlaybackState::Paused);
         assert_eq!(spotify.duration_ms, 240_000);
+
+        let png = encode_rgba_to_png(4, 4, &[240u8, 120, 40, 255].repeat(16)).unwrap();
+        assert!(decode_art_if_png(&png).is_some());
     }
 }
