@@ -1935,6 +1935,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "superior-macos"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "raw-window-handle",
+ "superior-core",
+ "superior-wgpu",
+ "winit",
+]
+
+[[package]]
 name = "superior-wgpu"
 version = "0.3.0"
 dependencies = [

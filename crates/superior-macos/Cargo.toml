@@ -1,0 +1,18 @@
+[package]
+name = "superior-macos"
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+description = "macOS Cocoa/Metal + wgpu + MediaRemote/AppleScript/CoreAudio/IOKit shell for SuperiorIsland"
+
+[dependencies]
+superior-core = { path = "../superior-core" }
+superior-wgpu = { path = "../superior-wgpu" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.5"
+objc2-app-kit = { version = "0.2", features = ["NSApplication", "NSColor", "NSPanel", "NSPasteboard", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.2", features = ["NSArray", "NSGeometry", "NSString"] }
+raw-window-handle = "0.6"
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }

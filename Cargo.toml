@@ -11,6 +11,7 @@ members = [
     "crates/superior-core",
     "crates/superior-wgpu",
     "crates/superior-linux",
+    "crates/superior-macos",
 ]
 
 [dependencies]

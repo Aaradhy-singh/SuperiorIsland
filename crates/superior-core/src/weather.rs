@@ -70,6 +70,19 @@ pub fn condition_label(code: u16) -> &'static str {
     }
 }
 
+const ALLOWED_OPEN_METEO_HOSTS: &[&str] = &["geocoding-api.open-meteo.com", "api.open-meteo.com"];
+
+pub fn build_open_meteo_url(host: &str, path: &str) -> Option<String> {
+    if !ALLOWED_OPEN_METEO_HOSTS.contains(&host)
+        || !path.starts_with('/')
+        || path.contains('\r')
+        || path.contains('\n')
+    {
+        return None;
+    }
+    Some(format!("https://{host}{path}"))
+}
+
 pub fn url_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.as_bytes() {

@@ -1,5 +1,6 @@
 use crate::shelf::ShelfItem;
 use crate::weather::WeatherSnapshot;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -520,5 +521,122 @@ impl Default for ExpandedSnapshots {
             dnd: DndStatus::default(),
             shelf_items: Vec::new(),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bounded opt-in text clipboard buffer
+// ---------------------------------------------------------------------------
+
+pub const MAX_CLIPBOARD_ITEMS: usize = 4;
+pub const MAX_CLIPBOARD_BYTES: usize = 2048;
+
+#[derive(Clone, Debug, Default)]
+pub struct ClipboardBuffer {
+    pub enabled: bool,
+    pub images_enabled: bool,
+    pub items: VecDeque<String>,
+    pub pinned: Vec<String>,
+}
+
+impl ClipboardBuffer {
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.items.clear();
+            self.pinned.clear();
+        }
+    }
+
+    pub fn set_images_enabled(&mut self, enabled: bool) {
+        self.images_enabled = enabled;
+    }
+
+    pub fn push_captured_text(&mut self, raw: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut bounded = String::new();
+        for ch in trimmed.chars() {
+            if bounded.len() + ch.len_utf8() > MAX_CLIPBOARD_BYTES {
+                break;
+            }
+            bounded.push(ch);
+        }
+        if self.items.front().is_some_and(|first| first == &bounded)
+            || self.pinned.iter().any(|p| p == &bounded)
+        {
+            return false;
+        }
+        self.items.retain(|existing| existing != &bounded);
+        self.items.push_front(bounded);
+        self.items.truncate(MAX_CLIPBOARD_ITEMS);
+        true
+    }
+
+    pub fn pin_item(&mut self, idx: usize) {
+        if idx < self.items.len()
+            && let Some(val) = self.items.remove(idx)
+            && !self.pinned.iter().any(|p| p == &val)
+        {
+            self.pinned.clear();
+            self.pinned.push(val);
+        }
+    }
+
+    pub fn unpin_item(&mut self, idx: usize) {
+        if idx < self.pinned.len() {
+            self.pinned.remove(idx);
+        }
+    }
+
+    pub fn delete_item(&mut self, idx: usize) {
+        if idx < self.items.len() {
+            self.items.remove(idx);
+        }
+    }
+
+    pub fn clear_unpinned(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn snapshot(&self) -> ClipboardSnapshot {
+        ClipboardSnapshot {
+            enabled: self.enabled,
+            images_enabled: self.images_enabled,
+            items: self.items.iter().cloned().collect(),
+            pinned: self.pinned.clone(),
+            images: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClipboardBuffer, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_ITEMS};
+
+    #[test]
+    fn shared_clipboard_buffer_is_opt_in_bounded_and_clears_on_disable() {
+        let mut buf = ClipboardBuffer::default();
+        assert!(!buf.push_captured_text("ignored"));
+        buf.set_enabled(true);
+        assert!(buf.push_captured_text("alpha"));
+        assert!(!buf.push_captured_text("alpha"));
+        for i in 0..8 {
+            let _ = buf.push_captured_text(&format!("entry-{i}"));
+        }
+        assert_eq!(buf.items.len(), MAX_CLIPBOARD_ITEMS);
+        let huge = "x".repeat(MAX_CLIPBOARD_BYTES + 128);
+        assert!(buf.push_captured_text(&huge));
+        assert!(buf.items[0].len() <= MAX_CLIPBOARD_BYTES);
+        buf.pin_item(0);
+        buf.clear_unpinned();
+        assert_eq!(buf.pinned.len(), 1);
+        buf.set_enabled(false);
+        assert!(buf.pinned.is_empty());
     }
 }
