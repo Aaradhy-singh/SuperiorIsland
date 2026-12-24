@@ -3,7 +3,8 @@ use crate::i18n;
 use crate::layout::*;
 use crate::models::{
     AudioAvailability, Availability, BatteryStatus, ExpandedSnapshots, LaunchTarget,
-    LookupSnapshot, LookupStatus, PlaybackState, SPECTRUM_BANDS, SpectrumSnapshot,
+    LookupSnapshot, LookupStatus, NotificationAccess, PlaybackState, SPECTRUM_BANDS,
+    SpectrumSnapshot,
 };
 use crate::qr;
 use crate::settings::{
@@ -582,6 +583,27 @@ fn paint_collapsed(
 ) {
     let settings = state.settings;
     let snaps = state.snapshots;
+    if !(settings.slim_on_maximized && state.slim_maximized)
+        && let Some(banner) = &snaps.notifications.active_banner
+    {
+        canvas.fill_circle_alpha(22.0, 21.0, 12.0, theme.accent, 0.20);
+        canvas.draw_icon(VectorIcon::Bell, 22.0, 21.0, 15.0, theme.accent, 0.98);
+        let title = banner.banner_title();
+        let sub = banner.banner_subtitle();
+        let has_sub = !sub.is_empty() && sub != title;
+        let text_w = (width_dip - 92).max(110);
+        if has_sub {
+            canvas.draw_text(&truncate_text(&title, 26), 40, 5, text_w, theme.text, true);
+            canvas.draw_caption(&truncate_text(&sub, 34), 40, 22, text_w, theme.muted);
+        } else {
+            canvas.draw_text(&truncate_text(&title, 26), 40, 12, text_w, theme.text, true);
+        }
+        let badge_x = (width_dip - 48) as f32;
+        canvas.fill_rounded_rect_f(badge_x, 12.0, 36.0, 18.0, 9.0, theme.accent, 0.22);
+        canvas.draw_rounded_rect_f(badge_x, 12.0, 36.0, 18.0, 9.0, 1.0, theme.accent, 0.55);
+        canvas.draw_caption_centered("NEW", badge_x as i32, 13, 36, 16, theme.accent);
+        return;
+    }
     match effective_pill_mode(settings) {
         CollapsedPillMode::Telemetry => {
             let cpu = snaps.system.cpu_percent.unwrap_or(0);
@@ -1047,6 +1069,12 @@ fn hovered_tooltip(state: &PaintState<'_>) -> Option<String> {
             Theme::display_label(name),
             th.effect.label()
         ));
+    }
+    if state.active_tab == TAB_SETTINGS
+        && state.style_page == STYLE_PAGE_SHELL
+        && SHELL_NOTIF_BUTTON.contains(hx, hy)
+    {
+        return Some("Incoming App Notification Banners".to_owned());
     }
     None
 }
@@ -3258,6 +3286,26 @@ fn paint_settings_tab(
             settings.focus_mode,
             state.hover_pos,
         );
+        let notif_label = match state.snapshots.notifications.access {
+            NotificationAccess::RequiresPackageIdentity => "NOTIF: MSIX ID",
+            NotificationAccess::PermissionDenied => "NOTIF: DENIED",
+            NotificationAccess::Unavailable => "NOTIF: N/A OS",
+            NotificationAccess::Allowed | NotificationAccess::Disabled => {
+                if settings.notifications_enabled {
+                    "NOTIFS: ON"
+                } else {
+                    "NOTIFS: OFF"
+                }
+            }
+        };
+        draw_button(
+            canvas,
+            notif_label,
+            SHELL_NOTIF_BUTTON,
+            theme,
+            settings.notifications_enabled,
+            state.hover_pos,
+        );
         draw_button(
             canvas,
             "HIDE PILL",
@@ -3542,5 +3590,99 @@ mod tests {
                 assert_eq!(canvas.layer_depth, 0);
             }
         }
+
+        // Verify phone-style notification pill & NOTIF status button text.
+        snaps.notifications = crate::models::NotificationSnapshot {
+            enabled: true,
+            access: crate::models::NotificationAccess::RequiresPackageIdentity,
+            items: Vec::new(),
+            active_banner: Some(crate::models::AppNotification {
+                id: 9,
+                app: "WhatsApp".into(),
+                title: "Aaradhy".into(),
+                body: "Call at 7pm".into(),
+            }),
+        };
+        let notif_state = PaintState {
+            settings: &settings,
+            snapshots: &snaps,
+            expanded: false,
+            pinned: false,
+            active_tab: TAB_SETTINGS,
+            style_page: STYLE_PAGE_SHELL,
+            style_theme_scroll_px: 0,
+            timer_mode: TIMER_MODE_COUNTDOWN,
+            tool_page: TOOL_COLOR,
+            calendar_offset_months: 0,
+            shelf_app_picker_open: false,
+            shelf_app_scroll: 0,
+            qr_use_custom: false,
+            slim_maximized: false,
+            lookup_open: false,
+            lookup_query: "",
+            lookup_result: &LookupSnapshot::default(),
+            hover_pos: None,
+            tab_pill_slot: TAB_SETTINGS as f32 * 100.0,
+            tab_slide_px: 0.0,
+            hover_glow_pct: 0.0,
+            countdown_seconds: 300,
+            countdown_running: false,
+            countdown_finished: false,
+            stopwatch_seconds: 0,
+            stopwatch_running: false,
+            stopwatch_laps: &[],
+            focus_phase: FocusPhase::Focus,
+            focus_completed_sessions: 0,
+            focus_remaining_seconds: 1500,
+            focus_running: false,
+            spark_cpu: &[10],
+            spark_gpu: &[10],
+            spark_net: &[10],
+            launch_targets: &[],
+            system_accent: None,
+            autostart_enabled: false,
+            color_pick_preview: None,
+            ocr_text: "",
+            shot_message: "",
+            now_ticks: 0,
+        };
+        let mut collapsed_canvas = MockCanvas::default();
+        paint_layered(
+            &mut collapsed_canvas,
+            crate::layout::NOTIFICATION_PILL_WIDTH,
+            COLLAPSED_HEIGHT,
+            SHADOW_PAD,
+            0.0,
+            &notif_state,
+        );
+        assert!(
+            collapsed_canvas
+                .texts
+                .iter()
+                .any(|t| t.contains("WhatsApp"))
+        );
+        assert!(
+            collapsed_canvas
+                .texts
+                .iter()
+                .any(|t| t.contains("Call at 7pm"))
+        );
+        assert!(collapsed_canvas.texts.iter().any(|t| t == "NEW"));
+        assert!(collapsed_canvas.icons.contains(&VectorIcon::Bell));
+
+        let mut shell_canvas = MockCanvas::default();
+        let shell_state = PaintState {
+            expanded: true,
+            ..notif_state
+        };
+        paint_layered(
+            &mut shell_canvas,
+            EXPANDED_WIDTH,
+            EXPANDED_HEIGHT,
+            SHADOW_PAD,
+            1.0,
+            &shell_state,
+        );
+        assert!(shell_canvas.texts.iter().any(|t| t == "NOTIF: MSIX ID"));
     }
 }

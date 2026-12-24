@@ -689,6 +689,58 @@ impl Default for LookupSnapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NotificationAccess {
+    #[default]
+    Disabled,
+    RequiresPackageIdentity,
+    PermissionDenied,
+    Allowed,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AppNotification {
+    pub id: u64,
+    pub app: String,
+    pub title: String,
+    pub body: String,
+}
+
+impl AppNotification {
+    pub fn banner_title(&self) -> String {
+        let app = self.app.trim();
+        let title = self.title.trim();
+        let body = self.body.trim();
+        if !app.is_empty() && !title.is_empty() && !body.is_empty() {
+            format!("{app} · {title}")
+        } else if !app.is_empty() {
+            app.to_owned()
+        } else if !title.is_empty() {
+            title.to_owned()
+        } else {
+            "Notification".to_owned()
+        }
+    }
+
+    pub fn banner_subtitle(&self) -> String {
+        let body = self.body.trim();
+        if !body.is_empty() {
+            body.to_owned()
+        } else {
+            self.title.trim().to_owned()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NotificationSnapshot {
+    pub enabled: bool,
+    pub access: NotificationAccess,
+    pub items: Vec<AppNotification>,
+    pub active_banner: Option<AppNotification>,
+}
+
 /// Unified point-in-time snapshot bundle passed to the UI painter across all OS frontends.
 #[derive(Clone, Debug)]
 pub struct ExpandedSnapshots {
@@ -702,6 +754,7 @@ pub struct ExpandedSnapshots {
     pub spectrum: SpectrumSnapshot,
     pub weather: WeatherSnapshot,
     pub dnd: DndStatus,
+    pub notifications: NotificationSnapshot,
     pub shelf_items: Vec<ShelfItem>,
 }
 
@@ -718,6 +771,7 @@ impl Default for ExpandedSnapshots {
             spectrum: SpectrumSnapshot::default(),
             weather: WeatherSnapshot::default(),
             dnd: DndStatus::default(),
+            notifications: NotificationSnapshot::default(),
             shelf_items: Vec::new(),
         }
     }

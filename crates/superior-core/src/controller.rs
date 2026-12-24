@@ -2,8 +2,9 @@ use crate::calendar;
 use crate::layout::*;
 use crate::lookup::{LocalCommandOutcome, try_local_command};
 use crate::models::{
-    AudioAction, BrightnessAction, ControlsAction, ExpandedSnapshots, LaunchTarget, LookupSnapshot,
-    LookupStatus, PlaybackState, SystemSnapshot, TransportAction,
+    AppNotification, AudioAction, BrightnessAction, ControlsAction, ExpandedSnapshots,
+    LaunchTarget, LookupSnapshot, LookupStatus, NotificationAccess, PlaybackState, SystemSnapshot,
+    TransportAction,
 };
 use crate::painter::{ColorPickPreview, PaintState, paint_layered};
 use crate::settings::{AccentMode, CollapsedPillMode, SCALE_PRESETS, Settings, next_top_gap_dip};
@@ -49,6 +50,7 @@ pub enum UiAction {
     QuickLookupQuery(String),
     LaunchTarget(String),
     NotifyTimerAlert { title: String, body: String },
+    SetNotificationsEnabled(bool),
     UpdateAutostart(bool),
     SaveSettings(Settings),
     RequestHide,
@@ -93,6 +95,7 @@ pub struct IslandController {
     pub pending_actions: Vec<UiAction>,
     last_clock_minute: u16,
     last_timer_second: u64,
+    pub active_banner_deadline: Option<Instant>,
     pub frames_presented: u64,
     pub needs_repaint: bool,
     pub anim_active: bool,
@@ -147,6 +150,7 @@ impl IslandController {
             pending_actions: Vec::new(),
             last_clock_minute: u16::MAX,
             last_timer_second: u64::MAX,
+            active_banner_deadline: None,
             frames_presented: 0,
             needs_repaint: true,
             anim_active: false,
@@ -209,11 +213,60 @@ impl IslandController {
         let mode = decide_frame_drive(inputs);
         let any_timer_running = self.countdown.is_running()
             || self.stopwatch.is_running()
-            || self.pomodoro.is_running();
+            || self.pomodoro.is_running()
+            || self.active_banner_deadline.is_some();
         if mode == FrameDriveMode::Stopped && any_timer_running {
             FrameDriveMode::Heartbeat
         } else {
             mode
+        }
+    }
+
+    pub fn set_notification_access(&mut self, access: NotificationAccess) {
+        if self.snapshots.notifications.access != access {
+            self.snapshots.notifications.access = access;
+            self.needs_repaint = true;
+        }
+    }
+
+    pub fn push_incoming_notification(&mut self, notif: AppNotification, duration_secs: u64) {
+        if notif.id != 0 {
+            self.snapshots
+                .notifications
+                .items
+                .retain(|n| n.id != notif.id);
+        }
+        self.snapshots.notifications.items.insert(0, notif.clone());
+        self.snapshots.notifications.items.truncate(16);
+        self.snapshots.notifications.active_banner = Some(notif);
+        self.active_banner_deadline =
+            Some(Instant::now() + std::time::Duration::from_secs(duration_secs.max(1)));
+        self.retarget_collapsed_dimensions();
+        self.needs_repaint = true;
+    }
+
+    pub fn dismiss_active_banner(&mut self) {
+        let had_banner = self.snapshots.notifications.active_banner.take().is_some();
+        let had_deadline = self.active_banner_deadline.take().is_some();
+        if had_banner || had_deadline {
+            self.retarget_collapsed_dimensions();
+            self.needs_repaint = true;
+        }
+    }
+
+    fn retarget_collapsed_dimensions(&mut self) {
+        if self.expanded {
+            return;
+        }
+        let (tw, th) = self.target_dims();
+        if self.settings.reduced_motion {
+            self.rig.width.snap(tw as f32);
+            self.rig.height.snap(th as f32);
+            self.anim_active = false;
+        } else {
+            self.rig.width.set_target(tw as f32);
+            self.rig.height.set_target(th as f32);
+            self.anim_active = true;
         }
     }
 
@@ -441,6 +494,12 @@ impl IslandController {
     pub fn step_animation(&mut self, dt_sec: f32) -> bool {
         let mut active = self.rig.step(dt_sec, self.settings.animation_style);
         let now = Instant::now();
+        if self
+            .active_banner_deadline
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.dismiss_active_banner();
+        }
         if self.countdown.tick(now) && self.settings.timer_alerts_enabled {
             self.pending_actions.push(UiAction::NotifyTimerAlert {
                 title: "Countdown Complete".to_owned(),
@@ -560,6 +619,10 @@ impl IslandController {
         let mut actions = Vec::new();
         self.needs_repaint = true;
         if !self.expanded {
+            if self.snapshots.notifications.active_banner.is_some() {
+                self.dismiss_active_banner();
+                return actions;
+            }
             self.set_expanded(true);
             return actions;
         }
@@ -1182,6 +1245,12 @@ impl IslandController {
                 } else if SHELL_FOCUS_BUTTON.contains(x, y) {
                     self.settings.focus_mode = !self.settings.focus_mode;
                     actions.push(UiAction::SaveSettings(self.settings.clone()));
+                } else if SHELL_NOTIF_BUTTON.contains(x, y) {
+                    let next = !self.settings.notifications_enabled;
+                    self.settings.notifications_enabled = next;
+                    self.snapshots.notifications.enabled = next;
+                    actions.push(UiAction::SetNotificationsEnabled(next));
+                    actions.push(UiAction::SaveSettings(self.settings.clone()));
                 } else if SHELL_HIDE_NOW_BUTTON.contains(x, y) {
                     self.visible = false;
                     actions.push(UiAction::RequestHide);
@@ -1332,5 +1401,76 @@ mod tests {
         }
         assert_eq!(ctrl.lookup_snapshot.title, "126");
         assert_eq!(crate::layout::effective_dpi(96, 130), 125);
+    }
+
+    #[test]
+    fn incoming_notification_banner_widens_pill_and_dismisses() {
+        use crate::layout::{
+            COLLAPSED_HEIGHT, FrameDriveMode, NOTIFICATION_PILL_WIDTH, SHELL_NOTIF_BUTTON,
+            STYLE_PAGE_SHELL,
+        };
+        use crate::models::{AppNotification, NotificationAccess};
+
+        let s = Settings {
+            theme: crate::theme::Theme {
+                effect: crate::theme::ShaderEffect::MicaFrost,
+                ..crate::theme::Theme::default()
+            },
+            ..Settings::default()
+        };
+        let mut ctrl = IslandController::new(s, Vec::new(), false);
+        ctrl.set_notification_access(NotificationAccess::Allowed);
+
+        ctrl.push_incoming_notification(
+            AppNotification {
+                id: 77,
+                app: "WhatsApp".into(),
+                title: "Aaradhy".into(),
+                body: "See you at 6".into(),
+            },
+            6,
+        );
+        assert_eq!(
+            ctrl.target_dims(),
+            (NOTIFICATION_PILL_WIDTH, COLLAPSED_HEIGHT)
+        );
+        assert_eq!(ctrl.frame_drive_mode(), FrameDriveMode::Drive);
+
+        // Once the spring settles, Heartbeat remains active until the 6s banner expires.
+        for _ in 0..120 {
+            if !ctrl.step_animation(0.016) {
+                break;
+            }
+        }
+        assert_eq!(ctrl.frame_drive_mode(), FrameDriveMode::Heartbeat);
+
+        let _ = ctrl.on_click(40, 20);
+        assert!(!ctrl.expanded);
+        assert!(ctrl.snapshots.notifications.active_banner.is_none());
+        assert_ne!(ctrl.target_dims().0, NOTIFICATION_PILL_WIDTH);
+
+        ctrl.push_incoming_notification(
+            AppNotification {
+                id: 78,
+                app: "Browser".into(),
+                title: "Download".into(),
+                body: "Ready".into(),
+            },
+            6,
+        );
+        ctrl.active_banner_deadline =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        ctrl.step_animation(0.016);
+        assert!(ctrl.snapshots.notifications.active_banner.is_none());
+
+        ctrl.set_expanded(true);
+        ctrl.set_active_tab(TAB_SETTINGS);
+        ctrl.style_page = STYLE_PAGE_SHELL;
+        let acts = ctrl.on_click(SHELL_NOTIF_BUTTON.x + 8, SHELL_NOTIF_BUTTON.y + 8);
+        assert!(ctrl.settings.notifications_enabled);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetNotificationsEnabled(true)))
+        );
     }
 }

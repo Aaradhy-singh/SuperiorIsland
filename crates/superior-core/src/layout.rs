@@ -16,6 +16,7 @@ pub const SLIM_COLLAPSED_WIDTH: i32 = 144;
 pub const SLIM_COLLAPSED_HEIGHT: i32 = 30;
 pub const GAME_HUD_WIDTH: i32 = 272;
 pub const GAME_HUD_HEIGHT: i32 = 42;
+pub const NOTIFICATION_PILL_WIDTH: i32 = 304;
 
 pub const TAB_MEDIA: u32 = 0;
 pub const TAB_VOLUME: u32 = 1;
@@ -133,8 +134,9 @@ pub const SHELL_TOP_GAP_BUTTON: ButtonRect = ButtonRect::new(340, 130, 136, 26);
 pub const SHELL_EDGE_BUTTON: ButtonRect = ButtonRect::new(20, 166, 146, 28);
 pub const SHELL_HOVER_BUTTON: ButtonRect = ButtonRect::new(175, 166, 146, 28);
 pub const SHELL_SLIM_MAX_BUTTON: ButtonRect = ButtonRect::new(330, 166, 146, 28);
-pub const SHELL_PILL_MODE_BUTTON: ButtonRect = ButtonRect::new(20, 202, 222, 28);
-pub const SHELL_FOCUS_BUTTON: ButtonRect = ButtonRect::new(254, 202, 222, 28);
+pub const SHELL_PILL_MODE_BUTTON: ButtonRect = ButtonRect::new(20, 202, 146, 28);
+pub const SHELL_FOCUS_BUTTON: ButtonRect = ButtonRect::new(175, 202, 146, 28);
+pub const SHELL_NOTIF_BUTTON: ButtonRect = ButtonRect::new(330, 202, 146, 28);
 pub const SHELL_HIDE_NOW_BUTTON: ButtonRect = ButtonRect::new(20, 240, 146, 28);
 pub const SHELL_REMOVE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(175, 240, 146, 28);
 pub const SHELL_QUIT_NOW_BUTTON: ButtonRect = ButtonRect::new(330, 240, 146, 28);
@@ -360,6 +362,9 @@ pub fn active_collapsed_dims_from_snaps(
 ) -> (i32, i32) {
     if settings.slim_on_maximized && slim_maximized {
         return (SLIM_COLLAPSED_WIDTH, SLIM_COLLAPSED_HEIGHT);
+    }
+    if snaps.notifications.active_banner.is_some() {
+        return (NOTIFICATION_PILL_WIDTH, COLLAPSED_HEIGHT);
     }
     if effective_pill_mode(settings) == CollapsedPillMode::Telemetry {
         return (GAME_HUD_WIDTH, GAME_HUD_HEIGHT);

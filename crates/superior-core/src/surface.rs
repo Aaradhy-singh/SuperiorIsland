@@ -43,6 +43,7 @@ pub enum VectorIcon {
     ChevronRight,
     LapFlag,
     Startup,
+    Bell,
     TabMedia,
     TabVolume,
     TabClip,
@@ -828,6 +829,28 @@ pub fn draw_vector_icon_fallback(
                 alpha,
             );
             canvas.draw_circle_alpha(cx, cy - s * 0.25, s * 0.32, stroke, rgb, alpha);
+        }
+        VectorIcon::Bell => {
+            canvas.draw_rounded_rect_f(
+                cx - s * 0.42,
+                cy - s * 0.48,
+                s * 0.84,
+                s * 0.78,
+                s * 0.36,
+                stroke,
+                rgb,
+                alpha,
+            );
+            canvas.draw_line_alpha(
+                cx - s * 0.56,
+                cy + s * 0.30,
+                cx + s * 0.56,
+                cy + s * 0.30,
+                stroke,
+                rgb,
+                alpha,
+            );
+            canvas.fill_circle_alpha(cx, cy + s * 0.48, (s * 0.16).max(1.4), rgb, alpha);
         }
         VectorIcon::ColorPicker
         | VectorIcon::CameraShot
