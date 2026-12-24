@@ -56,7 +56,7 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 - [x] opt-in clipboard text history (bounded and memory-only)
 - [x] clipboard image history (separate opt-in, bounded DIB thumbnails, memory-only)
 - [x] bounded local file shelf with drag-in and click-to-open
-- [ ] notification opt-in listener overlay UI (`NotificationClient` and sparse MSIX kit in `packaging/` exist and run under `--probe`, but no listener thread starts in normal runs and `NotificationSnapshot` has no GUI display)
+- [x] notification opt-in listener overlay UI (phone-style expanded `304×42` collapsed pill banner with Bell icon, click/6s dismiss, Focus/DND gating, `Style -> Shell` `NOTIFS` toggle, Windows `UserNotificationListener` + `GetAt(1)` body extraction with MSIX identity reporting, Linux D-Bus `BecomeMonitor` monitor, and honest macOS `Unavailable` status + internal alert banners)
 - [x] privacy camera/microphone indicators (event-driven `CapabilityAccessManager` registry watcher in `src/privacy.rs`)
 
 ## Phase 3: polish
@@ -96,7 +96,7 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [x] device status/events
 - [x] event-driven volume/device alerts
 - [ ] lock-key status in System tab (`privacy::read_lock_keys` exists in `src/privacy.rs` and `--probe` output, with no System tab UI yet)
-- [ ] Windows notification listener overlay feed with explicit privacy controls (`NotificationClient` runs only under `--probe`, with sparse MSIX kit in `packaging/` and no GUI display yet)
+- [x] cross-platform notification overlay banner with explicit opt-in privacy controls (Windows `UserNotificationListener` in `src/notifications.rs` when MSIX-packaged, Linux D-Bus `BecomeMonitor` in `crates/superior-linux/src/notifications.rs`, and internal alert banners in `crates/superior-macos/src/notifications.rs`; unpackaged Windows EXEs report `RequiresPackageIdentity` and macOS reports `Unavailable` without scraping)
 - [x] clipboard images/snippets with explicit opt-in, limits, and clear controls
 - [x] onboarding, comprehensive settings center, and keyboard navigation
 - [x] reduced-motion option and per-monitor placement
@@ -114,7 +114,7 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [x] extract shared core crate (`crates/superior-core`) for settings, themes, springs, layout, vector painter, timers, QR/tools, weather, and `IslandController`
 - [x] add `crates/superior-wgpu` with 9-mode WGSL backdrop shader (`shader.wgsl`), `WgpuCompositor`, and `tiny-skia` + `fontdue` software `SkiaCanvas`
 - [x] implement Linux (`crates/superior-linux`) and macOS (`crates/superior-macos`) shells (album art, seek, Wi-Fi/BT/Night Tint controls, text+PNG clipboard, screenshot/color picker/OCR tools, live DPI scaling, Quick Lookup, timer alerts, CLI `--selftest`/`--probe`/`--screenshot`), and unified `src/main.rs` dispatch passing 3-target `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] live interactive desktop verification on physical Linux (Wayland & X11, MPRIS2, PipeWire, sysfs/ddcutil, wl-paste/xclip) and macOS (Apple Silicon notch + Metal/AppKit, Apple Music/Spotify, CoreAudio, `NSPasteboard`) hardware
+- [ ] live interactive desktop verification on physical Linux (Wayland & X11, MPRIS2, PipeWire, sysfs/ddcutil, D-Bus `BecomeMonitor` notifications, wl-paste/xclip) and macOS (Apple Silicon notch + Metal/AppKit, Apple Music/Spotify, CoreAudio, `NSPasteboard`) hardware, plus MSIX-packaged Windows toast delivery (`packaging/build-sparse-msix.ps1`)
 - [ ] native Linux `StatusNotifierItem` tray + XDG GlobalShortcuts portal, macOS `NSStatusItem` menu bar extra + global shortcut monitor, and signed `.app` / `.dmg` / `.deb` / AppImage packaging
 
 ## Post-0.3.0
@@ -124,13 +124,14 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [ ] wire in or delete `src/lyrics.rs`, `src/tasks.rs`, `src/notes.rs` and their settings fields and module descriptors (`src/settings.rs`, `src/modules.rs`, `src/main.rs`) — eliminate inactive maintenance weight once product scope is decided
 - [ ] sign the executable so SmartScreen does not warn (`.github/workflows/release.yml`) — the unsigned portable binary triggers Windows Defender SmartScreen warnings on first launch
 
-The Windows notification listener worker (`src/notifications.rs`) and sparse MSIX
-kit (`packaging/`) compile and report status under `--probe`, but the listener thread
-is not started in normal interactive runs, captured notifications have no overlay UI,
-and Microsoft's API requires a manifest capability and user permission while portable
-builds have no package identity. See [PACKAGING_SPIKE.md](PACKAGING_SPIKE.md) for the
-evaluated sparse/full MSIX path and signing requirements; do not silently scrape
-notification contents from other applications.
+The Windows notification listener (`src/notifications.rs`) and sparse MSIX
+kit (`packaging/`) are wired into the opt-in `NOTIFS` toggle (`Style -> Shell`) and
+phone-style collapsed pill banner; when `notifications_enabled` is false or the
+binary lacks package identity, the worker stays idle (`0%` polling overhead) and
+unpackaged builds surface `NOTIF: MSIX ID`. See [PACKAGING_SPIKE.md](PACKAGING_SPIKE.md)
+for the evaluated sparse/full MSIX path and signing requirements; external notification
+capture never scrapes UI trees or private OS databases (so macOS remains limited to
+internal timer/tool banners).
 
 Do not copy source code or assets from reference projects. Preserve the MIT
 license of SuperiorIsland and review third-party licenses before any reuse.

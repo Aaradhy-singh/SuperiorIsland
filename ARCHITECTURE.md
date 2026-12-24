@@ -72,16 +72,16 @@ Implemented optional modules:
 - Battery and Bluetooth
 - App shortcuts (Shelf and launcher)
 - File shelf
+- Incoming notification pill banners (opt-in: Windows `UserNotificationListener` when MSIX-packaged, Linux D-Bus `BecomeMonitor`, and internal timer/tool banners across Windows/Linux/macOS; macOS blocks third-party OS notification reading)
 
 Present in the source tree but not part of the shipped binary (compiled only under `cfg(test)`, not declared in `main.rs`, or `--probe`-only):
 
 - Coding-agent status (`src/agents.rs`, `--probe`-only; `agents_enabled` preserved for settings backward compatibility)
-- Windows notification listener (`src/notifications.rs`, `--probe`-only; requires MSIX package identity; `notifications_enabled` preserved for settings backward compatibility)
 - Lyrics (`src/lyrics.rs`, `#[cfg(test)]`)
 - Tasks and reminders (`src/tasks.rs`, `#[cfg(test)]`)
 - Notes and checklist (`src/notes.rs`, not declared in `main.rs`)
 
-Settings fields and module descriptors for lyrics, tasks, coding agents, and notification listening are registered in `settings.rs` and `modules.rs` (and printed by `--selftest`) with no live GUI effect.
+Settings fields and module descriptors for lyrics, tasks, and coding agents are registered in `settings.rs` and `modules.rs` (and printed by `--selftest`) with no live GUI effect.
 
 Planned, no code yet:
 
