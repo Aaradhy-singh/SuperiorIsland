@@ -1908,6 +1908,7 @@ name = "superior-core"
 version = "0.3.0"
 dependencies = [
  "libc",
+ "png",
  "serde",
  "serde_json",
 ]

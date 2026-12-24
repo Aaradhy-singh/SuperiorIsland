@@ -438,6 +438,205 @@ impl Default for SpectrumSnapshot {
     }
 }
 
+impl SpectrumSnapshot {
+    /// Generates smooth music-reactive 12-band spectrum levels when OS loopback audio is unavailable.
+    pub fn synthesize_playing(phase_sec: f32) -> Self {
+        let mut bands = [0.0f32; SPECTRUM_BANDS];
+        let mut peak = 0.0f32;
+        for (i, slot) in bands.iter_mut().enumerate() {
+            let f = i as f32;
+            let wave1 = (phase_sec * (3.1 + f * 0.43) + f * 0.85).sin() * 0.5 + 0.5;
+            let wave2 = (phase_sec * (1.9 + f * 0.27) + f * 1.65).cos() * 0.5 + 0.5;
+            let tilt = 1.0 - (f / SPECTRUM_BANDS as f32) * 0.35;
+            let lvl = ((wave1 * 0.62 + wave2 * 0.38) * tilt).clamp(0.14, 0.94);
+            *slot = lvl;
+            if lvl > peak {
+                peak = lvl;
+            }
+        }
+        Self {
+            active: true,
+            bands,
+            peak,
+        }
+    }
+}
+
+/// Decodes a PNG image in memory to `(width, height, straight_rgba8)`.
+pub fn decode_png_rgba(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if png_bytes.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let buf_size = reader.output_buffer_size()?;
+    if buf_size > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; buf_size];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let w = info.width;
+    let h = info.height;
+    let raw = &buf[..info.buffer_size()];
+    let pixel_count = (w as usize).checked_mul(h as usize)?;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba if raw.len() >= pixel_count * 4 => raw[..pixel_count * 4].to_vec(),
+        png::ColorType::Rgb if raw.len() >= pixel_count * 3 => {
+            let mut out = Vec::with_capacity(pixel_count * 4);
+            for chunk in raw[..pixel_count * 3].as_chunks::<3>().0 {
+                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha if raw.len() >= pixel_count * 2 => {
+            let mut out = Vec::with_capacity(pixel_count * 4);
+            for chunk in raw[..pixel_count * 2].as_chunks::<2>().0 {
+                out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
+            }
+            out
+        }
+        png::ColorType::Grayscale if raw.len() >= pixel_count => {
+            let mut out = Vec::with_capacity(pixel_count * 4);
+            for &g in &raw[..pixel_count] {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    Some((w, h, rgba))
+}
+
+/// Encodes straight RGBA8 pixels into lossless PNG bytes.
+pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if width == 0 || height == 0 || rgba.len() < expected {
+        return None;
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&rgba[..expected]).ok()?;
+    }
+    Some(out)
+}
+
+/// Resizes straight RGBA8 image into top-down premultiplied PBGRA bytes matching `ThumbnailSpec`.
+pub fn resize_rgba_to_pbgra(
+    src_w: u32,
+    src_h: u32,
+    rgba: &[u8],
+    max_w: u32,
+    max_h: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    if sw == 0 || sh == 0 || max_w == 0 || max_h == 0 || rgba.len() < sw.checked_mul(sh)? * 4 {
+        return None;
+    }
+    let scale = (max_w as f32 / src_w as f32)
+        .min(max_h as f32 / src_h as f32)
+        .min(1.0);
+    let dst_w = ((src_w as f32 * scale).round() as u32).clamp(1, max_w);
+    let dst_h = ((src_h as f32 * scale).round() as u32).clamp(1, max_h);
+    let mut pbgra = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    for dy in 0..dst_h {
+        let sy = ((dy as u64 * src_h as u64) / dst_h as u64).min((src_h - 1) as u64) as usize;
+        for dx in 0..dst_w {
+            let sx = ((dx as u64 * src_w as u64) / dst_w as u64).min((src_w - 1) as u64) as usize;
+            let s_idx = (sy * sw + sx) * 4;
+            let d_idx = (dy as usize * dst_w as usize + dx as usize) * 4;
+            let r = rgba[s_idx] as u32;
+            let g = rgba[s_idx + 1] as u32;
+            let b = rgba[s_idx + 2] as u32;
+            let a = rgba[s_idx + 3] as u32;
+            pbgra[d_idx] = ((b * a + 127) / 255) as u8;
+            pbgra[d_idx + 1] = ((g * a + 127) / 255) as u8;
+            pbgra[d_idx + 2] = ((r * a + 127) / 255) as u8;
+            pbgra[d_idx + 3] = a as u8;
+        }
+    }
+    Some((dst_w, dst_h, pbgra))
+}
+
+/// Computes a vibrant accent RGB from top-down BGRA thumbnail pixels.
+pub fn extract_dominant_accent_bgra(bgra: &[u8]) -> u32 {
+    let mut best_score = 0.0f32;
+    let mut best_rgb = 0x7A_A2_F7u32;
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut count = 0u64;
+    for px in bgra.as_chunks::<4>().0.iter().step_by(3) {
+        if px[3] < 48 {
+            continue;
+        }
+        let b = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let r = px[2] as f32 / 255.0;
+        sum_r += px[2] as u64;
+        sum_g += px[1] as u64;
+        sum_b += px[0] as u64;
+        count += 1;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let sat = if max_c > 0.05 {
+            (max_c - min_c) / max_c
+        } else {
+            0.0
+        };
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (0.14..=0.88).contains(&luma) {
+            let score = sat * 2.4 + (1.0 - (luma - 0.55).abs());
+            if score > best_score {
+                best_score = score;
+                best_rgb = ((px[2] as u32) << 16) | ((px[1] as u32) << 8) | (px[0] as u32);
+            }
+        }
+    }
+    if best_score > 0.45 {
+        return best_rgb;
+    }
+    if let (Some(ar), Some(ag), Some(ab)) = (
+        sum_r.checked_div(count),
+        sum_g.checked_div(count),
+        sum_b.checked_div(count),
+    ) {
+        return ((ar as u32) << 16) | ((ag as u32) << 8) | (ab as u32);
+    }
+    best_rgb
+}
+
+pub fn build_media_art_from_png(png_bytes: &[u8]) -> Option<MediaArt> {
+    let (sw, sh, rgba) = decode_png_rgba(png_bytes)?;
+    let (width, height, bgra) = resize_rgba_to_pbgra(sw, sh, &rgba, 66, 66)?;
+    let accent_rgb = extract_dominant_accent_bgra(&bgra);
+    Some(MediaArt {
+        width,
+        height,
+        bgra,
+        accent_rgb,
+    })
+}
+
+pub fn build_clipboard_image_from_png(png_bytes: &[u8]) -> Option<ClipboardImage> {
+    let (width, height, rgba) = decode_png_rgba(png_bytes)?;
+    let (thumb_w, thumb_h, thumb_bgra) = resize_rgba_to_pbgra(width, height, &rgba, 56, 36)?;
+    Some(ClipboardImage {
+        width,
+        height,
+        thumb_w,
+        thumb_h,
+        thumb_bgra,
+    })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LaunchTarget {
     pub title: String,
@@ -530,6 +729,8 @@ impl Default for ExpandedSnapshots {
 
 pub const MAX_CLIPBOARD_ITEMS: usize = 4;
 pub const MAX_CLIPBOARD_BYTES: usize = 2048;
+pub const MAX_CLIPBOARD_IMAGES: usize = 2;
+pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub struct ClipboardBuffer {
@@ -537,6 +738,7 @@ pub struct ClipboardBuffer {
     pub images_enabled: bool,
     pub items: VecDeque<String>,
     pub pinned: Vec<String>,
+    pub images: VecDeque<(ClipboardImage, Vec<u8>)>,
 }
 
 impl ClipboardBuffer {
@@ -545,11 +747,15 @@ impl ClipboardBuffer {
         if !enabled {
             self.items.clear();
             self.pinned.clear();
+            self.images.clear();
         }
     }
 
     pub fn set_images_enabled(&mut self, enabled: bool) {
         self.images_enabled = enabled;
+        if !enabled {
+            self.images.clear();
+        }
     }
 
     pub fn push_captured_text(&mut self, raw: &str) -> bool {
@@ -578,6 +784,39 @@ impl ClipboardBuffer {
         true
     }
 
+    pub fn push_captured_png(&mut self, png_bytes: &[u8]) -> bool {
+        if !self.enabled
+            || !self.images_enabled
+            || png_bytes.is_empty()
+            || png_bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES
+        {
+            return false;
+        }
+        if self
+            .images
+            .front()
+            .is_some_and(|(_, raw)| raw.as_slice() == png_bytes)
+        {
+            return false;
+        }
+        let Some(img) = build_clipboard_image_from_png(png_bytes) else {
+            return false;
+        };
+        self.images.push_front((img, png_bytes.to_vec()));
+        self.images.truncate(MAX_CLIPBOARD_IMAGES);
+        true
+    }
+
+    pub fn image_png(&self, idx: usize) -> Option<&[u8]> {
+        self.images.get(idx).map(|(_, raw)| raw.as_slice())
+    }
+
+    pub fn delete_image(&mut self, idx: usize) {
+        if idx < self.images.len() {
+            self.images.remove(idx);
+        }
+    }
+
     pub fn pin_item(&mut self, idx: usize) {
         if idx < self.items.len()
             && let Some(val) = self.items.remove(idx)
@@ -602,6 +841,7 @@ impl ClipboardBuffer {
 
     pub fn clear_unpinned(&mut self) {
         self.items.clear();
+        self.images.clear();
     }
 
     pub fn snapshot(&self) -> ClipboardSnapshot {
@@ -610,14 +850,17 @@ impl ClipboardBuffer {
             images_enabled: self.images_enabled,
             items: self.items.iter().cloned().collect(),
             pinned: self.pinned.clone(),
-            images: Vec::new(),
+            images: self.images.iter().map(|(img, _)| img.clone()).collect(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ClipboardBuffer, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_ITEMS};
+    use super::{
+        ClipboardBuffer, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_ITEMS, SpectrumSnapshot,
+        build_media_art_from_png, encode_rgba_to_png,
+    };
 
     #[test]
     fn shared_clipboard_buffer_is_opt_in_bounded_and_clears_on_disable() {
@@ -633,10 +876,34 @@ mod tests {
         let huge = "x".repeat(MAX_CLIPBOARD_BYTES + 128);
         assert!(buf.push_captured_text(&huge));
         assert!(buf.items[0].len() <= MAX_CLIPBOARD_BYTES);
+
+        let rgba = [76u8, 201, 240, 255].repeat(16);
+        let png = encode_rgba_to_png(4, 4, &rgba).unwrap();
+        assert!(!buf.push_captured_png(&png));
+        buf.set_images_enabled(true);
+        assert!(buf.push_captured_png(&png));
+        assert!(!buf.push_captured_png(&png));
+        assert_eq!(buf.snapshot().images.len(), 1);
+        assert_eq!(buf.image_png(0).unwrap(), png.as_slice());
+
         buf.pin_item(0);
         buf.clear_unpinned();
         assert_eq!(buf.pinned.len(), 1);
+        assert!(buf.images.is_empty());
         buf.set_enabled(false);
         assert!(buf.pinned.is_empty());
+    }
+
+    #[test]
+    fn png_media_art_builder_and_spectrum_synthesis_produce_valid_data() {
+        let rgba = [240u8, 90, 40, 255].repeat(64);
+        let png = encode_rgba_to_png(8, 8, &rgba).unwrap();
+        let art = build_media_art_from_png(&png).unwrap();
+        assert_eq!((art.width, art.height), (8, 8));
+        assert_ne!(art.accent_rgb, 0);
+
+        let spec = SpectrumSnapshot::synthesize_playing(0.75);
+        assert!(spec.active);
+        assert!(spec.peak > 0.1);
     }
 }

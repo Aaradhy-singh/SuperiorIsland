@@ -1,14 +1,16 @@
+use crate::calendar;
 use crate::layout::*;
+use crate::lookup::{LocalCommandOutcome, try_local_command};
 use crate::models::{
-    AudioAction, BrightnessAction, ControlsAction, ExpandedSnapshots, LaunchTarget, PlaybackState,
-    SystemSnapshot, TransportAction,
+    AudioAction, BrightnessAction, ControlsAction, ExpandedSnapshots, LaunchTarget, LookupSnapshot,
+    LookupStatus, PlaybackState, SystemSnapshot, TransportAction,
 };
 use crate::painter::{ColorPickPreview, PaintState, paint_layered};
 use crate::settings::{AccentMode, CollapsedPillMode, SCALE_PRESETS, Settings, next_top_gap_dip};
 use crate::shelf::FileShelf;
 use crate::surface::Canvas2d;
 use crate::theme::Theme;
-use crate::timer::{CountdownTimer, PomodoroTimer, Stopwatch};
+use crate::timer::{CountdownTimer, FocusPhase, PomodoroTimer, Stopwatch};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -17,6 +19,7 @@ const SPARK_HISTORY_LEN: usize = 24;
 #[derive(Clone, Debug)]
 pub enum UiAction {
     MediaTransport(TransportAction),
+    MediaSeek(u64),
     MediaSelectSource(Option<String>),
     Audio(AudioAction),
     Brightness(BrightnessAction),
@@ -43,6 +46,9 @@ pub enum UiAction {
     OcrCapture,
     LockWorkstation,
     PickCustomAccent,
+    QuickLookupQuery(String),
+    LaunchTarget(String),
+    NotifyTimerAlert { title: String, body: String },
     UpdateAutostart(bool),
     SaveSettings(Settings),
     RequestHide,
@@ -81,6 +87,12 @@ pub struct IslandController {
     pub color_pick_preview: Option<ColorPickPreview>,
     pub ocr_text: String,
     pub shot_message: String,
+    pub lookup_open: bool,
+    pub lookup_query: String,
+    pub lookup_snapshot: LookupSnapshot,
+    pub pending_actions: Vec<UiAction>,
+    last_clock_minute: u16,
+    last_timer_second: u64,
     pub frames_presented: u64,
     pub needs_repaint: bool,
     pub anim_active: bool,
@@ -129,6 +141,12 @@ impl IslandController {
             color_pick_preview: None,
             ocr_text: String::new(),
             shot_message: String::new(),
+            lookup_open: false,
+            lookup_query: String::new(),
+            lookup_snapshot: LookupSnapshot::default(),
+            pending_actions: Vec::new(),
+            last_clock_minute: u16::MAX,
+            last_timer_second: u64::MAX,
             frames_presented: 0,
             needs_repaint: true,
             anim_active: false,
@@ -182,13 +200,21 @@ impl IslandController {
             spectrum_enabled: self.settings.spectrum_style != crate::settings::SpectrumStyle::Off,
             on_media_tab: self.active_tab == TAB_MEDIA,
             pill_shows_media: effective_pill_mode(&self.settings) == CollapsedPillMode::ClockMedia,
-            lookup_open: false,
+            lookup_open: self.lookup_open,
             pointer_over_island: self.pointer_over_island,
             hover_glow_settling: self.rig.has_hover_glow_settling(),
             transition_running: self.rig.has_active_transition(),
             animated_background: self.settings.animated_background,
         };
-        decide_frame_drive(inputs)
+        let mode = decide_frame_drive(inputs);
+        let any_timer_running = self.countdown.is_running()
+            || self.stopwatch.is_running()
+            || self.pomodoro.is_running();
+        if mode == FrameDriveMode::Stopped && any_timer_running {
+            FrameDriveMode::Heartbeat
+        } else {
+            mode
+        }
     }
 
     pub fn push_system_sample(&mut self, sys: &SystemSnapshot) {
@@ -316,11 +342,145 @@ impl IslandController {
         false
     }
 
+    pub fn toggle_lookup(&mut self) {
+        if self.lookup_open {
+            self.lookup_open = false;
+        } else {
+            self.set_expanded(true);
+            self.pinned = true;
+            self.lookup_open = true;
+        }
+        self.needs_repaint = true;
+    }
+
+    pub fn on_lookup_char(&mut self, ch: char) -> bool {
+        if !self.lookup_open || ch.is_control() || self.lookup_query.chars().count() >= 80 {
+            return false;
+        }
+        self.lookup_query.push(ch);
+        if let Some(LocalCommandOutcome::Snapshot(snap)) =
+            try_local_command(&self.lookup_query, &self.launch_targets)
+        {
+            self.lookup_snapshot = snap;
+        }
+        self.needs_repaint = true;
+        true
+    }
+
+    pub fn on_lookup_backspace(&mut self) -> bool {
+        if !self.lookup_open || self.lookup_query.is_empty() {
+            return false;
+        }
+        self.lookup_query.pop();
+        if self.lookup_query.is_empty() {
+            self.lookup_snapshot = LookupSnapshot::default();
+        } else if let Some(LocalCommandOutcome::Snapshot(snap)) =
+            try_local_command(&self.lookup_query, &self.launch_targets)
+        {
+            self.lookup_snapshot = snap;
+        }
+        self.needs_repaint = true;
+        true
+    }
+
+    pub fn submit_lookup(&mut self) -> Vec<UiAction> {
+        let mut out = Vec::new();
+        let trimmed = self.lookup_query.trim().to_owned();
+        if trimmed.is_empty() {
+            return out;
+        }
+        if let Some(outcome) = try_local_command(&trimmed, &self.launch_targets) {
+            match outcome {
+                LocalCommandOutcome::Snapshot(snap) => {
+                    self.lookup_snapshot = snap;
+                }
+                LocalCommandOutcome::SetWeatherCity(city) => {
+                    self.settings.weather_enabled = true;
+                    self.settings.weather_city = city.clone();
+                    self.lookup_snapshot = LookupSnapshot {
+                        status: LookupStatus::Found,
+                        query: trimmed,
+                        title: format!("Weather city: {city}"),
+                        subtitle: "Open-Meteo".to_owned(),
+                        definition: "Fetching forecast for selected city.".to_owned(),
+                        example: String::new(),
+                        source: "Weather".to_owned(),
+                        recent: Vec::new(),
+                    };
+                    out.push(UiAction::ConfigureWeather {
+                        enabled: true,
+                        city,
+                    });
+                    out.push(UiAction::SaveSettings(self.settings.clone()));
+                }
+                LocalCommandOutcome::LaunchTarget { title, target } => {
+                    self.lookup_open = false;
+                    self.lookup_query.clear();
+                    self.lookup_snapshot = LookupSnapshot::default();
+                    let _ = &title;
+                    out.push(UiAction::LaunchTarget(target));
+                }
+            }
+            self.needs_repaint = true;
+            return out;
+        }
+        self.lookup_snapshot = LookupSnapshot {
+            status: LookupStatus::Loading,
+            query: trimmed.clone(),
+            ..LookupSnapshot::default()
+        };
+        out.push(UiAction::QuickLookupQuery(trimmed));
+        self.needs_repaint = true;
+        out
+    }
+
+    pub fn drain_pending_actions(&mut self) -> Vec<UiAction> {
+        std::mem::take(&mut self.pending_actions)
+    }
+
     pub fn step_animation(&mut self, dt_sec: f32) -> bool {
         let mut active = self.rig.step(dt_sec, self.settings.animation_style);
         let now = Instant::now();
-        let _ = self.countdown.tick(now);
-        let _ = self.pomodoro.tick(now);
+        if self.countdown.tick(now) && self.settings.timer_alerts_enabled {
+            self.pending_actions.push(UiAction::NotifyTimerAlert {
+                title: "Countdown Complete".to_owned(),
+                body: "Your SuperiorIsland timer finished.".to_owned(),
+            });
+            self.needs_repaint = true;
+        }
+        if self.pomodoro.tick(now) && self.settings.timer_alerts_enabled {
+            let phase_name = match self.pomodoro.phase() {
+                FocusPhase::Focus => "Focus Session Started",
+                FocusPhase::Break => "Break Time",
+            };
+            self.pending_actions.push(UiAction::NotifyTimerAlert {
+                title: phase_name.to_owned(),
+                body: "SuperiorIsland Pomodoro cycle updated.".to_owned(),
+            });
+            self.needs_repaint = true;
+        }
+        let timer_sec = match self.timer_mode {
+            TIMER_MODE_STOPWATCH => self.stopwatch.elapsed_seconds(now),
+            TIMER_MODE_POMODORO => self.pomodoro.remaining_seconds(now),
+            _ => self.countdown.remaining_seconds(now),
+        };
+        let timer_active = self.countdown.is_running()
+            || self.stopwatch.is_running()
+            || self.pomodoro.is_running();
+        if timer_active && timer_sec != self.last_timer_second {
+            self.last_timer_second = timer_sec;
+            self.needs_repaint = true;
+        }
+        let dt = calendar::current_local_datetime();
+        let hm = (dt.hour as u16) * 60 + dt.minute as u16;
+        if hm != self.last_clock_minute {
+            self.last_clock_minute = hm;
+            if effective_pill_mode(&self.settings).shows_clock()
+                || (self.expanded && self.active_tab == TAB_PLAN)
+            {
+                self.needs_repaint = true;
+            }
+        }
         if !active && !self.rig.has_active_transition() {
             self.anim_active = false;
         } else {
@@ -363,6 +523,9 @@ impl IslandController {
             shelf_app_scroll: self.shelf_app_scroll,
             qr_use_custom: self.qr_use_custom,
             slim_maximized: self.slim_maximized,
+            lookup_open: self.lookup_open,
+            lookup_query: &self.lookup_query,
+            lookup_result: &self.lookup_snapshot,
             hover_pos: self.hover_pos,
             tab_pill_slot: self.rig.tab_pill_slot.value,
             tab_slide_px: self.rig.tab_slide_px.value,
@@ -421,6 +584,10 @@ impl IslandController {
             actions.push(UiAction::SaveSettings(self.settings.clone()));
             return actions;
         }
+        if (96..=308).contains(&x) && (12..=38).contains(&y) {
+            self.toggle_lookup();
+            return actions;
+        }
         if HEADER_GAP_BUTTON.contains(x, y) {
             self.settings.top_gap_dip = next_top_gap_dip(self.settings.top_gap_dip);
             actions.push(UiAction::SaveSettings(self.settings.clone()));
@@ -446,8 +613,22 @@ impl IslandController {
             return actions;
         }
         if let Some(tab) = tab_at(x, y) {
+            self.lookup_open = false;
             if tab != self.active_tab {
                 self.set_active_tab(tab);
+            }
+            return actions;
+        }
+
+        if self.lookup_open {
+            if ButtonRect::new(422, 102, 42, 32).contains(x, y) {
+                self.lookup_open = false;
+            } else if ButtonRect::new(422, 144, 42, 26).contains(x, y)
+                && !self.lookup_snapshot.title.is_empty()
+            {
+                actions.push(UiAction::ClipboardCopyString(
+                    self.lookup_snapshot.title.clone(),
+                ));
             }
             return actions;
         }
@@ -489,6 +670,15 @@ impl IslandController {
         if !self.settings.onboarding_completed && ONBOARDING_GOT_IT_BUTTON.contains(x, y) {
             self.settings.onboarding_completed = true;
             actions.push(UiAction::SaveSettings(self.settings.clone()));
+            return;
+        }
+        if (158..=178).contains(&y)
+            && (20..=476).contains(&x)
+            && self.snapshots.media.duration_ms > 0
+        {
+            let frac = ((x - 20) as f32 / 456.0).clamp(0.0, 1.0);
+            let pos_ms = ((self.snapshots.media.duration_ms as f32) * frac).round() as u64;
+            actions.push(UiAction::MediaSeek(pos_ms));
             return;
         }
         if (206..=248).contains(&y) {
@@ -1095,5 +1285,52 @@ mod tests {
         );
         ctrl.cycle_tab(2);
         assert_eq!(ctrl.active_tab, 5);
+    }
+
+    #[test]
+    fn controller_supports_media_seek_quick_lookup_and_timer_heartbeat() {
+        let s = Settings {
+            theme: crate::theme::Theme {
+                effect: crate::theme::ShaderEffect::MicaFrost,
+                ..crate::theme::Theme::default()
+            },
+            ..Settings::default()
+        };
+        let mut ctrl = IslandController::new(
+            s,
+            vec![LaunchTarget {
+                title: "Firefox".into(),
+                subtitle: "Browser".into(),
+                target: "firefox".into(),
+                kind_badge: "APP",
+            }],
+            false,
+        );
+        assert_eq!(
+            ctrl.frame_drive_mode(),
+            crate::layout::FrameDriveMode::Stopped
+        );
+        ctrl.countdown.select_minutes(5);
+        ctrl.countdown.toggle(std::time::Instant::now());
+        assert_eq!(
+            ctrl.frame_drive_mode(),
+            crate::layout::FrameDriveMode::Heartbeat
+        );
+
+        ctrl.set_expanded(true);
+        ctrl.snapshots.media.duration_ms = 100_000;
+        let acts = ctrl.on_click(248, 168);
+        assert!(matches!(
+            acts.as_slice(),
+            [UiAction::MediaSeek(ms)] if (48_000..=52_000).contains(ms)
+        ));
+
+        ctrl.toggle_lookup();
+        assert!(ctrl.lookup_open);
+        for ch in "=120+5%".chars() {
+            assert!(ctrl.on_lookup_char(ch));
+        }
+        assert_eq!(ctrl.lookup_snapshot.title, "126");
+        assert_eq!(crate::layout::effective_dpi(96, 130), 125);
     }
 }

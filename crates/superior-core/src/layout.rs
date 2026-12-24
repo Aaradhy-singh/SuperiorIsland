@@ -143,6 +143,13 @@ pub fn scale_for_dpi(value: i32, dpi: u32) -> i32 {
     ((value as f32) * (dpi.max(96) as f32 / 96.0)).round() as i32
 }
 
+pub fn effective_dpi(base_dpi: u32, scale_percent: u32) -> u32 {
+    let clamped_scale = scale_percent.clamp(70, 150) as f32 / 100.0;
+    ((base_dpi.max(96) as f32) * clamped_scale)
+        .round()
+        .max(72.0) as u32
+}
+
 pub fn adaptive_frame_interval_ms(monitor_hz: u32, target_fps: u32) -> u32 {
     let fps = target_fps.clamp(15, 240).min(monitor_hz.max(30));
     (1000 / fps).max(4)

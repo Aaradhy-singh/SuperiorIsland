@@ -539,6 +539,76 @@ pub fn convert_units(value: f64, from: &str, to: &str) -> Option<f64> {
     None
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColorPickResult {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub hex: String,
+    pub rgb_css: String,
+    pub hsl_css: String,
+    pub contrast_white: String,
+    pub contrast_black: String,
+}
+
+/// Formats an RGB triplet into `#RRGGBB`, `rgb(...)`, `hsl(...)`, and black/white WCAG contrast ratios.
+pub fn analyze_color(r: u8, g: u8, b: u8) -> ColorPickResult {
+    let hex = format!("#{r:02X}{g:02X}{b:02X}");
+    let rgb_css = format!("rgb({r}, {g}, {b})");
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max_c = rf.max(gf).max(bf);
+    let min_c = rf.min(gf).min(bf);
+    let l = (max_c + min_c) * 0.5;
+    let d = max_c - min_c;
+    let (h, s) = if d < 1e-5 {
+        (0.0, 0.0)
+    } else {
+        let s = if l > 0.5 {
+            d / (2.0 - max_c - min_c)
+        } else {
+            d / (max_c + min_c)
+        };
+        let mut h = if (max_c - rf).abs() < 1e-5 {
+            (gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }
+        } else if (max_c - gf).abs() < 1e-5 {
+            (bf - rf) / d + 2.0
+        } else {
+            (rf - gf) / d + 4.0
+        };
+        h /= 6.0;
+        (h * 360.0, s * 100.0)
+    };
+    let hsl_css = format!(
+        "hsl({:.0}, {:.0}%, {:.0}%)",
+        h.round(),
+        s.round(),
+        (l * 100.0).round()
+    );
+
+    let lin = |u: f32| {
+        if u <= 0.03928 {
+            u / 12.92
+        } else {
+            ((u + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = 0.2126 * lin(rf) + 0.7152 * lin(gf) + 0.0722 * lin(bf);
+    let cw = 1.05 / (lum + 0.05);
+    let cb = (lum + 0.05) / 0.05;
+    ColorPickResult {
+        r,
+        g,
+        b,
+        hex,
+        rgb_css,
+        hsl_css,
+        contrast_white: format!("W {cw:.1}:1"),
+        contrast_black: format!("B {cb:.1}:1"),
+    }
+}
+
 #[cfg(test)]
 pub fn format_utc_offset_hm(utc_hour: u16, utc_min: u16, offset_minutes: i32) -> (u8, u8, i32) {
     let utc_total = (utc_hour as i32) * 60 + (utc_min as i32);
@@ -607,5 +677,9 @@ mod tests {
         );
         assert_eq!(format_utc_offset_hm(23, 0, 330), (4, 30, 1));
         assert_eq!(format_utc_offset_hm(1, 0, -300), (20, 0, -1));
+
+        let color = super::analyze_color(76, 201, 240);
+        assert_eq!(color.hex, "#4CC9F0");
+        assert_eq!(color.rgb_css, "rgb(76, 201, 240)");
     }
 }

@@ -2,8 +2,8 @@ use crate::calendar;
 use crate::i18n;
 use crate::layout::*;
 use crate::models::{
-    AudioAvailability, Availability, BatteryStatus, ExpandedSnapshots, LaunchTarget, PlaybackState,
-    SPECTRUM_BANDS, SpectrumSnapshot,
+    AudioAvailability, Availability, BatteryStatus, ExpandedSnapshots, LaunchTarget,
+    LookupSnapshot, LookupStatus, PlaybackState, SPECTRUM_BANDS, SpectrumSnapshot,
 };
 use crate::qr;
 use crate::settings::{
@@ -19,17 +19,7 @@ use crate::theme::{ShaderEffect, Theme};
 use crate::timer::FocusPhase;
 use crate::weather::{self, WeatherStatus};
 
-#[derive(Clone, Debug)]
-pub struct ColorPickPreview {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-    pub hex: String,
-    pub rgb_css: String,
-    pub hsl_css: String,
-    pub contrast_white: String,
-    pub contrast_black: String,
-}
+pub type ColorPickPreview = crate::tools::ColorPickResult;
 
 pub struct PaintState<'a> {
     pub settings: &'a Settings,
@@ -46,6 +36,9 @@ pub struct PaintState<'a> {
     pub shelf_app_scroll: i32,
     pub qr_use_custom: bool,
     pub slim_maximized: bool,
+    pub lookup_open: bool,
+    pub lookup_query: &'a str,
+    pub lookup_result: &'a LookupSnapshot,
     pub hover_pos: Option<(i32, i32)>,
     pub tab_pill_slot: f32,
     pub tab_slide_px: f32,
@@ -950,6 +943,17 @@ fn paint_collapsed(
         canvas.fill_rounded_rect_f(div_x + 9.0, 26.5, 40.0, 4.0, 2.0, theme.card_rgb(), 0.78);
         let fw = (40.0 * (bat.min(100) as f32 / 100.0)).max(5.0);
         canvas.fill_rounded_rect_f(div_x + 9.0, 26.5, fw, 4.0, 2.0, bat_col, 0.90);
+    } else if media_playing_pill
+        && settings.spectrum_style != SpectrumStyle::Off
+        && snaps.spectrum.active
+    {
+        for i in 0..5usize {
+            let lvl = snaps.spectrum.bands[(i * 2) % SPECTRUM_BANDS].clamp(0.15, 1.0);
+            let bh = (4.0 + lvl * 14.0).round();
+            let bx = (width_dip - 36 + i as i32 * 5) as f32;
+            let by = 21.0 - bh * 0.5;
+            canvas.fill_rounded_rect_f(bx, by, 3.0, bh, 1.5, theme.accent, 0.90);
+        }
     } else if !(snaps.privacy.camera_active || snaps.privacy.microphone_active) {
         canvas.fill_rounded_rect_f(
             (width_dip - 32) as f32,
@@ -1010,6 +1014,9 @@ fn hovered_tooltip(state: &PaintState<'_>) -> Option<String> {
     }
     if QUIT_BUTTON.contains(hx, hy) {
         return Some("Quit SuperiorIsland".to_owned());
+    }
+    if (96..=308).contains(&hx) && (12..=38).contains(&hy) {
+        return Some("Quick Lookup · Ctrl+Alt+Space".to_owned());
     }
     if let Some(tab) = tab_at(hx, hy) {
         let label = match tab {
@@ -1257,19 +1264,116 @@ fn paint_expanded_surface(
         state.tab_slide_px,
     );
 
-    match state.active_tab {
-        TAB_MEDIA => paint_media_tab(canvas, state, strings, theme),
-        TAB_VOLUME => paint_volume_tab(canvas, state, strings, theme),
-        TAB_CLIPBOARD => paint_clipboard_tab(canvas, state, strings, theme),
-        TAB_TIMER => paint_timer_tab(canvas, state, theme),
-        TAB_SYSTEM => paint_system_tab(canvas, state, theme),
-        TAB_PLAN => paint_plan_tab(canvas, state, theme),
-        TAB_SHELF => paint_shelf_tab(canvas, state, strings, theme),
-        TAB_TOOLS => paint_tools_tab(canvas, state, strings, theme),
-        _ => paint_settings_tab(canvas, state, strings, theme),
+    if state.lookup_open {
+        paint_lookup_overlay(canvas, state, theme);
+    } else {
+        match state.active_tab {
+            TAB_MEDIA => paint_media_tab(canvas, state, strings, theme),
+            TAB_VOLUME => paint_volume_tab(canvas, state, strings, theme),
+            TAB_CLIPBOARD => paint_clipboard_tab(canvas, state, strings, theme),
+            TAB_TIMER => paint_timer_tab(canvas, state, theme),
+            TAB_SYSTEM => paint_system_tab(canvas, state, theme),
+            TAB_PLAN => paint_plan_tab(canvas, state, theme),
+            TAB_SHELF => paint_shelf_tab(canvas, state, strings, theme),
+            TAB_TOOLS => paint_tools_tab(canvas, state, strings, theme),
+            _ => paint_settings_tab(canvas, state, strings, theme),
+        }
     }
 
     canvas.pop_clip_translate(state.tab_slide_px);
+}
+
+fn paint_lookup_overlay(canvas: &mut dyn Canvas2d, state: &PaintState<'_>, theme: Theme) {
+    draw_glass_card(canvas, 20.0, 92.0, 456.0, 194.0, 12.0, theme);
+    canvas.fill_rounded_rect_f(30.0, 102.0, 384.0, 32.0, 8.0, theme.background, 0.78);
+    canvas.draw_rounded_rect_f(30.0, 102.0, 384.0, 32.0, 8.0, 1.0, theme.accent, 0.68);
+    let q_disp = if state.lookup_query.is_empty() {
+        "Type word, =math, 10 km to mi, @city, >app ...|".to_owned()
+    } else {
+        format!("{}|", state.lookup_query)
+    };
+    canvas.draw_text(
+        &truncate_text(&q_disp, 52),
+        40,
+        109,
+        366,
+        if state.lookup_query.is_empty() {
+            theme.muted
+        } else {
+            theme.text
+        },
+        false,
+    );
+    draw_icon_pill(
+        canvas,
+        VectorIcon::Close,
+        ButtonRect::new(422, 102, 42, 32),
+        theme,
+        false,
+        false,
+        state.hover_pos,
+    );
+
+    let res = state.lookup_result;
+    match res.status {
+        LookupStatus::Idle => {
+            canvas.draw_text("Quick Command & Lookup", 32, 150, 430, theme.accent, true);
+            canvas.draw_caption(
+                "=expr Calculator  ·  10 km to mi Units  ·  @city Weather  ·  >app Launch",
+                32,
+                176,
+                430,
+                theme.muted,
+            );
+            canvas.draw_caption(
+                "Press Enter on any word/topic for online Dictionary & Wikipedia",
+                32,
+                198,
+                430,
+                theme.muted,
+            );
+        }
+        LookupStatus::Loading => {
+            canvas.draw_text("Looking up...", 32, 154, 430, theme.accent, true);
+        }
+        LookupStatus::NotFound | LookupStatus::Found => {
+            let col = if res.status == LookupStatus::Found {
+                theme.accent
+            } else {
+                theme.warning
+            };
+            let hdr = if res.subtitle.is_empty() {
+                res.title.clone()
+            } else {
+                format!("{}  ·  {}", res.title, res.subtitle)
+            };
+            canvas.draw_text(&truncate_text(&hdr, 46), 32, 146, 366, col, true);
+            draw_icon_pill(
+                canvas,
+                VectorIcon::Copy,
+                ButtonRect::new(422, 144, 42, 26),
+                theme,
+                false,
+                false,
+                state.hover_pos,
+            );
+            canvas.draw_text(
+                &truncate_text(&res.definition, 128),
+                32,
+                176,
+                430,
+                theme.text,
+                false,
+            );
+            canvas.draw_caption(
+                &format!("Source: {}  ·  Esc to close", res.source),
+                32,
+                258,
+                430,
+                theme.muted,
+            );
+        }
+    }
 }
 
 fn paint_spectrum(
@@ -3193,7 +3297,7 @@ mod tests {
         TIMER_MODE_COUNTDOWN, TIMER_MODE_POMODORO, TIMER_MODE_STOPWATCH, TOOL_COLOR, TOOL_QR,
         TOOL_SHOT_OCR,
     };
-    use crate::models::{ExpandedSnapshots, MediaSnapshot};
+    use crate::models::{ExpandedSnapshots, LookupSnapshot, MediaSnapshot};
     use crate::settings::{CollapsedPillMode, Settings};
     use crate::surface::{
         Canvas2d, GradientRoundedSpec, RadialGlowSpec, RoundedBounds, ThumbnailSpec, VectorIcon,
@@ -3323,6 +3427,9 @@ mod tests {
                 shelf_app_scroll: 0,
                 qr_use_custom: false,
                 slim_maximized: false,
+                lookup_open: false,
+                lookup_query: "",
+                lookup_result: &LookupSnapshot::default(),
                 hover_pos: None,
                 tab_pill_slot: 0.0,
                 tab_slide_px: 0.0,
@@ -3394,6 +3501,9 @@ mod tests {
                     shelf_app_scroll: 0,
                     qr_use_custom: false,
                     slim_maximized: false,
+                    lookup_open: false,
+                    lookup_query: "",
+                    lookup_result: &LookupSnapshot::default(),
                     hover_pos: Some((30, 60)),
                     tab_pill_slot: tab as f32 * 100.0,
                     tab_slide_px: 0.0,
