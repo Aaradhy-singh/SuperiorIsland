@@ -1,11 +1,15 @@
 pub mod agents;
 pub mod calendar;
+pub mod controller;
 pub mod i18n;
+pub mod layout;
 pub mod models;
+pub mod painter;
 pub mod panic_log;
 pub mod qr;
 pub mod settings;
 pub mod shelf;
+pub mod surface;
 pub mod theme;
 pub mod timer;
 pub mod tools;
