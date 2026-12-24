@@ -1,9 +1,25 @@
 use std::path::{Path, PathBuf};
 
+pub fn escape_desktop_exec_path(exec_path: &Path) -> String {
+    let raw = exec_path.to_string_lossy();
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '"' | '$' | '`' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 pub fn render_desktop_autostart(exec_path: &Path) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName=SuperiorIsland\nComment=Privacy-first Dynamic Island overlay\nExec=\"{}\"\nTerminal=false\nCategories=Utility;\nX-GNOME-Autostart-enabled=true\n",
-        exec_path.display()
+        escape_desktop_exec_path(exec_path)
     )
 }
 
@@ -53,5 +69,8 @@ mod tests {
         assert!(content.contains("[Desktop Entry]"));
         assert!(content.contains("Type=Application"));
         assert!(content.contains("Exec=\"/usr/local/bin/superior-island\""));
+
+        let quoted = render_desktop_autostart(Path::new("/opt/My \"App\"/%dir/superior-island"));
+        assert!(quoted.contains("Exec=\"/opt/My \\\"App\\\"/%%dir/superior-island\""));
     }
 }

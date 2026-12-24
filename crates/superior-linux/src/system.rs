@@ -120,7 +120,7 @@ pub fn compute_net_rates(
 }
 
 pub fn parse_drm_gpu_busy(raw: &str) -> Option<u8> {
-    raw.trim().parse::<u8>().ok().map(|v| v.min(100))
+    raw.trim().parse::<u16>().ok().map(|v| v.min(100) as u8)
 }
 
 pub fn resolve_battery_status(bat_caps: &[u8], has_ac_online: bool) -> BatteryStatus {

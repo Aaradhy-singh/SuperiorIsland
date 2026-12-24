@@ -2,7 +2,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
-use superior_core::models::{Availability, MediaSourceEntry, build_media_art_from_png};
+use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(target_os = "linux")]
+use superior_core::models::{Availability, MediaArt, MediaSourceEntry, build_media_art_from_png};
 use superior_core::models::{MediaSnapshot, PlaybackState, RepeatMode, TransportAction};
 #[cfg(target_os = "linux")]
 use zbus::zvariant::OwnedValue;
@@ -129,6 +131,121 @@ pub fn poll_mpris_snapshot(preferred_source: Option<&str>) -> MediaSnapshot {
 }
 
 #[cfg(target_os = "linux")]
+type LinuxArtCache = Mutex<Option<(String, Arc<MediaArt>)>>;
+#[cfg(target_os = "linux")]
+static LINUX_ART_CACHE: OnceLock<LinuxArtCache> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn decode_linux_art_bytes(raw: &[u8]) -> Option<Arc<MediaArt>> {
+    if let Some(art) = build_media_art_from_png(raw) {
+        return Some(Arc::new(art));
+    }
+    let pid = std::process::id();
+    let in_tmp = std::env::temp_dir().join(format!("superior_island_art_{pid}.img"));
+    let out_tmp = std::env::temp_dir().join(format!("superior_island_art_{pid}.png"));
+    let _ = std::fs::remove_file(&in_tmp);
+    let _ = std::fs::remove_file(&out_tmp);
+    if std::fs::write(&in_tmp, raw).is_err() {
+        return None;
+    }
+    let converted = [
+        (
+            "magick",
+            vec![
+                in_tmp.to_string_lossy().into_owned(),
+                "-resize".to_owned(),
+                "66x66".to_owned(),
+                out_tmp.to_string_lossy().into_owned(),
+            ],
+        ),
+        (
+            "convert",
+            vec![
+                in_tmp.to_string_lossy().into_owned(),
+                "-resize".to_owned(),
+                "66x66".to_owned(),
+                out_tmp.to_string_lossy().into_owned(),
+            ],
+        ),
+        (
+            "ffmpeg",
+            vec![
+                "-y".to_owned(),
+                "-v".to_owned(),
+                "error".to_owned(),
+                "-i".to_owned(),
+                in_tmp.to_string_lossy().into_owned(),
+                "-vf".to_owned(),
+                "scale=66:66".to_owned(),
+                "-frames:v".to_owned(),
+                "1".to_owned(),
+                out_tmp.to_string_lossy().into_owned(),
+            ],
+        ),
+    ]
+    .into_iter()
+    .any(|(cmd, args)| {
+        std::process::Command::new(cmd)
+            .args(&args)
+            .status()
+            .is_ok_and(|s| s.success())
+            && out_tmp.exists()
+    });
+    let png = if converted {
+        std::fs::read(&out_tmp).ok()
+    } else {
+        None
+    };
+    let _ = std::fs::remove_file(&in_tmp);
+    let _ = std::fs::remove_file(&out_tmp);
+    png.and_then(|b| build_media_art_from_png(&b)).map(Arc::new)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_mpris_artwork(url: &str) -> Option<Arc<MediaArt>> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cache = LINUX_ART_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_url, cached_art)) = guard.as_ref()
+        && cached_url == trimmed
+    {
+        return Some(Arc::clone(cached_art));
+    }
+    let art = if let Some(path) = parse_file_art_uri(trimmed) {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| decode_linux_art_bytes(&bytes))
+    } else if trimmed.starts_with("https://") {
+        let out = std::process::Command::new("curl")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "4",
+                "--max-filesize",
+                "2097152",
+                trimmed,
+            ])
+            .output()
+            .ok()?;
+        if out.status.success() && out.stdout.len() <= 2_097_152 {
+            decode_linux_art_bytes(&out.stdout)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(ref found) = art
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = Some((trimmed.to_owned(), Arc::clone(found)));
+    }
+    art
+}
+#[cfg(target_os = "linux")]
 fn read_single_mpris(conn: &zbus::blocking::Connection, bus: &str) -> Option<MediaSnapshot> {
     let proxy = zbus::blocking::Proxy::new(
         conn,
@@ -181,10 +298,7 @@ fn read_single_mpris(conn: &zbus::blocking::Connection, bus: &str) -> Option<Med
     let art = meta
         .get("mpris:artUrl")
         .and_then(|v| String::try_from(v.clone()).ok())
-        .and_then(|url| parse_file_art_uri(&url))
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| build_media_art_from_png(&bytes))
-        .map(std::sync::Arc::new);
+        .and_then(|url| resolve_mpris_artwork(&url));
 
     Some(MediaSnapshot {
         availability: Availability::Ready,
@@ -254,6 +368,16 @@ pub fn send_mpris_seek(source_id: &str, target_ms: u64, current_ms: u64) {
     ) else {
         return;
     };
+    let target_us = (target_ms as i64).saturating_mul(1000);
+    if let Ok(meta) = proxy.get_property::<HashMap<String, OwnedValue>>("Metadata")
+        && let Some(val) = meta.get("mpris:trackid")
+        && let Ok(track_id) = zbus::zvariant::ObjectPath::try_from(val.clone())
+        && proxy
+            .call::<_, _, ()>("SetPosition", &(track_id, target_us))
+            .is_ok()
+    {
+        return;
+    }
     let delta_us = (target_ms as i64 - current_ms as i64).saturating_mul(1000);
     let _: Result<(), _> = proxy.call("Seek", &(delta_us,));
 }

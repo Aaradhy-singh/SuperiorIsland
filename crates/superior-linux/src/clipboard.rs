@@ -22,8 +22,11 @@ pub fn poll_clipboard(buffer: &mut ClipboardBuffer) -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn read_os_clipboard_text() -> Option<String> {
-    if let Ok(out) = std::process::Command::new("wl-paste")
+    use std::process::{Command, Stdio};
+    if let Ok(out) = Command::new("wl-paste")
         .args(["--no-newline", "--type", "text/plain"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
         && out.status.success()
     {
@@ -33,7 +36,11 @@ pub fn read_os_clipboard_text() -> Option<String> {
         ("xclip", &["-o", "-selection", "clipboard"][..]),
         ("xsel", &["-ob"][..]),
     ] {
-        if let Ok(out) = std::process::Command::new(cmd).args(args).output()
+        if let Ok(out) = Command::new(cmd)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
             && out.status.success()
         {
             return String::from_utf8(out.stdout).ok();
@@ -44,16 +51,21 @@ pub fn read_os_clipboard_text() -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub fn read_os_clipboard_png() -> Option<Vec<u8>> {
-    if let Ok(out) = std::process::Command::new("wl-paste")
+    use std::process::{Command, Stdio};
+    if let Ok(out) = Command::new("wl-paste")
         .args(["--type", "image/png"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
         && out.status.success()
         && out.stdout.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
     {
         return Some(out.stdout);
     }
-    if let Ok(out) = std::process::Command::new("xclip")
+    if let Ok(out) = Command::new("xclip")
         .args(["-o", "-selection", "clipboard", "-t", "image/png"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
         && out.status.success()
         && out.stdout.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10])
@@ -69,10 +81,16 @@ pub fn write_os_clipboard_text(text: &str) -> bool {
     use std::process::{Command, Stdio};
     for (cmd, args) in [
         ("wl-copy", &[][..]),
-        ("xclip", &["-selection", "clipboard"][..]),
+        ("xclip", &["-i", "-selection", "clipboard"][..]),
         ("xsel", &["-ib"][..]),
     ] {
-        if let Ok(mut child) = Command::new(cmd).args(args).stdin(Stdio::piped()).spawn() {
+        if let Ok(mut child) = Command::new(cmd)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(text.as_bytes());
             }
@@ -92,10 +110,16 @@ pub fn write_os_clipboard_png(png_bytes: &[u8]) -> bool {
         ("wl-copy", &["--type", "image/png"][..]),
         (
             "xclip",
-            &["-selection", "clipboard", "-t", "image/png", "-i"][..],
+            &["-i", "-selection", "clipboard", "-t", "image/png"][..],
         ),
     ] {
-        if let Ok(mut child) = Command::new(cmd).args(args).stdin(Stdio::piped()).spawn() {
+        if let Ok(mut child) = Command::new(cmd)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(png_bytes);
             }

@@ -13,12 +13,13 @@ use crate::system::LinuxSystemSampler;
 use crate::tools;
 use crate::weather;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use superior_core::controller::{IslandController, UiAction};
 use superior_core::layout::{
-    FrameDriveMode, SHADOW_PAD, TAB_MEDIA, TAB_SYSTEM, TOOL_COLOR, TOOL_SHOT_OCR, effective_dpi,
-    scale_for_dpi,
+    FrameDriveMode, SHADOW_PAD, TAB_MEDIA, TAB_SYSTEM, TAB_VOLUME, TOOL_COLOR, TOOL_SHOT_OCR,
+    effective_dpi, effective_pill_mode, scale_for_dpi,
 };
 use superior_core::models::{
     AppNotification, ControlsSnapshot, DndStatus, ExpandedSnapshots, LookupSnapshot,
@@ -44,6 +45,7 @@ use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 enum UserEvent {
     RevealWindow,
     IncomingNotification,
+    Wake,
 }
 
 #[derive(Default)]
@@ -52,6 +54,7 @@ struct AsyncUpdates {
     ocr_text: Option<String>,
     shot_message: Option<String>,
     shot_shelf_path: Option<PathBuf>,
+    picked_shelf_files: Option<Vec<PathBuf>>,
     switch_tool_page: Option<u32>,
     custom_accent: Option<u32>,
     lookup_result: Option<LookupSnapshot>,
@@ -66,12 +69,15 @@ struct AppState {
     compositor: Option<WgpuCompositor>,
     atlas: SkiaFontAtlas,
     controller: IslandController,
+    proxy: EventLoopProxy<UserEvent>,
     start_instant: Instant,
     last_step: Instant,
-    last_provider_poll: Instant,
+    last_media_poll: Instant,
+    last_av_poll: Instant,
     last_controls_poll: Instant,
     last_weather_poll: Instant,
     last_sys_poll: Instant,
+    last_active_tab: u32,
     modifiers: ModifiersState,
     cursor_dip: Option<(i32, i32)>,
     last_global_cursor: Option<(i32, i32)>,
@@ -82,6 +88,8 @@ struct AppState {
     async_updates: Arc<Mutex<AsyncUpdates>>,
     clipboard_buf: Arc<Mutex<ClipboardBuffer>>,
     geo_cache: Arc<Mutex<Option<GeoCache>>>,
+    sys_sampler: Arc<Mutex<LinuxSystemSampler>>,
+    modal_picker_active: Arc<AtomicBool>,
     notifs: notifications::LinuxNotificationClient,
     cached_ui: Option<(u32, u32, Vec<u8>)>,
     last_dims_px: (u32, u32),
@@ -98,23 +106,28 @@ impl AppState {
         clip_buf.set_images_enabled(settings.clipboard_images_enabled);
         let initial_notifs = settings.notifications_enabled;
         let mut controller = IslandController::new(settings, targets, auto);
+        let notif_proxy = proxy.clone();
         let notifs = notifications::LinuxNotificationClient::start(initial_notifs, move || {
-            let _ = proxy.send_event(UserEvent::IncomingNotification);
+            let _ = notif_proxy.send_event(UserEvent::IncomingNotification);
         });
         controller.snapshots.notifications.enabled = initial_notifs;
         controller.set_notification_access(notifs.access());
+        let sys_sampler = LinuxSystemSampler::new();
         let now = Instant::now();
         Self {
             window: None,
             compositor: None,
             atlas: SkiaFontAtlas::new(),
             controller,
+            proxy,
             start_instant: now,
             last_step: now,
-            last_provider_poll: now - Duration::from_secs(5),
+            last_media_poll: now - Duration::from_secs(5),
+            last_av_poll: now - Duration::from_secs(5),
             last_controls_poll: now - Duration::from_secs(5),
             last_weather_poll: now - Duration::from_secs(1800),
-            last_sys_poll: now - Duration::from_secs(2),
+            last_sys_poll: now - Duration::from_secs(5),
+            last_active_tab: TAB_MEDIA,
             modifiers: ModifiersState::empty(),
             cursor_dip: None,
             last_global_cursor: None,
@@ -125,6 +138,8 @@ impl AppState {
             async_updates: Arc::new(Mutex::new(AsyncUpdates::default())),
             clipboard_buf: Arc::new(Mutex::new(clip_buf)),
             geo_cache: Arc::new(Mutex::new(None)),
+            sys_sampler: Arc::new(Mutex::new(sys_sampler)),
+            modal_picker_active: Arc::new(AtomicBool::new(false)),
             notifs,
             cached_ui: None,
             last_dims_px: (0, 0),
@@ -235,31 +250,37 @@ impl AppState {
                 UiAction::MediaSelectSource(src) => {
                     self.preferred_media_source = src.clone();
                     let snaps = Arc::clone(&self.shared_snaps);
+                    let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         let m = media::poll_mpris_snapshot(src.as_deref());
                         if let Ok(mut g) = snaps.lock() {
                             g.media = m;
                         }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::Audio(a) => {
                     let snaps = Arc::clone(&self.shared_snaps);
+                    let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         audio::apply_audio_action(a);
                         let updated = audio::poll_audio_snapshot();
                         if let Ok(mut g) = snaps.lock() {
                             g.audio = updated;
                         }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::Brightness(b) => {
                     let snaps = Arc::clone(&self.shared_snaps);
+                    let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         brightness::apply_brightness_action(b);
                         let updated = brightness::poll_brightness_snapshot();
                         if let Ok(mut g) = snaps.lock() {
                             g.brightness = updated;
                         }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::Controls(c) => {
@@ -270,6 +291,7 @@ impl AppState {
                         self.controller.needs_repaint = true;
                     }
                     let updates = Arc::clone(&self.async_updates);
+                    let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         let mut n = prev_night;
                         controls::apply_controls_action(c, &mut n);
@@ -277,6 +299,7 @@ impl AppState {
                         if let Ok(mut u) = updates.lock() {
                             u.controls = Some(snap);
                         }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::ToggleClipboardCapture(en) => {
@@ -352,12 +375,14 @@ impl AppState {
                 UiAction::ConfigureWeather { enabled, city } => {
                     let snaps = Arc::clone(&self.shared_snaps);
                     let cache = Arc::clone(&self.geo_cache);
+                    let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         let mut c = cache.lock().unwrap_or_else(|p| p.into_inner());
                         let w = weather::fetch_weather(&city, enabled, &mut c);
                         if let Ok(mut g) = snaps.lock() {
                             g.weather = w;
                         }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::RefreshWeather => {
@@ -365,24 +390,31 @@ impl AppState {
                     let city = self.controller.settings.weather_city.clone();
                     let snaps = Arc::clone(&self.shared_snaps);
                     let cache = Arc::clone(&self.geo_cache);
+                    let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         let mut c = cache.lock().unwrap_or_else(|p| p.into_inner());
                         let w = weather::fetch_weather(&city, enabled, &mut c);
                         if let Ok(mut g) = snaps.lock() {
                             g.weather = w;
                         }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::PickShelfFile => {
-                    let picked = launcher::pick_shelf_files();
-                    if !picked.is_empty() {
-                        let _ = self.controller.shelf.add(picked);
-                        self.controller
-                            .shelf
-                            .save_if_enabled(self.controller.settings.shelf_persist);
-                        self.controller.snapshots.shelf_items =
-                            self.controller.shelf.items().to_vec();
-                        self.controller.needs_repaint = true;
+                    if !self.modal_picker_active.swap(true, Ordering::SeqCst) {
+                        let updates = Arc::clone(&self.async_updates);
+                        let active = Arc::clone(&self.modal_picker_active);
+                        let proxy = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            let picked = launcher::pick_shelf_files();
+                            if !picked.is_empty()
+                                && let Ok(mut u) = updates.lock()
+                            {
+                                u.picked_shelf_files = Some(picked);
+                            }
+                            active.store(false, Ordering::SeqCst);
+                            let _ = proxy.send_event(UserEvent::Wake);
+                        });
                     }
                 }
                 UiAction::PasteIntoShelf => {
@@ -409,58 +441,70 @@ impl AppState {
                 }
                 UiAction::ColorPickerCapture => {
                     let updates = Arc::clone(&self.async_updates);
-                    std::thread::spawn(move || match tools::pick_screen_color() {
-                        Ok(picked) => {
-                            if let Ok(mut u) = updates.lock() {
-                                u.color_pick = Some(picked);
-                                u.switch_tool_page = Some(TOOL_COLOR);
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        match tools::pick_screen_color() {
+                            Ok(picked) => {
+                                if let Ok(mut u) = updates.lock() {
+                                    u.color_pick = Some(picked);
+                                    u.switch_tool_page = Some(TOOL_COLOR);
+                                }
+                            }
+                            Err(err) => {
+                                if let Ok(mut u) = updates.lock() {
+                                    u.shot_message = Some(err);
+                                }
                             }
                         }
-                        Err(err) => {
-                            if let Ok(mut u) = updates.lock() {
-                                u.shot_message = Some(err);
-                            }
-                        }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::ScreenshotCapture => {
                     let updates = Arc::clone(&self.async_updates);
-                    std::thread::spawn(move || match tools::capture_region_screenshot() {
-                        Ok((path, w, h)) => {
-                            if let Ok(mut u) = updates.lock() {
-                                u.shot_message = Some(format!(
-                                    "Saved {w}x{h} to {}",
-                                    path.file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("Pictures/SuperiorIsland")
-                                ));
-                                u.shot_shelf_path = Some(path);
-                                u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        match tools::capture_region_screenshot() {
+                            Ok((path, w, h)) => {
+                                if let Ok(mut u) = updates.lock() {
+                                    u.shot_message = Some(format!(
+                                        "Saved {w}x{h} to {}",
+                                        path.file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("Pictures/SuperiorIsland")
+                                    ));
+                                    u.shot_shelf_path = Some(path);
+                                    u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                                }
+                            }
+                            Err(err) => {
+                                if let Ok(mut u) = updates.lock() {
+                                    u.shot_message = Some(err);
+                                    u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                                }
                             }
                         }
-                        Err(err) => {
-                            if let Ok(mut u) = updates.lock() {
-                                u.shot_message = Some(err);
-                                u.switch_tool_page = Some(TOOL_SHOT_OCR);
-                            }
-                        }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::OcrCapture => {
                     let updates = Arc::clone(&self.async_updates);
-                    std::thread::spawn(move || match tools::capture_region_ocr() {
-                        Ok(text) => {
-                            if let Ok(mut u) = updates.lock() {
-                                u.ocr_text = Some(text);
-                                u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        match tools::capture_region_ocr() {
+                            Ok(text) => {
+                                if let Ok(mut u) = updates.lock() {
+                                    u.ocr_text = Some(text);
+                                    u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                                }
+                            }
+                            Err(err) => {
+                                if let Ok(mut u) = updates.lock() {
+                                    u.shot_message = Some(err);
+                                    u.switch_tool_page = Some(TOOL_SHOT_OCR);
+                                }
                             }
                         }
-                        Err(err) => {
-                            if let Ok(mut u) = updates.lock() {
-                                u.shot_message = Some(err);
-                                u.switch_tool_page = Some(TOOL_SHOT_OCR);
-                            }
-                        }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::LockWorkstation => {
@@ -468,21 +512,25 @@ impl AppState {
                 }
                 UiAction::PickCustomAccent => {
                     let updates = Arc::clone(&self.async_updates);
+                    let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         if let Some(rgb) = controls::pick_custom_color_dialog()
                             && let Ok(mut u) = updates.lock()
                         {
                             u.custom_accent = Some(rgb);
                         }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::QuickLookupQuery(query) => {
                     let updates = Arc::clone(&self.async_updates);
+                    let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         let res = lookup::run_online_lookup(&query);
                         if let Ok(mut u) = updates.lock() {
                             u.lookup_result = Some(res);
                         }
+                        let _ = proxy.send_event(UserEvent::Wake);
                     });
                 }
                 UiAction::LaunchTarget(cmd) => {
@@ -491,15 +539,20 @@ impl AppState {
                     });
                 }
                 UiAction::NotifyTimerAlert { title, body } => {
-                    self.controller.push_incoming_notification(
-                        AppNotification {
-                            id: 0,
-                            app: "Timer".to_owned(),
-                            title: title.clone(),
-                            body: body.clone(),
-                        },
-                        6,
-                    );
+                    if !self.controller.settings.focus_mode
+                        && !(self.controller.settings.respect_dnd
+                            && self.controller.snapshots.dnd.active)
+                    {
+                        self.controller.push_incoming_notification(
+                            AppNotification {
+                                id: 0,
+                                app: "Timer".to_owned(),
+                                title: title.clone(),
+                                body: body.clone(),
+                            },
+                            6,
+                        );
+                    }
                     std::thread::spawn(move || controls::send_timer_notification(&title, &body));
                 }
                 UiAction::SetNotificationsEnabled(en) => {
@@ -561,31 +614,69 @@ impl AppState {
         if !pending_alerts.is_empty() {
             for act in pending_alerts {
                 if let UiAction::NotifyTimerAlert { title, body } = act {
-                    self.controller.push_incoming_notification(
-                        AppNotification {
-                            id: 0,
-                            app: "Timer".to_owned(),
-                            title: title.clone(),
-                            body: body.clone(),
-                        },
-                        6,
-                    );
+                    if !self.controller.settings.focus_mode
+                        && !(self.controller.settings.respect_dnd
+                            && self.controller.snapshots.dnd.active)
+                    {
+                        self.controller.push_incoming_notification(
+                            AppNotification {
+                                id: 0,
+                                app: "Timer".to_owned(),
+                                title: title.clone(),
+                                body: body.clone(),
+                            },
+                            6,
+                        );
+                    }
                     std::thread::spawn(move || controls::send_timer_notification(&title, &body));
                 }
             }
         }
 
+        let mut tool_banners: Vec<AppNotification> = Vec::new();
         if let Ok(mut u) = self.async_updates.lock() {
             if let Some(picked) = u.color_pick.take() {
+                tool_banners.push(AppNotification {
+                    id: 0,
+                    app: "Color Picker".to_owned(),
+                    title: picked.hex.clone(),
+                    body: picked.rgb_css.clone(),
+                });
                 self.controller.color_pick_preview = Some(picked);
                 self.controller.needs_repaint = true;
             }
             if let Some(ocr) = u.ocr_text.take() {
+                if !ocr.trim().is_empty() {
+                    tool_banners.push(AppNotification {
+                        id: 0,
+                        app: "OCR".to_owned(),
+                        title: "Text Recognized".to_owned(),
+                        body: ocr.trim().to_owned(),
+                    });
+                }
                 self.controller.ocr_text = ocr;
                 self.controller.needs_repaint = true;
             }
             if let Some(msg) = u.shot_message.take() {
+                if !msg.trim().is_empty() {
+                    tool_banners.push(AppNotification {
+                        id: 0,
+                        app: "Screenshot".to_owned(),
+                        title: "Capture Complete".to_owned(),
+                        body: msg.trim().to_owned(),
+                    });
+                }
                 self.controller.shot_message = msg;
+                self.controller.needs_repaint = true;
+            }
+            if let Some(picked_files) = u.picked_shelf_files.take()
+                && !picked_files.is_empty()
+            {
+                let _ = self.controller.shelf.add(picked_files);
+                self.controller
+                    .shelf
+                    .save_if_enabled(self.controller.settings.shelf_persist);
+                self.controller.snapshots.shelf_items = self.controller.shelf.items().to_vec();
                 self.controller.needs_repaint = true;
             }
             if let Some(path) = u.shot_shelf_path.take() {
@@ -633,8 +724,27 @@ impl AppState {
                 self.controller.needs_repaint = true;
             }
         }
+        if !self.controller.settings.focus_mode
+            && !(self.controller.settings.respect_dnd && self.controller.snapshots.dnd.active)
+        {
+            for banner in tool_banners {
+                self.controller.push_incoming_notification(banner, 6);
+            }
+        }
 
         let now = Instant::now();
+        if self.controller.active_tab != self.last_active_tab {
+            self.last_active_tab = self.controller.active_tab;
+            if self.controller.active_tab == TAB_VOLUME {
+                self.last_av_poll = now - Duration::from_secs(5);
+                self.last_controls_poll = now - Duration::from_secs(5);
+            } else if self.controller.active_tab == TAB_MEDIA {
+                self.last_media_poll = now - Duration::from_secs(5);
+            } else if self.controller.active_tab == TAB_SYSTEM {
+                self.last_sys_poll = now - Duration::from_secs(5);
+            }
+        }
+
         if let Ok(g) = self.shared_snaps.lock() {
             if self.controller.snapshots.audio != g.audio {
                 self.controller.snapshots.audio = g.audio.clone();
@@ -661,32 +771,54 @@ impl AppState {
             }
         }
 
-        let need_media = !self.controller.expanded || self.controller.active_tab == TAB_MEDIA;
-        if need_media && now.duration_since(self.last_provider_poll) >= Duration::from_millis(1200)
-        {
-            self.last_provider_poll = now;
+        let pill_mode = effective_pill_mode(&self.controller.settings);
+        let need_media = (!self.controller.expanded && pill_mode.shows_media())
+            || (self.controller.expanded && self.controller.active_tab == TAB_MEDIA);
+        let media_interval = if self.controller.expanded {
+            Duration::from_millis(1200)
+        } else {
+            Duration::from_secs(2)
+        };
+        if need_media && now.duration_since(self.last_media_poll) >= media_interval {
+            self.last_media_poll = now;
             let snaps = Arc::clone(&self.shared_snaps);
-            let expand = self.controller.expanded;
-            let active_tab = self.controller.active_tab;
             let pref = self.preferred_media_source.clone();
+            let proxy = self.proxy.clone();
             std::thread::spawn(move || {
                 let m = media::poll_mpris_snapshot(pref.as_deref());
-                let (a, b) = if expand && active_tab == superior_core::layout::TAB_VOLUME {
-                    (
-                        Some(audio::poll_audio_snapshot()),
-                        Some(brightness::poll_brightness_snapshot()),
-                    )
-                } else {
-                    (None, None)
-                };
-                if let Ok(mut g) = snaps.lock() {
+                let changed = if let Ok(mut g) = snaps.lock() {
+                    let diff = g.media != m;
                     g.media = m;
-                    if let Some(a) = a {
-                        g.audio = a;
-                    }
-                    if let Some(b) = b {
-                        g.brightness = b;
-                    }
+                    diff
+                } else {
+                    false
+                };
+                if changed {
+                    let _ = proxy.send_event(UserEvent::Wake);
+                }
+            });
+        }
+
+        if self.controller.expanded
+            && self.controller.active_tab == TAB_VOLUME
+            && now.duration_since(self.last_av_poll) >= Duration::from_millis(1200)
+        {
+            self.last_av_poll = now;
+            let snaps = Arc::clone(&self.shared_snaps);
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                let a = audio::poll_audio_snapshot();
+                let b = brightness::poll_brightness_snapshot();
+                let changed = if let Ok(mut g) = snaps.lock() {
+                    let diff = g.audio != a || g.brightness != b;
+                    g.audio = a;
+                    g.brightness = b;
+                    diff
+                } else {
+                    false
+                };
+                if changed {
+                    let _ = proxy.send_event(UserEvent::Wake);
                 }
             });
         }
@@ -695,8 +827,8 @@ impl AppState {
             self.last_controls_poll = now;
             let updates = Arc::clone(&self.async_updates);
             let night = self.night_tint_on;
-            let poll_ctrl = self.controller.expanded
-                && self.controller.active_tab == superior_core::layout::TAB_VOLUME;
+            let poll_ctrl = self.controller.expanded && self.controller.active_tab == TAB_VOLUME;
+            let proxy = self.proxy.clone();
             std::thread::spawn(move || {
                 let priv_snap = controls::poll_privacy_snapshot();
                 let dnd = controls::poll_dnd_status();
@@ -706,30 +838,56 @@ impl AppState {
                 } else {
                     None
                 };
-                if let Ok(mut u) = updates.lock() {
+                let notify = if let Ok(mut u) = updates.lock() {
                     u.privacy = Some(priv_snap);
                     u.dnd = Some(dnd);
                     u.system_accent = Some(acc);
                     if let Some(c) = ctrl {
                         u.controls = Some(c);
                     }
+                    true
+                } else {
+                    false
+                };
+                if notify {
+                    let _ = proxy.send_event(UserEvent::Wake);
                 }
             });
         }
 
-        if (self.controller.expanded && self.controller.active_tab == TAB_SYSTEM)
-            && now.duration_since(self.last_sys_poll) >= Duration::from_secs(1)
+        let sys_interval = if (self.controller.expanded && self.controller.active_tab == TAB_SYSTEM)
+            || (!self.controller.expanded
+                && matches!(
+                    pill_mode,
+                    CollapsedPillMode::Telemetry | CollapsedPillMode::NetSpeed
+                )) {
+            Some(Duration::from_secs(1))
+        } else if !self.controller.expanded
+            && matches!(
+                pill_mode,
+                CollapsedPillMode::Battery | CollapsedPillMode::ClockMedia
+            )
+        {
+            Some(Duration::from_secs(5))
+        } else {
+            None
+        };
+        if let Some(interval) = sys_interval
+            && now.duration_since(self.last_sys_poll) >= interval
         {
             self.last_sys_poll = now;
             let snaps = Arc::clone(&self.shared_snaps);
+            let sampler = Arc::clone(&self.sys_sampler);
+            let proxy = self.proxy.clone();
             std::thread::spawn(move || {
-                let mut sampler = LinuxSystemSampler::new();
-                let _ = sampler.sample();
-                std::thread::sleep(Duration::from_millis(120));
-                let s = sampler.sample();
+                let s = {
+                    let mut guard = sampler.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.sample()
+                };
                 if let Ok(mut g) = snaps.lock() {
                     g.system = s;
                 }
+                let _ = proxy.send_event(UserEvent::Wake);
             });
         }
 
@@ -741,12 +899,14 @@ impl AppState {
             let city = self.controller.settings.weather_city.clone();
             let snaps = Arc::clone(&self.shared_snaps);
             let cache = Arc::clone(&self.geo_cache);
+            let proxy = self.proxy.clone();
             std::thread::spawn(move || {
                 let mut c = cache.lock().unwrap_or_else(|p| p.into_inner());
                 let w = weather::fetch_weather(&city, enabled, &mut c);
                 if let Ok(mut g) = snaps.lock() {
                     g.weather = w;
                 }
+                let _ = proxy.send_event(UserEvent::Wake);
             });
         }
 
@@ -762,10 +922,11 @@ impl AppState {
         let vis_enabled = self.controller.settings.spectrum_style != SpectrumStyle::Off;
         let want_spectrum = playing
             && vis_enabled
+            && !self.controller.lookup_open
             && (if self.controller.expanded {
                 self.controller.active_tab == TAB_MEDIA
             } else {
-                self.controller.settings.pill_mode == CollapsedPillMode::ClockMedia
+                pill_mode == CollapsedPillMode::ClockMedia
             });
         if want_spectrum {
             let phase = self.start_instant.elapsed().as_secs_f32();
@@ -778,6 +939,9 @@ impl AppState {
     }
 
     fn render_now(&mut self) {
+        if !self.controller.visible {
+            return;
+        }
         self.sync_window_geometry();
         let eff_dpi = self.effective_dpi_now();
         if self.controller.needs_repaint || self.cached_ui.is_none() {
@@ -788,6 +952,11 @@ impl AppState {
         let elapsed = self.start_instant.elapsed().as_secs_f32();
         let mut params = build_frame_params_for_controller(&self.controller, self.dpi, elapsed);
         if let Some(comp) = &mut self.compositor {
+            if let Some((uw, uh, _)) = self.cached_ui
+                && comp.surface_size() != (uw, uh)
+            {
+                comp.resize(uw, uh);
+            }
             let (sw, sh) = comp.surface_size();
             if sw > 0 && sh > 0 {
                 let scale = eff_dpi as f32 / 96.0;
@@ -848,6 +1017,7 @@ impl ApplicationHandler<UserEvent> for AppState {
         match event {
             UserEvent::RevealWindow => {
                 self.controller.visible = true;
+                self.controller.needs_repaint = true;
                 if let Some(win) = &self.window {
                     win.set_visible(true);
                     win.request_redraw();
@@ -855,7 +1025,18 @@ impl ApplicationHandler<UserEvent> for AppState {
             }
             UserEvent::IncomingNotification => {
                 self.drain_incoming_notifications();
-                if let Some(win) = &self.window {
+                if self.controller.visible
+                    && let Some(win) = &self.window
+                {
+                    win.request_redraw();
+                }
+            }
+            UserEvent::Wake => {
+                self.poll_background_if_due();
+                if self.controller.visible
+                    && self.controller.needs_repaint
+                    && let Some(win) = &self.window
+                {
                     win.request_redraw();
                 }
             }
@@ -877,6 +1058,7 @@ impl ApplicationHandler<UserEvent> for AppState {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.dpi = (scale_factor * 96.0).round().max(96.0) as u32;
                 self.last_dims_px = (0, 0);
+                self.controller.needs_repaint = true;
                 self.sync_window_geometry();
                 if let Some(win) = &self.window {
                     win.request_redraw();
@@ -1074,6 +1256,11 @@ impl ApplicationHandler<UserEvent> for AppState {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.controller.visible {
+            self.drain_incoming_notifications();
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         let now = Instant::now();
         let dt = now.saturating_duration_since(self.last_step).as_secs_f32();
         self.last_step = now;

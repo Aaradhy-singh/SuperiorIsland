@@ -83,6 +83,51 @@ pub fn parse_gsettings_dnd(raw: &str) -> DndStatus {
 }
 
 #[cfg(target_os = "linux")]
+fn gnome_night_light_enabled() -> Option<bool> {
+    let out = std::process::Command::new("gsettings")
+        .args([
+            "get",
+            "org.gnome.settings-daemon.plugins.color",
+            "night-light-enabled",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let trimmed = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .to_ascii_lowercase();
+    match trimmed.as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn night_tint_backend_available() -> bool {
+    if gnome_night_light_enabled().is_some() {
+        return true;
+    }
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let tools = if on_wayland {
+        ["gammastep", "wlsunset", "hyprsunset"]
+    } else {
+        ["redshift", "xrandr", "xcalib"]
+    };
+    tools.iter().any(|cmd| {
+        std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .find(|dir| dir.join(cmd).is_file())
+                    .map(|_| true)
+            })
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(target_os = "linux")]
 pub fn poll_controls_snapshot(night_tint_on: bool) -> ControlsSnapshot {
     let wifi_on = std::process::Command::new("nmcli")
         .args(["radio", "wifi"])
@@ -96,12 +141,13 @@ pub fn poll_controls_snapshot(night_tint_on: bool) -> ControlsSnapshot {
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| parse_bluetoothctl_powered(&String::from_utf8_lossy(&o.stdout)));
+    let effective_night = gnome_night_light_enabled().unwrap_or(night_tint_on);
     ControlsSnapshot {
         radios_available: wifi_on.is_some() || bluetooth_on.is_some(),
         wifi_on,
         bluetooth_on,
-        night_tint_on,
-        night_tint_supported: true,
+        night_tint_on: effective_night,
+        night_tint_supported: night_tint_backend_available(),
         focus_mode: false,
         focus_deferred_count: 0,
         last_status: String::new(),
@@ -145,18 +191,35 @@ pub fn apply_controls_action(action: ControlsAction, night_tint_on: &mut bool) {
             }
         }
         ControlsAction::ToggleNightTint => {
-            *night_tint_on = !*night_tint_on;
+            *night_tint_on = !gnome_night_light_enabled().unwrap_or(*night_tint_on);
+            if std::process::Command::new("gsettings")
+                .args([
+                    "set",
+                    "org.gnome.settings-daemon.plugins.color",
+                    "night-light-enabled",
+                    if *night_tint_on { "true" } else { "false" },
+                ])
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return;
+            }
             if *night_tint_on {
                 if std::process::Command::new("redshift")
                     .args(["-P", "-O", "4200"])
                     .status()
                     .is_ok_and(|s| s.success())
+                    || std::process::Command::new("gammastep")
+                        .args(["-P", "-O", "4200"])
+                        .status()
+                        .is_ok_and(|s| s.success())
                 {
                     return;
                 }
-                if let Ok(out) = std::process::Command::new("xrandr")
-                    .args(["--listmonitors"])
-                    .output()
+                if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty())
+                    && let Ok(out) = std::process::Command::new("xrandr")
+                        .args(["--listmonitors"])
+                        .output()
                 {
                     for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
                         if let Some(name) = line.split_whitespace().last() {
@@ -168,9 +231,13 @@ pub fn apply_controls_action(action: ControlsAction, night_tint_on: &mut bool) {
                 }
             } else {
                 let _ = std::process::Command::new("redshift").args(["-x"]).status();
-                if let Ok(out) = std::process::Command::new("xrandr")
-                    .args(["--listmonitors"])
-                    .output()
+                let _ = std::process::Command::new("gammastep")
+                    .args(["-x"])
+                    .status();
+                if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty())
+                    && let Ok(out) = std::process::Command::new("xrandr")
+                        .args(["--listmonitors"])
+                        .output()
                 {
                     for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
                         if let Some(name) = line.split_whitespace().last() {
@@ -256,24 +323,34 @@ pub fn lock_workstation() {
 
 #[cfg(target_os = "linux")]
 pub fn send_timer_notification(title: &str, body: &str) {
-    let _ = std::process::Command::new("notify-send")
+    use std::process::{Command, Stdio};
+    let _ = Command::new("notify-send")
         .args(["-a", "SuperiorIsland", title, body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn();
-    for (cmd, arg) in [
-        (
-            "pw-play",
-            "/usr/share/sounds/freedesktop/stereo/complete.oga",
-        ),
-        (
-            "paplay",
-            "/usr/share/sounds/freedesktop/stereo/complete.oga",
-        ),
-        ("canberra-gtk-play", "--id=complete"),
-    ] {
-        if std::process::Command::new(cmd).arg(arg).spawn().is_ok() {
-            break;
+    let sound_path = "/usr/share/sounds/freedesktop/stereo/complete.oga";
+    if std::path::Path::new(sound_path).exists() {
+        for cmd in ["pw-play", "paplay"] {
+            if Command::new(cmd)
+                .arg(sound_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return;
+            }
         }
     }
+    let _ = Command::new("canberra-gtk-play")
+        .arg("--id=complete")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 #[cfg(target_os = "linux")]

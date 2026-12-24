@@ -15,6 +15,16 @@ pub fn parse_hex_color(raw: &str) -> Option<ColorPickResult> {
 
 #[cfg(target_os = "linux")]
 pub fn screenshots_dir() -> PathBuf {
+    if let Ok(out) = std::process::Command::new("xdg-user-dir")
+        .arg("PICTURES")
+        .output()
+        && out.status.success()
+    {
+        let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        if !dir.as_os_str().is_empty() && dir.is_absolute() {
+            return dir.join("SuperiorIsland");
+        }
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -23,10 +33,26 @@ pub fn screenshots_dir() -> PathBuf {
 
 #[cfg(target_os = "linux")]
 fn capture_region_png_to(out_path: &std::path::Path) -> Result<(), String> {
+    capture_region_png_internal(out_path, false)
+}
+
+#[cfg(target_os = "linux")]
+fn capture_region_png_internal(
+    out_path: &std::path::Path,
+    single_point: bool,
+) -> Result<(), String> {
     if let Some(parent) = out_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(sel) = std::process::Command::new("slurp").output()
+    let slurp_res = if single_point {
+        std::process::Command::new("slurp")
+            .arg("-p")
+            .output()
+            .or_else(|_| std::process::Command::new("slurp").output())
+    } else {
+        std::process::Command::new("slurp").output()
+    };
+    if let Ok(sel) = slurp_res
         && sel.status.success()
     {
         let geom = String::from_utf8_lossy(&sel.stdout).trim().to_owned();
@@ -95,17 +121,20 @@ pub fn pick_screen_color() -> Result<ColorPickResult, String> {
         let _ = crate::clipboard::write_os_clipboard_text(&c.hex);
         return Ok(c);
     }
-    let tmp = std::env::temp_dir().join("superior_island_color.png");
+    let tmp =
+        std::env::temp_dir().join(format!("superior_island_color_{}.png", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
-    capture_region_png_to(&tmp)?;
+    capture_region_png_internal(&tmp, true)?;
     let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&tmp);
     let (w, h, rgba) = superior_core::models::decode_png_rgba(&bytes)
+        .filter(|(w, h, _)| *w > 0 && *h > 0)
         .ok_or("Could not decode PNG color sample")?;
     let cx = (w / 2) as usize;
     let cy = (h / 2) as usize;
     let idx = (cy * w as usize + cx) * 4;
-    let c = superior_core::tools::analyze_color(rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+    let px = rgba.get(idx..idx + 3).ok_or("Color sample out of bounds")?;
+    let c = superior_core::tools::analyze_color(px[0], px[1], px[2]);
     let _ = crate::clipboard::write_os_clipboard_text(&c.hex);
     Ok(c)
 }
