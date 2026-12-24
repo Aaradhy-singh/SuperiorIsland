@@ -14,7 +14,7 @@
 ## Changes
 
 - Added the `animated_background` setting (`ActiveOnly` default, `Always`, `Off`; exposed in `Style > Prefs` as `ANIMATED BG: ACTIVE / ALWAYS / OFF`) and opt-in `SUPERIORISLAND_FRAME_STATS=1` local frame diagnostics.
-- The standalone portable executable is now `2.1 MiB` (`2,189,824` bytes, static CRT `+crt-static`) because Rust unwinding is enabled for panic isolation.
+- The standalone portable executable is now about `2.1 MiB` (static CRT `+crt-static`) because Rust unwinding is enabled for panic isolation.
 
 ## Measured Results
 
@@ -22,7 +22,8 @@ All measurements are copied verbatim from [`docs/BENCHMARKS.md`](BENCHMARKS.md) 
 
 - **Default `ActiveOnly` (`Liquid Glass`, idle, `ClockMedia`, `Bars`):** `0.0276%–0.0465%` avg CPU (`0.3815%–0.3847%` peak CPU), `0.0744%–0.0768%` avg GPU (`0.1098%–0.1408%` peak GPU), `47.984–48.861 MiB` median Private Bytes (`48.836–49.078 MiB` peak commit), `60` frames / `60 s` (`1.0 FPS`, `60` heartbeat ticks).
 - **Static theme `MicaFrost` (`ClockMedia`, idle):** `0.0138%–0.0255%` avg CPU (`0.2568%–0.5062%` peak CPU), `0.0012%–0.0015%` avg GPU (`0.0720%–0.0891%` peak GPU), `47.406–47.621 MiB` median Private Bytes (`48.309–48.645 MiB` peak commit), `5` clock-rollover frames over `300.2 s` after warmup (`0` heartbeat ticks).
-- **`ActiveOnly` with media playing + `Bars` visualizer (`ClockMedia`):** `1.5787%–1.6937%` avg CPU (`2.2752%–2.4058%` peak CPU), `3.2309%–3.3193%` avg GPU (`3.5659%–3.6656%` peak GPU), `50.570–50.895 MiB` median Private Bytes (`51.664–51.723 MiB` peak commit; live `Comet` playback), and `3,064` frames / `60 s` (`51.0 FPS` with silent local WinRT WAV).
+- **`ActiveOnly` with media playing + `Bars` visualizer (`ClockMedia`, controlled silent WAV A/B):** `0.7294%` mean avg CPU (`0.5828%–0.8338%` across 3 alternating runs), `3.6912%` mean avg GPU (`3.6518%–3.7476%`), `47.891–48.648 MiB` median Private Bytes (`48.219 MiB` mean), and `3,081` frames / `60 s` (`~51.4 FPS`).
+- A real browser media session measured 1.58% to 1.69% average CPU at the same frame rate, so real-world cost depends on how often the player reports updates.
 - **`ActiveOnly` with media playing + `Spectrum: Off` (`ClockMedia`):** `0.0633%–0.0737%` avg CPU (`0.5054%–0.6333%` peak CPU), `0.0593%–0.0612%` avg GPU (`0.1662%–0.1838%` peak GPU), `49.617–49.756 MiB` median Private Bytes (`50.215–50.363 MiB` peak commit), `76` frames / `60 s` (`60` heartbeat ticks + `2 s` track-state updates).
 - **`ActiveOnly` with media playing + `Bars` visualizer (`Weather` pill mode):** `0.0484%–0.0611%` avg CPU (`0.5061%–0.5075%` peak CPU), `0.0484%–0.0533%` avg GPU (`0.0869%–0.0986%` peak GPU), `48.465–48.969 MiB` median Private Bytes (`48.734–49.203 MiB` peak commit), `60` frames / `60 s` (`1.0 FPS`, `60` heartbeat ticks).
 - Resident Working Set (`71.605–77.145 MiB` median across Scenarios 1–5) is trim-affected due to OS memory-manager trimming and post-collapse `EmptyWorkingSet`, so Private Bytes is reported above.

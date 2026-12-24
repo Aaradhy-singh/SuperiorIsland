@@ -109,6 +109,13 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 - [x] hover-open dwell/leave, Slim-on-Maximized mode, multi-edge docking, post-collapse RAM trim, telemetry sparklines, and stopwatch laps
 - [ ] full interactive physical desktop verification (live media players, multi-monitor unplugging, fullscreen games, physical Wi-Fi/BT hardware toggles, OCR language packs)
 
+## Post-0.3.0
+
+- [ ] cap the visible-visualizer frame rate at 30 fps (`visualizer_visible` / `decide_frame_drive` in `src/window.rs`) — visible-visualizer playback currently drives about 51 fps and ~3.7% GPU; a 30 fps cap reduces steady-state render cost while staying smooth
+- [ ] profile why a real browser media session costs about 2x a silent WAV (what each provider update triggers in `src/media.rs`, `src/spectrum.rs`, and `src/window.rs`) — a live browser session measured 1.58%–1.69% avg CPU vs ~0.73% with a silent WAV at the same frame rate
+- [ ] wire in or delete `src/lyrics.rs`, `src/tasks.rs`, `src/notes.rs` and their settings fields and module descriptors (`src/settings.rs`, `src/modules.rs`, `src/main.rs`) — eliminate inactive maintenance weight once product scope is decided
+- [ ] sign the executable so SmartScreen does not warn (`.github/workflows/release.yml`) — the unsigned portable binary triggers Windows Defender SmartScreen warnings on first launch
+
 The Windows notification listener worker (`src/notifications.rs`) and sparse MSIX
 kit (`packaging/`) compile and report status under `--probe`, but the listener thread
 is not started in normal interactive runs, captured notifications have no overlay UI,
