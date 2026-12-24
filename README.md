@@ -102,11 +102,31 @@ Requirements:
 
 ```powershell
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
 cargo run -- --selftest
 cargo run -- --probe
 cargo run -- --screenshot .\screenshots
+cargo build --release
+```
+
+### Linux & macOS (Cross-Platform Workspace)
+
+SuperiorIsland uses a shared workspace architecture so all three operating systems run the same core state, animations, 9-mode shader visuals, and utility tabs while keeping native windowing and OS integrations per platform:
+
+- **`crates/superior-core`**: platform-neutral settings, themes, springs, layouts, vector canvas trait (`Canvas2d`), shared painter, timers, QR/tools, weather parsing, and `IslandController`.
+- **`crates/superior-wgpu`**: cross-platform `wgpu` GPU compositor, 9-mode WGSL backdrop shader (`shader.wgsl`), and `tiny-skia` + `fontdue` UI rasterizer (`SkiaCanvas`) with offline software `--screenshot` support.
+- **`crates/superior-linux`**: `winit` Wayland/X11 windowing, `zbus` MPRIS2 media, `pactl` PipeWire/PulseAudio mixer, `sysfs`/`brightnessctl`/`ddcutil` brightness, `/proc` telemetry, `wl-paste`/`xclip` clipboard, Open-Meteo via `curl`, XDG `.desktop` apps/autostart, and `$XDG_RUNTIME_DIR` single-instance socket.
+- **`crates/superior-macos`**: `winit` + `objc2-app-kit` floating translucent `NSWindow` with notch clearance, Apple Music/Spotify/CoreAudio AppleScript providers, `ioreg`/`brightness`, `pmset`/`vm_stat`/`top`/`netstat` telemetry, `NSPasteboard` monitor, `/Applications` launcher, `LaunchAgents` plist, and `$TMPDIR` single-instance socket.
+
+On Linux or macOS with Rust stable installed:
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+cargo run -- --selftest
+cargo run -- --probe
+cargo run -- --screenshot ./screenshots
 cargo build --release
 ```
 
@@ -116,13 +136,14 @@ Launch with a specific theme anytime via `--theme <id>` (e.g. `liquid-glass`, `s
 
 ## Architecture & Portability Notes
 
-- **Single-instance & clean lifecycle:** Mutex checked prior to GPU/window creation; re-launching signals and reveals the active instance. Includes fullscreen exclusion (desktop/shell windows never trigger hiding), lock/unlock suppression, sleep/resume recovery, and Explorer tray icon recovery (`TaskbarCreated`).
-- **Background workers:** GSMTC media, Core Audio, DDC/CI + WMI brightness, Shell icon extraction (`IShellItemImageFactory` + `SHGetFileInfoW`), system telemetry, Bluetooth, weather, and clipboard run asynchronously so UI composition stays responsive.
-- **Standalone PE imports:** Verified via `.cargo/config.toml` (`+crt-static`) to depend solely on inbox Windows OS DLLs (`kernel32`, `user32`, `shell32`, `ole32`, `d3d11`, `d2d1`, `dcomp`, `dwrite`, `d3dcompiler_47`, `winhttp`, etc.) with no external files or runtimes required beside the executable.
+- **Single-instance & clean lifecycle:** Mutex (Windows) or Unix domain socket (`$XDG_RUNTIME_DIR` / `$TMPDIR`) checked prior to window creation; re-launching signals and reveals the active instance. Includes fullscreen exclusion (desktop/shell windows never trigger hiding), lock/unlock suppression, sleep/resume recovery, and Explorer tray icon recovery (`TaskbarCreated`) on Windows.
+- **Background workers:** GSMTC / MPRIS2 / Apple Music media, Core Audio / PipeWire, DDC/CI / WMI / sysfs / `ioreg` brightness, Shell icon extraction (`IShellItemImageFactory` + `SHGetFileInfoW`), system telemetry, Bluetooth, weather, and clipboard run asynchronously or off the hot paint path so UI composition stays responsive.
+- **Standalone Windows PE imports:** Verified via `.cargo/config.toml` (`+crt-static`) to depend solely on inbox Windows OS DLLs (`kernel32`, `user32`, `shell32`, `ole32`, `d3d11`, `d2d1`, `dcomp`, `dwrite`, `d3dcompiler_47`, `winhttp`, etc.) with no external files or runtimes required beside the executable.
 
 ## Known Limitations
 
 - **Unsigned portable binary:** The distributed `.exe` is unsigned, so Windows Defender SmartScreen will show an "Unknown publisher" prompt on first launch.
+- **Linux & macOS runtime verification pending physical hardware:** The Linux (`superior-linux`) and macOS (`superior-macos`) workspace crates compile cleanly under cross-target `cargo clippy -- -D warnings`, pass their pure-Rust unit tests, and share the verified `superior-core` and `superior-wgpu` rendering pipeline (including offscreen `SkiaCanvas` software BMP output). Live interactive GUI runs on Wayland/X11 and macOS AppKit/Metal desktops—plus physical MPRIS2, PipeWire, `sysfs`/`ddcutil`, Apple Music/CoreAudio, `NSPasteboard`, and native tray/`NSStatusItem` / global-hotkey integrations—remain unverified on physical Linux/macOS machines (see [ROADMAP.md](ROADMAP.md)).
 - **Notification listener requires MSIX package identity:** `Windows.UI.Notifications.Management.UserNotificationListener` is unavailable to unpackaged desktop EXEs. Even when packaged via [`packaging/build-sparse-msix.ps1`](packaging/build-sparse-msix.ps1) (see [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)), the listener thread is only started under `--probe` and captured OS notifications are not rendered in the overlay UI (`notifications_enabled` and `agents_enabled` remain serde-compatible schema fields with no active GUI toggles).
 - **`ActiveOnly` heartbeat vs continuous rendering:** When nothing is playing and the default `ActiveOnly` mode is on, `SuperiorIsland` freezes shader time and refreshes once per `1000 ms` (`0.0276%–0.0465%` avg CPU, `0.0744%–0.0768%` GPU). Switching **`ANIMATED BG`** to **`ALWAYS`**, hovering/expanding, or playing media with a visible visualizer (`visualizer_visible`: collapsed `ClockMedia` with spectrum `Bars`/`Orb`/`Led`, or expanded on the `Media` tab) returns to about 50 fps (`~51 fps` VSync; `0.7294%` mean CPU with silent WAV, `1.5787%–1.6937%` avg CPU with a live browser session); playing media in non-visualizer collapsed modes (`Weather`, `Telemetry`, `NetSpeed`, `Battery`) or with `SPECTRUM: OFF` stays in `Heartbeat` mode ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)). In `Stopped` mode (`MicaFrost`, `reduced_motion`, or `ANIMATED BG: OFF`), a one-shot timer aligned to the next minute boundary (`CLOCK_ROLLOVER_TIMER_ID`) wakes once per minute when visible and rendering `HH:MM`.
 - **Unfinished / unchecked items in [`ROADMAP.md`](ROADMAP.md):**

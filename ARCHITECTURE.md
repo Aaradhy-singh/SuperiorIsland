@@ -98,6 +98,14 @@ Planned, no code yet:
 | Windhawk island | themes, monitor selection, privacy dots, hardware dashboards | process-hook architecture and external module injection |
 | FluentFlyout | external volume/input separation, fullscreen suppression, native flyout UX | GPL source reuse until direct portions are isolated and licensed |
 
+## Cross-platform workspace architecture
+
+- `crates/superior-core`: platform-neutral core (settings, themes, springs, layouts, `Canvas2d`, shared UI painter, timers, tools, weather, `IslandController`).
+- `crates/superior-wgpu`: `wgpu` swapchain compositor, 9-mode WGSL shader (`shader.wgsl`), and `tiny-skia` + `fontdue` foreground rasterizer (`SkiaCanvas`) with offline software BMP export.
+- `crates/superior-linux`: `winit` Wayland/X11 floating overlay shell and Linux providers (`zbus` MPRIS2, `pactl` PipeWire/PulseAudio, `sysfs`/`brightnessctl`/`ddcutil`, `/proc` telemetry, `wl-paste`/`xclip` clipboard, Open-Meteo `curl`, XDG `.desktop` apps/autostart, `$XDG_RUNTIME_DIR` single-instance socket).
+- `crates/superior-macos`: `winit` + `objc2-app-kit` translucent `NSWindow` shell (notch-safe clearance) and macOS providers (Apple Music/Spotify/CoreAudio AppleScript, `ioreg`/`brightness`, `pmset`/`vm_stat`/`top`/`netstat`, `NSPasteboard`, `/Applications`, `LaunchAgents`, `$TMPDIR` single-instance socket).
+- Root crate (`src/main.rs`): dispatches the native Win32/D3D11/Direct2D shell on Windows (`#[cfg(target_os = "windows")]`) and `superior-linux` / `superior-macos` shells on Linux and macOS.
+
 ## Glitch prevention rules
 
 - One window per overlay role; never create competing top-edge windows.
