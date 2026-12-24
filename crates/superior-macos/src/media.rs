@@ -27,7 +27,7 @@ pub fn parse_osascript_player_line(
         return None;
     }
 
-    let duration_ms = if app_label == "Spotify" && dur_sec > 10_000.0 {
+    let duration_ms = if app_label == "Spotify" {
         dur_sec.round().max(0.0) as u64
     } else {
         (dur_sec * 1000.0).round().max(0.0) as u64
@@ -61,22 +61,25 @@ pub fn decode_art_if_png(bytes: &[u8]) -> Option<std::sync::Arc<MediaArt>> {
 }
 
 #[cfg(target_os = "macos")]
-fn running_process_names() -> String {
-    std::process::Command::new("osascript")
-        .args([
-            "-e",
-            "tell application \"System Events\" to get name of every process",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+type MacArtCache = std::sync::Mutex<Option<(String, std::sync::Arc<MediaArt>)>>;
+#[cfg(target_os = "macos")]
+static MACOS_ART_CACHE: std::sync::OnceLock<MacArtCache> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn app_is_running(proc_name: &str) -> bool {
+    std::process::Command::new("/usr/bin/pgrep")
+        .args(["-x", proc_name])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(target_os = "macos")]
 fn convert_to_png_with_sips(in_path: &std::path::Path) -> Option<Vec<u8>> {
-    let out_path = std::env::temp_dir().join("superior_island_art.png");
+    let out_path =
+        std::env::temp_dir().join(format!("superior_island_art_{}.png", std::process::id()));
     let _ = std::fs::remove_file(&out_path);
     let ok = std::process::Command::new("/usr/bin/sips")
         .args([
@@ -102,7 +105,17 @@ pub fn fetch_spotify_artwork(url: &str) -> Option<std::sync::Arc<MediaArt>> {
     if !url.starts_with("https://") {
         return None;
     }
-    let tmp = std::env::temp_dir().join("superior_island_spot_art.img");
+    let cache = MACOS_ART_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((cached_url, cached_art)) = guard.as_ref()
+        && cached_url == url
+    {
+        return Some(std::sync::Arc::clone(cached_art));
+    }
+    let tmp = std::env::temp_dir().join(format!(
+        "superior_island_spot_art_{}.img",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&tmp);
     let ok = std::process::Command::new("/usr/bin/curl")
         .args([
@@ -126,12 +139,16 @@ pub fn fetch_spotify_artwork(url: &str) -> Option<std::sync::Arc<MediaArt>> {
         .and_then(decode_art_if_png)
         .or_else(|| convert_to_png_with_sips(&tmp).and_then(|png| decode_art_if_png(&png)));
     let _ = std::fs::remove_file(&tmp);
+    if let Some(ref found) = art
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = Some((url.to_owned(), std::sync::Arc::clone(found)));
+    }
     art
 }
 
 #[cfg(target_os = "macos")]
 pub fn poll_macos_media(preferred_source: Option<&str>) -> MediaSnapshot {
-    let procs = running_process_names();
     let mut found = Vec::new();
     let mut all_sources = Vec::new();
 
@@ -139,22 +156,20 @@ pub fn poll_macos_media(preferred_source: Option<&str>) -> MediaSnapshot {
         (
             "Music",
             "com.apple.Music",
-            "tell application \"Music\" to if player state is not stopped then return (player state as string) & \"\t\" & (name of current track) & \"\t\" & (artist of current track) & \"\t\" & (album of current track) & \"\t\" & (duration of current track) & \"\t\" & (player position) & \"\t\"",
+            "try\ntell application \"Music\" to if player state is not stopped then return (player state as string) & \"\t\" & (name of current track) & \"\t\" & (artist of current track) & \"\t\" & (album of current track) & \"\t\" & (duration of current track) & \"\t\" & (player position) & \"\t\"\nend try",
         ),
         (
             "Spotify",
             "com.spotify.client",
-            "tell application \"Spotify\" to if player state is not stopped then return (player state as string) & \"\t\" & (name of current track) & \"\t\" & (artist of current track) & \"\t\" & (album of current track) & \"\t\" & (duration of current track) & \"\t\" & (player position) & \"\t\" & (artwork url of current track)",
+            "try\ntell application \"Spotify\" to if player state is not stopped then return (player state as string) & \"\t\" & (name of current track) & \"\t\" & (artist of current track) & \"\t\" & (album of current track) & \"\t\" & (duration of current track) & \"\t\" & (player position) & \"\t\" & (artwork url of current track)\nend try",
         ),
     ] {
-        if !procs
-            .split(',')
-            .any(|p| p.trim().eq_ignore_ascii_case(proc_name))
-        {
+        if !app_is_running(proc_name) {
             continue;
         }
         if let Ok(out) = std::process::Command::new("osascript")
             .args(["-e", script])
+            .stderr(std::process::Stdio::null())
             .output()
             && out.status.success()
         {
@@ -275,6 +290,14 @@ mod tests {
         .unwrap();
         assert_eq!(spotify.playback, PlaybackState::Paused);
         assert_eq!(spotify.duration_ms, 240_000);
+
+        let short_spotify = parse_osascript_player_line(
+            "Spotify",
+            "com.spotify.client",
+            "playing\tIntro\tBand\tAlbum\t8000\t2.0\t",
+        )
+        .unwrap();
+        assert_eq!(short_spotify.duration_ms, 8_000);
 
         let png = encode_rgba_to_png(4, 4, &[240u8, 120, 40, 255].repeat(16)).unwrap();
         assert!(decode_art_if_png(&png).is_some());

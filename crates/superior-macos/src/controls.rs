@@ -181,16 +181,35 @@ pub fn lock_workstation() {
         .status();
 }
 
+pub fn escape_applescript_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[cfg(target_os = "macos")]
 pub fn send_timer_notification(title: &str, body: &str) {
-    let t = title.replace('"', "'");
-    let b = body.replace('"', "'");
+    let t = escape_applescript_string(title);
+    let b = escape_applescript_string(body);
     let script = format!("display notification \"{b}\" with title \"{t}\" sound name \"Glass\"");
     let _ = std::process::Command::new("osascript")
         .args(["-e", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn();
     let _ = std::process::Command::new("/usr/bin/afplay")
         .arg("/System/Library/Sounds/Glass.aiff")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn();
 }
 
@@ -241,8 +260,8 @@ pub fn pick_custom_color_dialog() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_apple_accent_color, parse_networksetup_wifi_power, parse_osascript_choose_color,
-        parse_wifi_device_from_hardwareports,
+        escape_applescript_string, parse_apple_accent_color, parse_networksetup_wifi_power,
+        parse_osascript_choose_color, parse_wifi_device_from_hardwareports,
     };
 
     #[test]
@@ -270,6 +289,10 @@ Device: en0
         assert_eq!(
             parse_osascript_choose_color("65535, 32896, 0\n"),
             Some(0xFF_80_00)
+        );
+        assert_eq!(
+            escape_applescript_string("Path \"C:\\foo\\\"\nNext"),
+            "Path \\\"C:\\\\foo\\\\\\\" Next"
         );
     }
 }

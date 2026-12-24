@@ -49,26 +49,27 @@ pub fn parse_app_audio_line(pid: u32, label: &str, raw: &str) -> Option<AppAudio
 }
 
 #[cfg(target_os = "macos")]
-fn poll_app_audio_sessions() -> Vec<AppAudioSession> {
-    let procs = std::process::Command::new("osascript")
-        .args([
-            "-e",
-            "tell application \"System Events\" to get name of every process",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+fn app_is_running(name: &str) -> bool {
+    std::process::Command::new("/usr/bin/pgrep")
+        .args(["-x", name])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
 
+#[cfg(target_os = "macos")]
+fn poll_app_audio_sessions() -> Vec<AppAudioSession> {
     let mut sessions = Vec::new();
     for (pid, app) in [(1001u32, "Music"), (1002u32, "Spotify")] {
-        if !procs.split(',').any(|p| p.trim().eq_ignore_ascii_case(app)) {
+        if !app_is_running(app) {
             continue;
         }
-        let script = format!("tell application \"{app}\" to return sound volume");
+        let script = format!("try\ntell application \"{app}\" to return sound volume\nend try");
         if let Ok(out) = std::process::Command::new("osascript")
             .args(["-e", &script])
+            .stderr(std::process::Stdio::null())
             .output()
             && out.status.success()
             && let Some(sess) =

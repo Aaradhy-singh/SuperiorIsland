@@ -47,15 +47,12 @@ pub fn read_os_clipboard_text() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 pub fn write_os_clipboard_text(text: &str) -> bool {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        return child.wait().is_ok_and(|s| s.success());
+    unsafe {
+        let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let ns_str = objc2_foundation::NSString::from_str(text);
+        pb.setString_forType(&ns_str, objc2_app_kit::NSPasteboardTypeString)
     }
-    false
 }
 
 #[cfg(target_os = "macos")]

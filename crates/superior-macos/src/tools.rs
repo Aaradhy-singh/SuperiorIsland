@@ -26,17 +26,22 @@ fn screencapture_region_png(out_path: &std::path::Path) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 pub fn pick_screen_color() -> Result<ColorPickResult, String> {
-    let tmp = std::env::temp_dir().join("superior_island_mac_color.png");
+    let tmp = std::env::temp_dir().join(format!(
+        "superior_island_mac_color_{}.png",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&tmp);
     screencapture_region_png(&tmp)?;
     let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&tmp);
-    let (w, h, rgba) =
-        superior_core::models::decode_png_rgba(&bytes).ok_or("Could not decode PNG sample")?;
+    let (w, h, rgba) = superior_core::models::decode_png_rgba(&bytes)
+        .filter(|(w, h, _)| *w > 0 && *h > 0)
+        .ok_or("Could not decode PNG sample")?;
     let cx = (w / 2) as usize;
     let cy = (h / 2) as usize;
     let idx = (cy * w as usize + cx) * 4;
-    let c = superior_core::tools::analyze_color(rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+    let px = rgba.get(idx..idx + 3).ok_or("Color sample out of bounds")?;
+    let c = superior_core::tools::analyze_color(px[0], px[1], px[2]);
     let _ = crate::clipboard::write_os_clipboard_text(&c.hex);
     Ok(c)
 }
@@ -57,11 +62,22 @@ pub fn capture_region_screenshot() -> Result<(PathBuf, u32, u32), String> {
 
 #[cfg(target_os = "macos")]
 pub fn capture_region_ocr() -> Result<String, String> {
-    let tmp = std::env::temp_dir().join("superior_island_mac_ocr.png");
+    let tmp = std::env::temp_dir().join(format!(
+        "superior_island_mac_ocr_{}.png",
+        std::process::id()
+    ));
     let _ = std::fs::remove_file(&tmp);
     screencapture_region_png(&tmp)?;
 
-    // Prefer native macOS Vision framework via /usr/bin/swift, fallback to tesseract if installed.
+    // Check xcode-select -p first so stock Macs without Xcode CLT never trigger an OS install prompt.
+    let has_xcode_clt = std::process::Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+
     let swift_script = r#"
 import Foundation
 import Vision
@@ -78,11 +94,16 @@ try handler.perform([req])
 let text = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
 print(text)
 "#;
-    let swift_out = std::process::Command::new("/usr/bin/swift")
-        .args(["-e", swift_script, tmp.to_string_lossy().as_ref()])
-        .output();
+    let swift_out = if has_xcode_clt {
+        std::process::Command::new("/usr/bin/swift")
+            .args(["-e", swift_script, tmp.to_string_lossy().as_ref()])
+            .output()
+            .ok()
+    } else {
+        None
+    };
 
-    let extracted = if let Ok(out) = swift_out
+    let extracted = if let Some(out) = swift_out
         && out.status.success()
     {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())

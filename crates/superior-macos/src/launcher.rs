@@ -18,7 +18,9 @@ pub fn strip_app_bundle_name(path: &Path) -> Option<String> {
 pub fn scan_macos_applications() -> Vec<LaunchTarget> {
     let mut dirs = vec![
         PathBuf::from("/Applications"),
+        PathBuf::from("/Applications/Utilities"),
         PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
     ];
     if let Some(home) = std::env::var_os("HOME") {
         dirs.push(PathBuf::from(home).join("Applications"));
@@ -41,13 +43,11 @@ pub fn scan_macos_applications() -> Vec<LaunchTarget> {
                     target: path.to_string_lossy().into_owned(),
                     kind_badge: "APP",
                 });
-                if out.len() >= 200 {
-                    return out;
-                }
             }
         }
     }
     out.sort_by_key(|a| a.title.to_lowercase());
+    out.truncate(200);
     out
 }
 

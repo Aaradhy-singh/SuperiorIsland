@@ -6,24 +6,25 @@ pub fn parse_ioreg_display_brightness(raw: &str) -> Option<u8> {
         let trimmed = line.trim();
         if let Some(pos) = trimmed.find("\"brightness\"={") {
             let sub = &trimmed[pos..];
-            let min_val = extract_int_kv(sub, "\"min\"=")?;
-            let max_val = extract_int_kv(sub, "\"max\"=")?;
-            let cur_val = extract_int_kv(sub, "\"value\"=")?;
-            if max_val > min_val {
+            if let (Some(min_val), Some(max_val), Some(cur_val)) = (
+                extract_int_kv(sub, "\"min\""),
+                extract_int_kv(sub, "\"max\""),
+                extract_int_kv(sub, "\"value\""),
+            ) && max_val > min_val
+            {
                 let clamped = cur_val.clamp(min_val, max_val) - min_val;
                 let span = max_val - min_val;
                 return Some(((clamped * 100 + span / 2) / span).min(100) as u8);
             }
         }
-        if let Some(idx) = trimmed.find("brightness ") {
-            let val_str = trimmed[idx + "brightness ".len()..]
+        if let Some(idx) = trimmed.find("brightness ")
+            && let Some(val_str) = trimmed[idx + "brightness ".len()..]
                 .split_whitespace()
-                .next()?;
-            if let Ok(frac) = val_str.parse::<f32>()
-                && (0.0..=1.0).contains(&frac)
-            {
-                return Some((frac * 100.0).round() as u8);
-            }
+                .next()
+            && let Ok(frac) = val_str.parse::<f32>()
+            && (0.0..=1.0).contains(&frac)
+        {
+            return Some((frac * 100.0).round() as u8);
         }
     }
     None
@@ -31,7 +32,8 @@ pub fn parse_ioreg_display_brightness(raw: &str) -> Option<u8> {
 
 fn extract_int_kv(text: &str, key: &str) -> Option<u64> {
     let idx = text.find(key)?;
-    let rest = &text[idx + key.len()..];
+    let rest = text[idx + key.len()..].trim_start();
+    let rest = rest.strip_prefix('=')?.trim_start();
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
 }
@@ -111,5 +113,7 @@ mod tests {
             parse_ioreg_display_brightness("display 0: brightness 0.625"),
             Some(63)
         );
+        let fallback = "\"brightness\"={\"value\"=10}\n\"brightness\"={\"min\" = 0, \"max\" = 100, \"value\" = 40}\n";
+        assert_eq!(parse_ioreg_display_brightness(fallback), Some(40));
     }
 }

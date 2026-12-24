@@ -81,10 +81,11 @@ pub fn parse_netstat_ib_totals(raw: &str) -> Option<(u64, u64)> {
     let mut any = false;
     for line in raw.lines().skip(1) {
         let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 10
+        let n = cols.len();
+        if n >= 10
             && !cols[0].starts_with("lo")
             && cols[2].contains("Link#")
-            && let (Ok(ib), Ok(ob)) = (cols[6].parse::<u64>(), cols[9].parse::<u64>())
+            && let (Ok(ib), Ok(ob)) = (cols[n - 5].parse::<u64>(), cols[n - 2].parse::<u64>())
         {
             rx = rx.saturating_add(ib);
             tx = tx.saturating_add(ob);
@@ -248,8 +249,9 @@ mod tests {
         let net = "\
 Name  Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
 lo0   16384 <Link#1>                        1000     0     500000     1000     0     500000     0
+utun0 1380  <Link#15>                       100      0      50000       50     0      10000     0
 en0   1500  <Link#11>   ab:cd:ef:01:23:45   5000     0    2500000     2500     0     900000     0
 ";
-        assert_eq!(parse_netstat_ib_totals(net), Some((2_500_000, 900_000)));
+        assert_eq!(parse_netstat_ib_totals(net), Some((2_550_000, 910_000)));
     }
 }
