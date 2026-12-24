@@ -19,6 +19,12 @@ superior-core = { path = "crates/superior-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+superior-linux = { path = "crates/superior-linux" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+superior-macos = { path = "crates/superior-macos" }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-core = "0.58"
 windows = { version = "0.58", features = [

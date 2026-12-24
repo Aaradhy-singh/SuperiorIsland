@@ -1065,7 +1065,23 @@ fn platform_main() {
     let _ = feature_modules;
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn platform_main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if !superior_linux::handle_cli_args(&args) {
+        superior_linux::shell::run();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn platform_main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if !superior_macos::handle_cli_args(&args) {
+        superior_macos::shell::run();
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn platform_main() {
     superior_core::panic_log::install_panic_hook();
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -1078,9 +1094,7 @@ fn platform_main() {
         println!("RESULT: self-test completed");
         return;
     }
-    eprintln!(
-        "SuperiorIsland non-Windows shell wiring in progress (run with --selftest or use superior-linux/superior-macos crates)."
-    );
+    eprintln!("Unsupported operating system for SuperiorIsland.");
 }
 
 fn main() {
