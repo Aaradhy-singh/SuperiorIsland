@@ -1,0 +1,15 @@
+[package]
+name = "superior-wgpu"
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+description = "Cross-platform wgpu + WGSL 9-mode glass shader + tiny-skia Canvas2d renderer for SuperiorIsland"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+fontdue = "0.9"
+pollster = "0.4"
+raw-window-handle = "0.6"
+superior-core = { path = "../superior-core" }
+tiny-skia = "0.12"
+wgpu = "25"
