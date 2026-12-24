@@ -4,20 +4,20 @@
 
 # SuperiorIsland
 
-**A native, GPU-composited Dynamic Island for Windows 10 & Windows 11.**  
-Built in **Rust 2024 + Direct3D 11 + DirectComposition + HLSL Shaders + Direct2D/DirectWrite** — single portable `.exe` (about `2.1 MiB` at `v0.3.0`, static CRT), with low idle CPU when nothing is playing and the default `ActiveOnly` mode is on (`0.0276%–0.0465%` avg CPU, `0.0744%–0.0768%` GPU, `47.984–48.861 MiB` median Private Bytes); playing media with a visible visualizer returns to about 50 fps ([benchmarks](docs/BENCHMARKS.md)).
+**A native, GPU-composited Dynamic Island for Windows 10/11, Linux (Wayland & X11), and macOS.**  
+Built in **Rust 2024** — **Direct3D 11 + DirectComposition + HLSL + Direct2D** on Windows (`~2.1 MiB` standalone `.exe` at `v0.3.0`, static CRT) and **`wgpu` + WGSL + `tiny-skia`** on Linux & macOS — with low idle CPU when nothing is playing and the default `ActiveOnly` mode is on (`0.0276%–0.0465%` avg CPU, `0.0744%–0.0768%` GPU, `47.984–48.861 MiB` median Private Bytes measured on Windows); playing media with a visible visualizer returns to about 50 fps ([benchmarks](docs/BENCHMARKS.md)).
 
-[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Aaradhy-singh/SuperiorIsland/releases)
-[![Built With](https://img.shields.io/badge/Rust_2024-D3D11_%2B_HLSL-A78BFA?style=for-the-badge&logo=rust&logoColor=white)](#build-from-source)
-[![Runtime](https://img.shields.io/badge/Standalone-.EXE_%28No_VC%2B%2B_Redist%29-34D399?style=for-the-badge)](#download)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%2010%2F11%20%7C%20Linux%20%7C%20macOS-0078D4?style=for-the-badge)](#download)
+[![Built With](https://img.shields.io/badge/Rust_2024-D3D11_%2B_wgpu-A78BFA?style=for-the-badge&logo=rust&logoColor=white)](#build-from-source)
+[![Runtime](https://img.shields.io/badge/Native_Standalone-No_Electron-34D399?style=for-the-badge)](#architecture--portability-notes)
 [![License](https://img.shields.io/badge/License-MIT-38BDF8?style=for-the-badge)](LICENSE)
 
 <h3>
-  <a href="https://github.com/Aaradhy-singh/SuperiorIsland/releases/latest">Download Latest Release (Portable .EXE)</a>
+  <a href="https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe">Download for Windows (x64 .exe)</a>
   &nbsp;&middot;&nbsp;
-  <a href="https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe">Direct v0.3.0 Download</a>
+  <a href="https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-linux-x86_64">Download for Linux (x86_64)</a>
   &nbsp;&middot;&nbsp;
-  <a href="https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml">Windows CI Builds</a>
+  <a href="https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-macos-arm64">Download for macOS (arm64)</a>
 </h3>
 
 <br />
@@ -37,7 +37,7 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 </div>
 
 - **Hover to open:** Rest your cursor over the capsule to spring-expand (`Fluid`, `Bouncy`, `Snappy`, or `Minimal` physics), and move away to smoothly collapse back (or click **Pin** to keep it open).
-- **Measured idle footprint (mode-dependent):** Hardware-composited `WS_EX_NOREDIRECTIONBITMAP` DXGI swapchain with waitable VSync frame pacing and automatic GDI `UpdateLayeredWindow` recovery on `DXGI_ERROR_DEVICE_REMOVED`/`RESET` or `D2DERR_RECREATE_TARGET`. When nothing is playing and the default **`ActiveOnly`** mode is on, `Liquid Glass` freezes the shader at a `1 Hz` static heartbeat (`1000 ms`, with a `2000 ms` collapsed media poll in `ClockMedia` mode) and measures **`0.0276%–0.0465%` avg CPU** (`0.0744%–0.0768%` GPU, `60` frames/60 s, **`47.984–48.861 MiB` median Private Bytes**); **`Always`** (about 50 fps (measured) continuous) measures `0.9197%–0.9649%` CPU and `3.5580%–3.5937%` GPU (`3,103` frames/60 s); static **`MicaFrost`** measures `0.0138%–0.0255%` CPU (`0.0012%–0.0015%` GPU, `5` clock-rollover frames/5 min, `47.406–47.621 MiB` median Private Bytes); playing media with a visible visualizer returns to about 50 fps (`0.7294%` mean CPU and `3.6912%` mean GPU across three silent-WAV A/B runs, `3,081` frames/60 s; live browser media measured `1.5787%–1.6937%` CPU depending on player update frequency); and playing media with `SPECTRUM: OFF` (`0.0633%–0.0737%` CPU) or in `Weather` pill mode (`0.0484%–0.0611%` CPU) remains in `Heartbeat`. Working set (`71.605–77.320 MiB`) is affected by OS page trimming and post-collapse `EmptyWorkingSet`, so Private Bytes is reported above ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+- **Measured idle footprint (mode-dependent):** Uses a hardware-composited `WS_EX_NOREDIRECTIONBITMAP` DXGI swapchain with automatic GDI `UpdateLayeredWindow` recovery on Windows, and a cross-platform `wgpu` + WGSL compositor (with automatic software-adapter + `tiny-skia` fallback) on Linux & macOS. On Windows when nothing is playing and the default **`ActiveOnly`** mode is on, `Liquid Glass` freezes the shader at a `1 Hz` static heartbeat (`1000 ms`, with a `2000 ms` collapsed media poll in `ClockMedia` mode) and measures **`0.0276%–0.0465%` avg CPU** (`0.0744%–0.0768%` GPU, `60` frames/60 s, **`47.984–48.861 MiB` median Private Bytes**); **`Always`** (about 50 fps (measured) continuous) measures `0.9197%–0.9649%` CPU and `3.5580%–3.5937%` GPU (`3,103` frames/60 s); static **`MicaFrost`** measures `0.0138%–0.0255%` CPU (`0.0012%–0.0015%` GPU, `5` clock-rollover frames/5 min, `47.406–47.621 MiB` median Private Bytes); playing media with a visible visualizer returns to about 50 fps (`0.7294%` mean CPU and `3.6912%` mean GPU across three silent-WAV A/B runs, `3,081` frames/60 s; live browser media measured `1.5787%–1.6937%` CPU depending on player update frequency); and playing media with `SPECTRUM: OFF` (`0.0633%–0.0737%` CPU) or in `Weather` pill mode (`0.0484%–0.0611%` CPU) remains in `Heartbeat`. Working set (`71.605–77.320 MiB`) is affected by OS page trimming and post-collapse `EmptyWorkingSet`, so Private Bytes is reported above ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ---
 
@@ -49,15 +49,15 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 | Tab | Capabilities |
 | --- | --- |
-| **Media** | Windows **GSMTC** transport controls (Previous, Play/Pause, Next), WIC album art, contrast-safe auto accenting, interactive click/drag timeline scrub seekbar, multi-source switcher (`AUTO` + up to 3 players), and gated **WASAPI loopback spectrum visualizer** (`Bars`, `Orb`, `Led`, `Off`) |
-| **Volume** | Master output volume slider & mute (`Core Audio`), display brightness bar (**DDC/CI** external monitors + **WMI** `WmiMonitorBrightness` internal laptop panels), live per-app WASAPI mixer (up to 3 active playback streams), and **8 Quick Action tiles** (Wi-Fi, Bluetooth, Mic Mute `Ctrl+Alt+M`, Night Light, Color Picker, Region Shot, Offline OCR, Lock PC) |
-| **Clipboard** | Privacy-first opt-in history (off by default): automatically skips password managers & Cloud Clipboard excluded items, holds up to `4` Unicode text entries (`2 KiB` each), supports pinning, and captures optional memory-only image thumbnails (up to `2` images via `CF_DIB`, `CF_DIBV5`, `PNG`, `CF_BITMAP`, `CF_HDROP`) |
-| **Timer** | Countdown presets (`5`, `10`, `25 MIN` + `-1`/`+1 MIN`), Stopwatch with split laps, and Focus Pomodoro (`25m / 5m / 15m`) cycles |
-| **System** | Real-time 24-sample **CPU**, **GPU**, and **Network** area-line charts paired with **RAM**, **Disk**, and **Battery / Power** bar meters |
+| **Media** | Transport controls (Previous, Play/Pause, Next), album art, contrast-safe auto accenting, interactive click/drag timeline seekbar, multi-source switcher (`AUTO` + up to 3 players), and audio spectrum visualizer (`Bars`, `Orb`, `Led`, `Off`): **GSMTC + WIC + WASAPI loopback** on Windows, **MPRIS2 (`zbus`)** + playback-modulated visualizer on Linux, **Apple Music & Spotify (`AppleScript` + `sips`)** + playback-modulated visualizer on macOS |
+| **Volume** | Master output slider & mute (`Core Audio` on Windows, `pactl` PipeWire/PulseAudio on Linux, CoreAudio AppleScript on macOS), display brightness (`DDC/CI` + `WMI` on Windows, `sysfs`/`brightnessctl`/`ddcutil` on Linux, `ioreg`/`brightness` on macOS), per-app stream mixer, and **8 Quick Action tiles** (Wi-Fi, Bluetooth, Mic Mute, Night Tint, Color Picker, Region Shot, Offline OCR, Lock Screen) |
+| **Clipboard** | Privacy-first opt-in history (off by default): skips password managers & Cloud Clipboard excluded items on Windows, holds up to `4` Unicode text entries (`2 KiB` each), supports pinning, and captures optional memory-only image thumbnails (up to `2` images via `CF_DIB`/`PNG`/`CF_HDROP` on Windows, `wl-paste`/`xclip` on Linux, `NSPasteboard` on macOS) |
+| **Timer** | Countdown presets (`5`, `10`, `25 MIN` + `-1`/`+1 MIN`), Stopwatch with split laps, and Focus Pomodoro (`25m / 5m / 15m`) cycles with opt-in completion alerts and in-pill banners |
+| **System** | Real-time 24-sample **CPU**, **GPU** (where exposed by OS telemetry), and **Network** area-line charts paired with **RAM**, **Disk**, and **Battery / Power** bar meters (PDH/Win32 on Windows, `/proc` on Linux, `pmset`/`vm_stat`/`top`/`netstat` on macOS) |
 | **Plan** | Interactive monthly calendar paired with live local clock and opt-in **Open-Meteo weather** (`°C` / `°F`, preset & custom cities) |
-| **Shelf** | Pin up to **6** items (`MAX_SHELF_ITEMS = 6`) via **`ADD FILE / APP`**, **`ADD APP`** (Start Menu, Desktop & Microsoft Store `shell:AppsFolder\...` apps), drag-and-drop, or **`PASTE`**, complete with **live Windows app & file icons** ([`src/icons.rs`](src/icons.rs)), native OLE drag-out (`DoDragDrop`), and optional `shelf.json` persistence |
-| **Tools** (`...`) | Offline utilities: `11x11` magnifier **Color Picker** (`#HEX` / `rgb()` / `hsl()` + WCAG contrast + Copy HEX/RGB), lossless PNG **Region Screenshot**, offline **`Windows.Media.Ocr`**, and pure-Rust ISO 18004 **QR Code Generator** |
-| **Style** | **16 scrollable themes across 9 real-time HLSL shader modes** (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`), custom accent picker, **`ANIMATED BG: ACTIVE / ALWAYS / OFF`** (`ActiveOnly` default), opt-in **`NOTIFS: OFF / ON`** phone-style alert banners (`Style → Shell`), scale (`85%`–`130%`), top-edge gap (`10`–`24` px), collapsed pill view, shapes (`Pill`, `Rounded`, `Square`, `Notch`, `Floating`), DWM Blur/Acrylic backdrop, edge docking (`Top`/`Bottom`/`Left`/`Right`), 4 languages (`en`/`es`/`fr`/`de`), Startup, Hide & Quit controls |
+| **Shelf** | Pin up to **6** items (`MAX_SHELF_ITEMS = 6`) via **`ADD FILE / APP`**, **`ADD APP`** (Windows Start Menu, Desktop & Store `shell:AppsFolder\...` apps with live shell icons & OLE drag-out; Linux `.desktop` apps; macOS `/Applications` bundles), drag-and-drop, or **`PASTE`**, with optional `shelf.json` persistence |
+| **Tools** (`...`) | Offline utilities: `11x11` magnifier **Color Picker** (`#HEX` / `rgb()` / `hsl()` + WCAG contrast + Copy HEX/RGB), lossless PNG **Region Screenshot**, offline **OCR** (`Windows.Media.Ocr` on Windows, `tesseract` on Linux, macOS Vision `swift`/`tesseract` on macOS), and pure-Rust ISO 18004 **QR Code Generator** |
+| **Style** | **16 scrollable themes across 9 real-time HLSL / WGSL shader modes** (`Liquid Glass` default, `Snowfall`, `Pitch Dark`, `Midnight Obsidian`, `Tokyo Night`, `Nord`, `Midnight Slate`, `Obsidian Gold`, `Obsidian Interface`, `GitHub Dark`, `Night Owl`, `Everforest`, `Gruvbox`, `Monokai`, `One Dark`, `Solarized Dark`), custom accent picker, **`ANIMATED BG: ACTIVE / ALWAYS / OFF`** (`ActiveOnly` default), opt-in **`NOTIFS: OFF / ON`** phone-style alert banners (`Style → Shell`), scale (`85%`–`130%`), top-edge gap (`10`–`24` px), collapsed pill view, shapes (`Pill`, `Rounded`, `Square`, `Notch`, `Floating`), translucent backdrop (`DWM` Blur/Acrylic on Windows, `wgpu` on Linux/macOS), edge docking (`Top`/`Bottom`/`Left`/`Right`), 4 languages (`en`/`es`/`fr`/`de`), Startup/Autostart, Hide & Quit controls |
 
 ---
 
@@ -65,12 +65,12 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 | Action | Trigger |
 | --- | --- |
-| Expand / Collapse | Hover pill, click pill, or press `Ctrl+Alt+D` (toggle visibility) |
-| Command & Lookup Palette | `Ctrl+Alt+Space` — `=<expr>` math, `><app>` Start Menu & `ms-settings:` launcher, `@city` weather, or Dictionary / Wikipedia lookup |
-| Toggle Telemetry / Game HUD Strip | `Ctrl+Alt+G` (toggles CPU/GPU/RAM Telemetry HUD vs Time & Media) |
+| Expand / Collapse / Show / Hide | Hover or click pill, right-click pill/tray icon, `Ctrl+Alt+D` (global on Windows; when focused on Linux; `Cmd+D` / `Ctrl+Alt+D` when focused on macOS), or `Esc` to collapse |
+| Command & Lookup Palette | `Ctrl+Alt+Space` (`Cmd+Space` when focused on macOS) — `=<expr>` math, `><app>` app launcher, `@city` weather, or Dictionary / Wikipedia lookup |
+| Toggle Telemetry / Game HUD Strip | `Ctrl+Alt+G` (`Cmd+G` when focused on macOS) — switches Telemetry HUD vs Time & Media; `ArrowLeft`/`ArrowRight`/`Tab` cycle expanded tabs & `Space` toggles Play/Pause when focused |
 | Cycle Collapsed Pill Modes | Header pill-mode icon or tray menu (Time & Media, Telemetry HUD, Net Speed, Weather, Battery) |
-| Toggle Microphone Mute | `Ctrl+Alt+M` |
-| Quick Menu (Themes / Size / Pin / Hide / Quit) | Right-click anywhere on the island or the system tray icon |
+| Toggle Microphone Mute | `Ctrl+Alt+M` (`Cmd+M` when focused on macOS) |
+| Quick Menu / Collapse | Right-click anywhere on the island (opens quick menu on Windows via tray/island; collapses or hides on Linux & macOS) |
 
 ---
 
@@ -78,18 +78,19 @@ Click the header mode icon or right-click anywhere on the island to switch what 
 
 <div align="center">
 
-| Asset | Notes | Link |
-| --- | --- | --- |
-| **Portable Windows x64 `.exe`** | Unsigned standalone EXE (about `2.1 MiB`), no installer, **zero VC++ redistributables required** | [**Download `v0.3.0`**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe) |
-| **SHA-256 Checksum** | Verify executable integrity | [`SuperiorIsland-v0.3.0-windows-x64.exe.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe.sha256) |
-| **All Releases** | Full release history & previous previews | [GitHub Releases](https://github.com/Aaradhy-singh/SuperiorIsland/releases) |
-| **Latest CI Builds** | Automated build artifacts on every commit to `main` | [Windows CI Workflow](https://github.com/Aaradhy-singh/SuperiorIsland/actions/workflows/ci.yml) |
+| Platform | Direct Download | SHA-256 Checksum | Notes |
+| --- | --- | --- | --- |
+| **Windows (x64)** | [**Download Windows (`x64 .exe`)**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe) | [`.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-windows-x64.exe.sha256) | Unsigned portable `.exe` (about `2.1 MiB`), no installer, zero VC++ redistributables |
+| **Linux (`x86_64`)** | [**Download Linux (`x86_64`)**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-linux-x86_64) | [`.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-linux-x86_64.sha256) | Standalone Wayland/X11 binary (`chmod +x ./SuperiorIsland-v0.3.0-linux-x86_64`) |
+| **macOS (`arm64`)** | [**Download macOS (`arm64`)**](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-macos-arm64) | [`.sha256`](https://github.com/Aaradhy-singh/SuperiorIsland/releases/download/v0.3.0/SuperiorIsland-v0.3.0-macos-arm64.sha256) | Unsigned Apple Silicon binary (`chmod +x ./SuperiorIsland-v0.3.0-macos-arm64`) |
 
 </div>
 
 > **Notes for first-time downloaders:**
-> - **Windows 10 & Windows 11 compatible:** Links the MSVC runtime statically (`+crt-static`) and automatically falls back from `Segoe Fluent Icons` (Windows 11) to `Segoe MDL2 Assets` (Windows 10) and crisp vector geometry.
-> - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, incoming notification capture (`NOTIFS`), and startup launch are **off by default** unless explicitly enabled in the island. Captured notifications stay strictly in memory (up to 4 items on Windows, 16 on Linux/macOS) and are never logged or saved to disk. If a caught panic or repeated GPU compositor rebuild failure occurs in a worker or FFI callback, the event message, epoch timestamp, and code location are appended locally to `%LOCALAPPDATA%\SuperiorIsland\panic.log` (size-capped at 256 KB; may contain file paths or error text from the failure; stays on this machine and is never uploaded).
+> - **Windows 10 & Windows 11:** Links the MSVC runtime statically (`+crt-static`) and automatically falls back from `Segoe Fluent Icons` (Windows 11) to `Segoe MDL2 Assets` (Windows 10) and crisp vector geometry. Because the `.exe` is unsigned, Windows Defender SmartScreen will show an "Unknown publisher" prompt on first launch.
+> - **Linux (Wayland & X11):** Mark executable with `chmod +x SuperiorIsland-v0.3.0-linux-x86_64 && ./SuperiorIsland-v0.3.0-linux-x86_64`. Uses system session tools where installed (`pactl`, `nmcli`, `bluetoothctl`, `wl-paste`/`xclip`, `tesseract`, `notify-send`, `curl`).
+> - **macOS (Apple Silicon `arm64`):** Mark executable with `chmod +x SuperiorIsland-v0.3.0-macos-arm64 && ./SuperiorIsland-v0.3.0-macos-arm64`. Unsigned binaries require Gatekeeper approval on first run (System Settings → Privacy & Security → Open Anyway).
+> - **Privacy defaults:** Clipboard capture, clipboard images, weather network calls, incoming notification capture (`NOTIFS`), and startup launch are **off by default** unless explicitly enabled in the island. Captured notifications stay strictly in memory (up to 4 items on Windows, 16 on Linux/macOS) and are never logged or saved to disk. Settings and any local `panic.log` (size-capped at 256 KB; may contain file paths or error text from a caught failure; never uploaded) are saved locally in `%LOCALAPPDATA%\SuperiorIsland` (Windows), `$XDG_CONFIG_HOME/superior-island` or `~/.config/superior-island` (Linux), and `~/Library/Application Support/SuperiorIsland` (macOS).
 
 ---
 
@@ -142,7 +143,7 @@ Launch with a specific theme anytime via `--theme <id>` (e.g. `liquid-glass`, `s
 
 ## Known Limitations
 
-- **Unsigned portable binary:** The distributed `.exe` is unsigned, so Windows Defender SmartScreen will show an "Unknown publisher" prompt on first launch.
+- **Unsigned portable binaries:** The distributed Windows `.exe` and macOS `arm64` binary are unsigned, so Windows Defender SmartScreen or macOS Gatekeeper will prompt on first launch.
 - **Linux & macOS runtime verification pending physical hardware:** The Linux (`superior-linux`) and macOS (`superior-macos`) workspace crates compile cleanly under cross-target `cargo clippy -- -D warnings`, pass their pure-Rust unit tests, and share the verified `superior-core` and `superior-wgpu` rendering pipeline (including offscreen `SkiaCanvas` software BMP output). Live interactive GUI runs on Wayland/X11 and macOS AppKit/Metal desktops—plus physical MPRIS2, PipeWire, `sysfs`/`ddcutil`, Apple Music/CoreAudio, `NSPasteboard`, and native tray/`NSStatusItem` / global-hotkey integrations—remain unverified on physical Linux/macOS machines (see [ROADMAP.md](ROADMAP.md)).
 - **Incoming notifications (OS permission & API limits):** Phone-style incoming alert banners (`304×42` collapsed pill expansion, `Bell` icon, `6s` auto-expiry or click-to-dismiss, Focus/DND gating, opt-in `NOTIFS` toggle in **`Style → Shell`**) are wired across all three OS targets, with platform-enforced boundaries:
   - **Windows:** Uses `Windows.UI.Notifications.Management.UserNotificationListener`, which requires **MSIX package identity** ([`packaging/build-sparse-msix.ps1`](packaging/build-sparse-msix.ps1), [`PACKAGING_SPIKE.md`](PACKAGING_SPIKE.md)) and explicit OS permission; unpackaged portable `.exe` builds show `NOTIF: MSIX ID` cleanly without scraping UIA trees or polling in the background. (`agents_enabled` remains a serde-compatible schema field with no active GUI toggle.)
