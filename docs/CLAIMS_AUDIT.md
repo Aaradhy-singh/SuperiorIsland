@@ -6,12 +6,12 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 
 | Status | Count |
 | --- | ---: |
-| `shipped` | 48 |
+| `shipped` | 49 |
 | `test-only` | 0 |
-| `missing` | 1 |
+| `missing` | 0 |
 | **Total rows** | **49** |
 
-> Note: Prior to the accompanying fixes in [`README.md`](../README.md) and [`ROADMAP.md`](../ROADMAP.md), **6** claims/roadmap items were overstated or contradictory in the docs (`Ctrl+Alt+G` described as cycling all collapsed pill modes rather than toggling Telemetry HUD vs Time & Media; `UserNotificationListener` lacking any overlay UI feed; hourly water reminder marked `[x]` with zero callers in `src/main.rs`; Caps/Num Lock marked `[x]` in the `System` tab despite being `--probe`-only; clipboard search marked `[x]` despite being `#[cfg(test)]`-only; and hover dwell/leave numbers `85 ms / 240 ms` vs actual `20 ms / 110 ms`).
+> Note: On `fix/claims-and-structure`, **6** claims/roadmap items were initially overstated (`Ctrl+Alt+G`, `UserNotificationListener` overlay UI, hourly water reminder, Caps/Num Lock UI, clipboard search, and hover timings). On `feat/cross-platform`, incoming notification pill banners (`notifications_enabled`, off by default) were wired into the overlay (`NOTIFS` in `Style -> Shell`) across Windows (`UserNotificationListener` with MSIX gating), Linux (D-Bus `BecomeMonitor`), and macOS (honest `Unavailable` status + internal banners), leaving `0` missing claims from this audit table.
 
 ---
 
@@ -64,8 +64,8 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | Privacy default: Weather network calls off by default | `src/settings.rs:359,414`, `src/main.rs:8818` | `shipped` | `cargo test` (`settings.rs`), `--selftest` |
 | Privacy default: Startup launch off by default | `src/settings.rs:340,398`, `src/main.rs:2835` | `shipped` | `cargo test` (`settings.rs`, `startup.rs`), `--selftest` |
 | Privacy default: Shelf persistence off by default | `src/settings.rs:372,424`, `src/main.rs:2152` | `shipped` | `cargo test` (`settings.rs`, `shelf.rs`), `--selftest` |
-| Privacy default: Notification listener disabled & unstarted in GUI (`notifications_enabled`) | `src/settings.rs:345`, `src/main.rs:670-690` (`NotificationClient` only started in `probe()`) | `shipped` | `settings::tests::hidden_dead_toggle_fields_still_deserialize_from_legacy_json` |
-| Windows `UserNotificationListener` overlay UI display | `src/notifications.rs`, `src/main.rs:127,153` (`--probe` only; zero GUI thread or UI consumer) | `missing` | Dead `NOTIF LISTENER` UI toggle removed (`546e03e`); listener starts only in `--probe` |
+| Privacy default: Notification listener disabled & idle by default (`notifications_enabled = false`) | `crates/superior-core/src/settings.rs`, `src/main.rs`, `src/notifications.rs` (blocks without polling when disabled or unpackaged), `crates/superior-linux/src/notifications.rs`, `crates/superior-macos/src/notifications.rs` | `shipped` | `settings::tests::hidden_dead_toggle_fields_still_deserialize_from_legacy_json`, `notifications::tests::disabled_notification_listener_stays_empty`, `--selftest` |
+| Cross-platform incoming notification pill banner (`304×42`, `NOTIFS` toggle in `Style -> Shell`, Focus/DND gating, Windows MSIX identity disclosure, Linux D-Bus `BecomeMonitor`, macOS `Unavailable` status + internal alerts) | `crates/superior-core/src/painter.rs`, `crates/superior-core/src/controller.rs`, `src/notifications.rs`, `src/window.rs`, `src/ui/collapsed.rs`, `crates/superior-linux/src/notifications.rs`, `crates/superior-macos/src/notifications.rs` | `shipped` | `controller::tests::incoming_notification_banner_widens_pill_and_dismisses`, `notifications::tests::*`, `--probe` |
 | Color Picker / Screenshot / OCR / QR fallback UI + Segoe Fluent/MDL2 fallback | `src/render.rs:159-162`, `src/main.rs:6359` | `shipped` | `--screenshot`, unit tests (`main.rs:9409`) |
 | Reference project independence (no code/assets copied from WinUltra/WindyLand/Tomte/Windhawk/FluentFlyout) | `PROVENANCE.md`, `Cargo.toml` | `shipped` | Static source & license audit |
 
@@ -92,7 +92,7 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | 13 | `ShelfModule` | `shelf` | `Shelf` | `has runtime behaviour` | `src/main.rs:3583`, `4492`, `8077` | File shelf, apps, snippets, OLE drag-out |
 | 14 | `TasksModule` | `tasks` | `Calendar & Quick Tasks` | `descriptor only` | None (`src/tasks.rs` is `#[cfg(test)]`) | Unwired placeholder |
 | 15 | `TaskReminderModule` | `task-reminders` | `Task Reminders` | `descriptor only` | None (`src/tasks.rs` is `#[cfg(test)]`) | Unwired placeholder |
-| 16 | `NotificationModule` | `notifications` | `Notifications & DND` | `has runtime behaviour` (DND live; listener `--probe`-only) | `src/state.rs` / `src/window.rs` (DND), `src/main.rs` (`--probe`) | DND suppresses overlays; dead GUI listener & UI toggle removed in `546e03e` |
+| 16 | `NotificationModule` | `notifications` | `Notifications & DND` | `has runtime behaviour` | `src/state.rs`, `src/window.rs`, `src/notifications.rs`, `crates/superior-linux/src/notifications.rs`, `crates/superior-macos/src/notifications.rs` | DND suppresses overlays; opt-in `NOTIFS` banner wired (`RequiresPackageIdentity` on unpackaged Windows, D-Bus `BecomeMonitor` on Linux, `Unavailable` + internal alerts on macOS) |
 | 17 | `ControlsModule` | `controls` | `Controls & Night Tint` | `has runtime behaviour` | `src/main.rs:8831`, `4185-4200` | Wi-Fi, BT, Night Tint, Focus Queue |
 | 18 | `ToolsModule` | `tools` | `Color, Shot, OCR & QR` | `has runtime behaviour` | `src/main.rs:6359`, `4417` | `Tools` tab + ISO QR generator |
 | 19 | `OcrModule` | `capture-ocr` | `Color Picker, Shot & OCR` | `has runtime behaviour` | `src/main.rs:4204,4435,4463` | Color Picker, Region Shot, Offline OCR |
@@ -115,8 +115,8 @@ Fields defined in `struct Settings` (`src/settings.rs:334-388`) with **zero read
 
 > Clarifications:
 > - `per_monitor_offsets` (`settings.rs:387`) has no direct external field reads, **but** is accessed indirectly via `Settings::monitor_offset_dip()` and `Settings::adjust_monitor_offset_dip()` at `src/main.rs:959` and `4717`.
-> - **Previously flagged dead UI toggles & stale submenu label (resolved in Round 2):**
->   1. `AI AGENTS` (`agents_enabled`) and `NOTIF LISTENER` (`notifications_enabled`) toggles were removed from `Style` (`546e03e`), normal-run `NotificationClient` startup was removed (`546e03e`), and both serde fields remain backward-compatible (`hidden_dead_toggle_fields_still_deserialize_from_legacy_json`).
+> - **Previously flagged dead UI toggles & stale submenu label (resolved across Round 2 and `feat/cross-platform`):**
+>   1. The non-functional `AI AGENTS` (`agents_enabled`) toggle was removed from `Style` (`546e03e`) while keeping serde compatibility (`hidden_dead_toggle_fields_still_deserialize_from_legacy_json`). `notifications_enabled` is now wired to the active **`Style → Shell → NOTIFS`** toggle and collapsed phone-style pill banner (with MSIX gating on Windows, D-Bus `BecomeMonitor` on Linux, and honest `N/A OS` status on macOS).
 >   2. Tray submenu title now reads `"Themes (16)"` dynamically from `Theme::PRESET_NAMES.len()` (`3a54002`).
 
 ---
@@ -138,4 +138,3 @@ Fields defined in `struct Settings` (`src/settings.rs:334-388`) with **zero read
 3. **Diagnostic-only (`--probe` only, never called during interactive GUI execution):**
    - `privacy::read_lock_keys` (`src/privacy.rs:32` -> `src/main.rs:8326` only)
    - `agents::sample_local_agents` (`src/agents.rs:31` -> `src/main.rs:8327` only)
-   - `NotificationClient::snapshot` (`src/notifications.rs:143` -> `src/main.rs:8325` only)
