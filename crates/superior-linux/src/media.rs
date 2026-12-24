@@ -1,7 +1,8 @@
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
+use std::path::PathBuf;
 #[cfg(target_os = "linux")]
-use superior_core::models::{Availability, MediaSourceEntry};
+use superior_core::models::{Availability, MediaSourceEntry, build_media_art_from_png};
 use superior_core::models::{MediaSnapshot, PlaybackState, RepeatMode, TransportAction};
 #[cfg(target_os = "linux")]
 use zbus::zvariant::OwnedValue;
@@ -21,6 +22,28 @@ pub fn parse_loop_status(raw: &str) -> RepeatMode {
         "Playlist" => RepeatMode::List,
         _ => RepeatMode::None,
     }
+}
+
+pub fn parse_file_art_uri(uri: &str) -> Option<PathBuf> {
+    let raw_path = uri.strip_prefix("file://")?;
+    let bytes = raw_path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            decoded.push(val);
+            i += 3;
+            continue;
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    let path_str = String::from_utf8(decoded).ok()?;
+    Some(PathBuf::from(path_str))
 }
 
 pub fn format_mpris_source_label(bus_name: &str) -> String {
@@ -155,6 +178,13 @@ fn read_single_mpris(conn: &zbus::blocking::Connection, bus: &str) -> Option<Med
         .get_property::<String>("LoopStatus")
         .map(|s| parse_loop_status(&s))
         .ok();
+    let art = meta
+        .get("mpris:artUrl")
+        .and_then(|v| String::try_from(v.clone()).ok())
+        .and_then(|url| parse_file_art_uri(&url))
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| build_media_art_from_png(&bytes))
+        .map(std::sync::Arc::new);
 
     Some(MediaSnapshot {
         availability: Availability::Ready,
@@ -169,7 +199,7 @@ fn read_single_mpris(conn: &zbus::blocking::Connection, bus: &str) -> Option<Med
         last_updated_ticks: superior_core::layout::current_100ns_ticks(),
         shuffle,
         repeat_mode,
-        art: None,
+        art,
         sources: Vec::new(),
     })
 }
@@ -203,6 +233,31 @@ pub fn send_mpris_transport(source_id: &str, action: TransportAction) {
     let _: Result<(), _> = proxy.call(method, &());
 }
 
+#[cfg(target_os = "linux")]
+pub fn send_mpris_seek(source_id: &str, target_ms: u64, current_ms: u64) {
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return;
+    };
+    let target = if source_id.is_empty() {
+        poll_mpris_snapshot(None).source_id
+    } else {
+        source_id.to_owned()
+    };
+    if target.is_empty() {
+        return;
+    }
+    let Ok(proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        target.as_str(),
+        "/org/mpris/MediaPlayer2",
+        "org.mpris.MediaPlayer2.Player",
+    ) else {
+        return;
+    };
+    let delta_us = (target_ms as i64 - current_ms as i64).saturating_mul(1000);
+    let _: Result<(), _> = proxy.call("Seek", &(delta_us,));
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn poll_mpris_snapshot(_preferred_source: Option<&str>) -> MediaSnapshot {
     MediaSnapshot::no_session()
@@ -211,18 +266,28 @@ pub fn poll_mpris_snapshot(_preferred_source: Option<&str>) -> MediaSnapshot {
 #[cfg(not(target_os = "linux"))]
 pub fn send_mpris_transport(_source_id: &str, _action: TransportAction) {}
 
+#[cfg(not(target_os = "linux"))]
+pub fn send_mpris_seek(_source_id: &str, _target_ms: u64, _current_ms: u64) {}
+
 #[cfg(test)]
 mod tests {
-    use super::{format_mpris_source_label, parse_loop_status, parse_playback_status};
+    use super::{
+        format_mpris_source_label, parse_file_art_uri, parse_loop_status, parse_playback_status,
+    };
+    use std::path::PathBuf;
     use superior_core::models::{PlaybackState, RepeatMode};
 
     #[test]
-    fn mpris_status_loop_and_labels_parse_cleanly() {
+    fn mpris_status_loop_art_and_labels_parse_cleanly() {
         assert_eq!(parse_playback_status("Playing"), PlaybackState::Playing);
         assert_eq!(parse_playback_status("Paused"), PlaybackState::Paused);
         assert_eq!(parse_playback_status("Stopped"), PlaybackState::Stopped);
         assert_eq!(parse_loop_status("Track"), RepeatMode::Track);
         assert_eq!(parse_loop_status("Playlist"), RepeatMode::List);
+        assert_eq!(
+            parse_file_art_uri("file:///tmp/cover%20art.png"),
+            Some(PathBuf::from("/tmp/cover art.png"))
+        );
         assert_eq!(
             format_mpris_source_label("org.mpris.MediaPlayer2.spotify.instance1"),
             "Spotify"

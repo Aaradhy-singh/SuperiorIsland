@@ -120,6 +120,15 @@ pub fn scan_desktop_applications() -> Vec<LaunchTarget> {
 }
 
 #[cfg(target_os = "linux")]
+pub fn launch_target_command(target: &str) -> bool {
+    let mut parts = target.split_whitespace();
+    let Some(bin) = parts.next() else {
+        return false;
+    };
+    std::process::Command::new(bin).args(parts).spawn().is_ok()
+}
+
+#[cfg(target_os = "linux")]
 pub fn open_shelf_item(item: &ShelfItem) -> bool {
     match item {
         ShelfItem::File(path) => std::process::Command::new("xdg-open")
@@ -127,13 +136,7 @@ pub fn open_shelf_item(item: &ShelfItem) -> bool {
             .spawn()
             .is_ok(),
         ShelfItem::Snippet(text) => crate::clipboard::write_os_clipboard_text(text),
-        ShelfItem::Shortcut { target, .. } => {
-            let mut parts = target.split_whitespace();
-            let Some(bin) = parts.next() else {
-                return false;
-            };
-            std::process::Command::new(bin).args(parts).spawn().is_ok()
-        }
+        ShelfItem::Shortcut { target, .. } => launch_target_command(target),
     }
 }
 
@@ -162,6 +165,11 @@ pub fn pick_shelf_files() -> Vec<PathBuf> {
             .collect();
     }
     Vec::new()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn launch_target_command(_target: &str) -> bool {
+    false
 }
 
 #[cfg(not(target_os = "linux"))]
