@@ -7,6 +7,7 @@ use crate::instance;
 use crate::launcher;
 use crate::lookup;
 use crate::media;
+use crate::notifications;
 use crate::system::MacSystemSampler;
 use crate::tools;
 use crate::weather;
@@ -22,7 +23,8 @@ use superior_core::layout::{
     scale_for_dpi,
 };
 use superior_core::models::{
-    ControlsSnapshot, DndStatus, ExpandedSnapshots, LookupSnapshot, PlaybackState, SpectrumSnapshot,
+    ControlsSnapshot, DndStatus, ExpandedSnapshots, LookupSnapshot, NotificationAccess,
+    PlaybackState, SpectrumSnapshot,
 };
 use superior_core::settings::{
     AccentMode, CollapsedPillMode, EdgePosition, MonitorFollowMode, Settings, SpectrumStyle,
@@ -158,7 +160,12 @@ impl MacAppState {
         let mut clip_buf = ClipboardBuffer::default();
         clip_buf.set_enabled(settings.clipboard_enabled);
         clip_buf.set_images_enabled(settings.clipboard_images_enabled);
-        let controller = IslandController::new(settings, targets, auto);
+        let initial_notifs = settings.notifications_enabled;
+        let mut controller = IslandController::new(settings, targets, auto);
+        controller.snapshots.notifications.enabled = initial_notifs;
+        controller.set_notification_access(notifications::poll_macos_notification_access(
+            initial_notifs,
+        ));
         let now = Instant::now();
         Self {
             window: None,
@@ -555,7 +562,21 @@ impl MacAppState {
                     });
                 }
                 UiAction::NotifyTimerAlert { title, body } => {
+                    self.controller.push_incoming_notification(
+                        notifications::internal_banner("Timer", &title, &body),
+                        6,
+                    );
                     std::thread::spawn(move || controls::send_timer_notification(&title, &body));
+                }
+                UiAction::SetNotificationsEnabled(en) => {
+                    let access = notifications::poll_macos_notification_access(en);
+                    self.controller.set_notification_access(access);
+                    if en && access == NotificationAccess::Unavailable {
+                        self.controller.push_incoming_notification(
+                            notifications::access_explanation_banner(),
+                            6,
+                        );
+                    }
                 }
                 UiAction::UpdateAutostart(en) => {
                     let _ = autostart::set_enabled(en);
@@ -581,21 +602,45 @@ impl MacAppState {
         if !pending_alerts.is_empty() {
             for act in pending_alerts {
                 if let UiAction::NotifyTimerAlert { title, body } = act {
+                    self.controller.push_incoming_notification(
+                        notifications::internal_banner("Timer", &title, &body),
+                        6,
+                    );
                     std::thread::spawn(move || controls::send_timer_notification(&title, &body));
                 }
             }
         }
 
+        let mut tool_banners: Vec<superior_core::models::AppNotification> = Vec::new();
         if let Ok(mut u) = self.async_updates.lock() {
             if let Some(picked) = u.color_pick.take() {
+                tool_banners.push(notifications::internal_banner(
+                    "Color Picker",
+                    &picked.hex,
+                    &picked.rgb_css,
+                ));
                 self.controller.color_pick_preview = Some(picked);
                 self.controller.needs_repaint = true;
             }
             if let Some(ocr) = u.ocr_text.take() {
+                if !ocr.trim().is_empty() {
+                    tool_banners.push(notifications::internal_banner(
+                        "OCR",
+                        "Text Recognized",
+                        ocr.trim(),
+                    ));
+                }
                 self.controller.ocr_text = ocr;
                 self.controller.needs_repaint = true;
             }
             if let Some(msg) = u.shot_message.take() {
+                if !msg.trim().is_empty() {
+                    tool_banners.push(notifications::internal_banner(
+                        "Screenshot",
+                        "Capture Complete",
+                        msg.trim(),
+                    ));
+                }
                 self.controller.shot_message = msg;
                 self.controller.needs_repaint = true;
             }
@@ -637,6 +682,9 @@ impl MacAppState {
                 self.controller.snapshots.dnd = dnd;
                 self.controller.needs_repaint = true;
             }
+        }
+        for banner in tool_banners {
+            self.controller.push_incoming_notification(banner, 6);
         }
 
         let now = Instant::now();

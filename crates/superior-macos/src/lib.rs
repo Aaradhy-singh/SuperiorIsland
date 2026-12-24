@@ -8,6 +8,7 @@ pub mod instance;
 pub mod launcher;
 pub mod lookup;
 pub mod media;
+pub mod notifications;
 #[cfg(target_os = "macos")]
 pub mod shell;
 pub mod system;
@@ -66,6 +67,10 @@ pub fn handle_cli_args(args: &[String]) -> bool {
         println!("Brightness: {:?}", brightness::poll_macos_brightness());
         println!("Controls: {:?}", controls::poll_controls_snapshot(false));
         println!("DND: {:?}", controls::poll_dnd_status());
+        println!(
+            "Notifications (OS API): {:?}",
+            notifications::poll_macos_notification_access(true)
+        );
         let mut sys = system::MacSystemSampler::new();
         println!("System: {:?}", sys.sample());
         println!(
