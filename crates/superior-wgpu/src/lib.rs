@@ -67,4 +67,24 @@ mod tests {
         assert_eq!(&bytes[0..2], b"BM");
         let _ = std::fs::remove_file(&bmp);
     }
+
+    #[test]
+    fn skia_canvas_clips_text_outside_active_clip_rect() {
+        use superior_core::surface::Canvas2d as _;
+        let mut atlas = SkiaFontAtlas::new();
+        let mut canvas = crate::SkiaCanvas::new(120, 80, 1.0, &mut atlas);
+        canvas.push_clip_scale_translate(0.0, 40.0, 120.0, 40.0, 0.0, 0.0, 1.0, 0.0);
+        canvas.draw_text("CLIPPED HEADER TEXT", 4, 8, 110, 0xFF_FF_FF, true);
+        canvas.pop_clip_translate(0.0);
+        let rgba = canvas.into_rgba();
+        let top_region_has_alpha = rgba[..(120 * 35 * 4)]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[3] > 0);
+        assert!(
+            !top_region_has_alpha,
+            "clipped text must not bleed above the clip rect"
+        );
+    }
 }

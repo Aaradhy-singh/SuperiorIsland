@@ -122,19 +122,28 @@ fn ps_main(in: VsOut) -> @location(0) vec4<f32> {
     let brd = params.u_border_color.rgb;
 
     var col = mix(top_col, bot_col, smoothstep(0.0, 1.0, uv.y));
-    let accent_wash = select(0.11 + 0.04 * pulse, 0.06, is_light);
-    col = mix(col, acc, exp(-length(p_aspect - vec2<f32>(-0.35 * aspect, -0.35)) * 1.9) * accent_wash);
+    let base_lum = dot(bot_col, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let is_pitch_dark = mode == 7 && base_lum < 0.015 && !is_light;
+    if (!is_pitch_dark && mode != 0) {
+        let accent_wash = select(0.11 + 0.04 * pulse, 0.06, is_light);
+        col = mix(col, acc, exp(-length(p_aspect - vec2<f32>(-0.35 * aspect, -0.35)) * 1.9) * accent_wash);
+    }
 
     let edge_prox = smoothstep(-5.0, -0.4, dist);
 
     if (mode == 0) {
-        let m1 = exp(-length(uv - vec2<f32>(0.2 + 0.08 * sin(t * 0.55), 0.12 + 0.06 * cos(t * 0.45))) * 3.1);
-        let m2 = exp(-length(uv - vec2<f32>(0.82 + 0.07 * cos(t * 0.5), 0.88 + 0.06 * sin(t * 0.4))) * 2.9);
-        col = col + acc * (m1 * (0.28 + 0.10 * pulse));
-        col = col + sec * (m2 * (0.24 + 0.08 * pulse));
-        let sweep = exp(-pow((uv.x * 1.15 - uv.y * 0.45) - fract(t * 0.16), 2.0) * 52.0);
-        col = col + vec3<f32>(1.0, 1.0, 1.0) * (sweep * 0.09);
-        col = col + mix(acc, vec3<f32>(1.0, 1.0, 1.0), 0.45) * (edge_prox * 0.14);
+        let tl = (uv - vec2<f32>(0.20 + 0.05 * sin(t * 0.42), 0.10 + 0.06 * cos(t * 0.31))) * vec2<f32>(1.15, 1.55);
+        let br = (uv - vec2<f32>(0.80 + 0.05 * cos(t * 0.36), 0.90 + 0.06 * sin(t * 0.29))) * vec2<f32>(1.15, 1.55);
+        let g_tl = exp(-dot(tl, tl) * 4.2);
+        let g_br = exp(-dot(br, br) * 4.2);
+        let ambient_tl = vec3<f32>(0.169, 0.106, 0.369);
+        let ambient_br = vec3<f32>(0.369, 0.106, 0.290);
+        let sweep = exp(-pow((uv.x * 0.65 + uv.y * 0.35) - (0.36 + 0.08 * sin(t * 0.55)), 2.0) * 18.0);
+        col = col + ambient_tl * (0.42 * g_tl) + ambient_br * (0.36 * g_br);
+        col = col + vec3<f32>(1.0, 1.0, 1.0) * (select(0.065, 0.08, is_light) + 0.14 * sweep * (0.65 + 0.35 * hover_glow));
+        col = col + vec3<f32>(0.92, 0.95, 1.0) * (edge_prox * 0.16 * (1.0 - uv.y * 0.65));
+        let spec = mix(acc, sec, clamp(uv.x * 0.8 + 0.2 * sin(t * 0.45), 0.0, 1.0));
+        col = col + spec * (edge_prox * 0.08 + 0.06 * pulse);
     } else if (mode == 1) {
         let w1 = sin(uv.x * 5.2 + t * 0.85 + cos(uv.y * 3.1 + t * 0.4));
         let b1 = exp(-abs(uv.y - (0.36 + 0.18 * w1)) * 7.2);
@@ -169,7 +178,6 @@ fn ps_main(in: VsOut) -> @location(0) vec4<f32> {
         let wave = 0.5 + 0.5 * sin(d_sun * 18.0 - t * 1.8);
         col = col + acc * (corona * (0.34 + 0.12 * wave + 0.12 * pulse)) + sec * (corona * 0.14);
     } else if (mode == 7) {
-        let base_lum = dot(bot_col, vec3<f32>(0.2126, 0.7152, 0.0722));
         if (base_lum >= 0.015) {
             let grain = (hash21(floor(pixel)) - 0.5) * 0.024;
             let sheen = exp(-pow((uv.y - 0.18) * 3.4, 2.0)) * select(0.07, 0.16, is_light);
@@ -193,13 +201,14 @@ fn ps_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     if (hover_glow > 0.005) {
-        let hg = exp(-length(p_aspect) * 2.0) * 0.18 * hover_glow;
+        let hg = exp(-length(p_aspect) * 2.0) * select(0.18, 0.04, is_pitch_dark) * hover_glow;
         col = col + acc * hg;
     }
 
     let rim = smoothstep(2.0, 0.0, abs(dist + 0.6));
     let top_spec = smoothstep(2.2, 0.0, abs(pixel.y - (body_origin.y + 1.0))) * smoothstep(-2.0, 0.0, dist);
-    col = mix(col, brd, rim * select(0.55, 0.38, is_light));
+    let base_border = select(brd, vec3<f32>(0.88, 0.91, 0.98) * 0.34, mode == 0 && !is_light);
+    col = mix(col, base_border, rim * select(0.55, 0.38, is_light));
     col = col + vec3<f32>(1.0, 1.0, 1.0) * (top_spec * select(0.18, 0.42, is_light));
 
     let out_a = mix(shadow_a, clamp(base_alpha + hover_glow * 0.04, 0.58, 0.99), body_mask);

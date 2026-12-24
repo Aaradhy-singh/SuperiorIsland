@@ -51,6 +51,10 @@ impl SkiaFontAtlas {
         let font = self.font.as_ref()?;
         let px_size = (size_tenths as f32) / 10.0;
         let (metrics, cov) = font.rasterize(ch, px_size);
+        if self.bitmap_arena.len().saturating_add(cov.len()) > 4 * 1024 * 1024 {
+            self.glyph_cache.clear();
+            self.bitmap_arena.clear();
+        }
         let offset = self.bitmap_arena.len();
         let len = cov.len();
         self.bitmap_arena.extend_from_slice(&cov);
@@ -63,12 +67,7 @@ impl SkiaFontAtlas {
             bitmap_offset: offset,
             bitmap_len: len,
         };
-        if self.bitmap_arena.len() > 4 * 1024 * 1024 {
-            self.glyph_cache.clear();
-            self.bitmap_arena.clear();
-        } else {
-            self.glyph_cache.insert((ch, size_tenths), entry);
-        }
+        self.glyph_cache.insert((ch, size_tenths), entry);
         Some(entry)
     }
 
@@ -101,6 +100,12 @@ fn load_system_font() -> Option<Font> {
         "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
         "/usr/share/fonts/inter/Inter-Regular.ttf",
+        "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+        "/usr/share/fonts/cantarell/Cantarell-Regular.otf",
+        "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/TTF/NotoSans-Regular.ttf",
+        "/run/current-system/sw/share/X11/fonts/DejaVuSans.ttf",
         // macOS system UI fonts (Ventura / Sonoma / Sequoia)
         "/System/Library/Fonts/SFNS.ttf",
         "/System/Library/Fonts/SFNSRounded.ttf",
@@ -118,6 +123,57 @@ fn load_system_font() -> Option<Font> {
             && let Ok(font) = Font::from_bytes(bytes, FontSettings::default())
         {
             return Some(font);
+        }
+    }
+    #[cfg(unix)]
+    if let Some(font) = discover_unix_sans_font() {
+        return Some(font);
+    }
+    None
+}
+
+#[cfg(unix)]
+fn discover_unix_sans_font() -> Option<Font> {
+    let mut stack = vec![(std::path::PathBuf::from("/usr/share/fonts"), 0usize)];
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 3 || visited > 256 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 256 {
+                break;
+            }
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push((p, depth + 1));
+                continue;
+            }
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !matches!(ext, "ttf" | "otf" | "TTF" | "OTF") {
+                continue;
+            }
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if name.contains("mono")
+                || name.contains("emoji")
+                || name.contains("symbol")
+                || name.contains("nerd")
+            {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&p)
+                && let Ok(font) = Font::from_bytes(bytes, FontSettings::default())
+            {
+                return Some(font);
+            }
         }
     }
     None
@@ -284,6 +340,7 @@ impl<'a> SkiaCanvas<'a> {
         let g_col = (rgb >> 8) & 0xFF;
         let b_col = rgb & 0xFF;
 
+        let active_mask = self.current_mask().cloned();
         if self.atlas.font.is_some() {
             let mut pen_x = base_x_px;
             for ch in text.chars() {
@@ -296,6 +353,7 @@ impl<'a> SkiaCanvas<'a> {
                         (baseline_y_px - glyph.ymin as f32 - glyph.height as f32).round() as i32;
                     let pw = self.pixmap.width() as i32;
                     let ph = self.pixmap.height() as i32;
+                    let mask_slice = active_mask.as_ref().map(|m| m.data());
                     let data = self.pixmap.data_mut();
                     let cov = &self.atlas.bitmap_arena
                         [glyph.bitmap_offset..glyph.bitmap_offset + glyph.bitmap_len];
@@ -310,7 +368,11 @@ impl<'a> SkiaCanvas<'a> {
                             if px < clip_left.max(0) || px >= clip_right.min(pw) {
                                 continue;
                             }
-                            let alpha = cov[row * glyph.width + col] as u32;
+                            let mut alpha = cov[row * glyph.width + col] as u32;
+                            if let Some(mdata) = mask_slice {
+                                let mcov = mdata[(py * pw + px) as usize] as u32;
+                                alpha = (alpha * mcov + 127) / 255;
+                            }
                             if alpha == 0 {
                                 continue;
                             }
@@ -358,8 +420,13 @@ impl<'a> SkiaCanvas<'a> {
                         width: dot_w,
                         ..Stroke::default()
                     };
-                    self.pixmap
-                        .stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+                    self.pixmap.stroke_path(
+                        &p,
+                        &paint,
+                        &stroke,
+                        Transform::identity(),
+                        active_mask.as_ref(),
+                    );
                 }
             }
             cx += adv;
