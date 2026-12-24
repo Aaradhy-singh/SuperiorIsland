@@ -203,9 +203,34 @@ jobs:
             done
           } > dist/release-notes.md
 
+          ls -lh dist
+
+          is_pre="false"
+          if [[ "$tag" =~ -(preview|alpha|beta|rc) ]]; then
+            is_pre="true"
+          fi
+
+          if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            is_draft=$(gh release view "$tag" --repo "${{ github.repository }}" --json isDraft -q .isDraft || echo "false")
+            if [ "$is_draft" = "true" ]; then
+              gh release delete "$tag" --repo "${{ github.repository }}" --yes
+            fi
+          fi
+
           if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$tag" dist/SuperiorIsland-* --repo "${{ github.repository }}" --clobber
-            gh release edit "$tag" --repo "${{ github.repository }}" --notes-file dist/release-notes.md
+            edit_args=(
+              release edit "$tag"
+              --repo "${{ github.repository }}"
+              --title "SuperiorIsland $tag"
+              --notes-file dist/release-notes.md
+              --draft=false
+              --prerelease="$is_pre"
+            )
+            if [ "$is_pre" = "false" ]; then
+              edit_args+=(--latest)
+            fi
+            gh "${edit_args[@]}"
           else
             args=(
               release create "$tag"
@@ -215,8 +240,10 @@ jobs:
               --notes-file dist/release-notes.md
               --target "${{ github.sha }}"
             )
-            if [[ "$tag" =~ -(preview|alpha|beta|rc) ]]; then
+            if [ "$is_pre" = "true" ]; then
               args+=(--prerelease)
+            else
+              args+=(--latest)
             fi
             gh "${args[@]}"
           fi
