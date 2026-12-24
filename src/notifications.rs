@@ -24,8 +24,36 @@ pub enum NotificationAccess {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppNotification {
+    pub id: u32,
     pub app: String,
     pub title: String,
+    pub body: String,
+}
+
+impl AppNotification {
+    pub fn banner_title(&self) -> String {
+        let app = self.app.trim();
+        let title = self.title.trim();
+        let body = self.body.trim();
+        if !app.is_empty() && !title.is_empty() && !body.is_empty() {
+            format!("{app} · {title}")
+        } else if !app.is_empty() {
+            app.to_owned()
+        } else if !title.is_empty() {
+            title.to_owned()
+        } else {
+            "Notification".to_owned()
+        }
+    }
+
+    pub fn banner_subtitle(&self) -> String {
+        let body = self.body.trim();
+        if !body.is_empty() {
+            body.to_owned()
+        } else {
+            self.title.trim().to_owned()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -100,9 +128,22 @@ impl NotificationClient {
                     );
                 }
 
-                while let Ok(command) = receiver.recv() {
-                    match command {
-                        WorkerCommand::SetEnabled(next_enabled) => {
+                loop {
+                    let poll_now = worker_enabled.load(Ordering::SeqCst) && has_package_identity();
+                    let next_cmd = if poll_now {
+                        match receiver.recv_timeout(std::time::Duration::from_millis(1200)) {
+                            Ok(command) => Some(command),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match receiver.recv() {
+                            Ok(command) => Some(command),
+                            Err(_) => break,
+                        }
+                    };
+                    match next_cmd {
+                        Some(WorkerCommand::SetEnabled(next_enabled)) => {
                             worker_enabled.store(next_enabled, Ordering::SeqCst);
                             let next = poll_notifications(next_enabled);
                             crate::modules::publish_if_changed(
@@ -112,7 +153,7 @@ impl NotificationClient {
                                 notify_message,
                             );
                         }
-                        WorkerCommand::Refresh => {
+                        Some(WorkerCommand::Refresh) | None => {
                             if worker_enabled.load(Ordering::SeqCst) {
                                 let next = poll_notifications(true);
                                 crate::modules::publish_if_changed(
@@ -123,7 +164,7 @@ impl NotificationClient {
                                 );
                             }
                         }
-                        WorkerCommand::Shutdown => break,
+                        Some(WorkerCommand::Shutdown) => break,
                     }
                 }
                 unsafe { CoUninitialize() };
@@ -230,32 +271,47 @@ fn poll_notifications(enabled: bool) -> NotificationSnapshot {
         let Ok(item) = list.GetAt(index) else {
             continue;
         };
+        let id = item.Id().unwrap_or(0);
         let app = item
             .AppInfo()
             .and_then(|info| info.DisplayInfo())
             .and_then(|display| display.DisplayName())
             .map(|name| name.to_string_lossy())
             .unwrap_or_else(|_| "App".to_owned());
-        let title = toast_binding
-            .as_ref()
-            .and_then(|binding_name| {
-                item.Notification()
-                    .ok()?
-                    .Visual()
-                    .ok()?
-                    .GetBinding(binding_name)
-                    .ok()?
-                    .GetTextElements()
-                    .ok()?
-                    .GetAt(0)
-                    .ok()?
-                    .Text()
-                    .ok()
-                    .map(|text| text.to_string_lossy())
-            })
-            .unwrap_or_default();
-        if !title.is_empty() {
-            items.push(AppNotification { app, title });
+        let text_elements = toast_binding.as_ref().and_then(|binding_name| {
+            item.Notification()
+                .ok()?
+                .Visual()
+                .ok()?
+                .GetBinding(binding_name)
+                .ok()?
+                .GetTextElements()
+                .ok()
+        });
+        let read_line = |line_idx: u32| -> String {
+            text_elements
+                .as_ref()
+                .and_then(|elems| elems.GetAt(line_idx).ok())
+                .and_then(|el| el.Text().ok())
+                .map(|text| text.to_string_lossy())
+                .unwrap_or_default()
+        };
+        let title = read_line(0);
+        let body_line1 = read_line(1);
+        let body_line2 = read_line(2);
+        let body = match (body_line1.trim().is_empty(), body_line2.trim().is_empty()) {
+            (false, false) => format!("{} {}", body_line1.trim(), body_line2.trim()),
+            (false, true) => body_line1.trim().to_owned(),
+            (true, false) => body_line2.trim().to_owned(),
+            (true, true) => String::new(),
+        };
+        if !title.is_empty() || !body.is_empty() {
+            items.push(AppNotification {
+                id,
+                app,
+                title,
+                body,
+            });
         }
     }
 
@@ -287,5 +343,26 @@ mod tests {
             assert_eq!(snap.access, NotificationAccess::RequiresPackageIdentity);
             assert!(snap.items.is_empty());
         }
+    }
+
+    #[test]
+    fn notification_banner_formatting_combines_app_title_and_body() {
+        let full = super::AppNotification {
+            id: 42,
+            app: "WhatsApp".into(),
+            title: "Aaradhy".into(),
+            body: "On my way".into(),
+        };
+        assert_eq!(full.banner_title(), "WhatsApp · Aaradhy");
+        assert_eq!(full.banner_subtitle(), "On my way");
+
+        let title_only = super::AppNotification {
+            id: 43,
+            app: "System Settings".into(),
+            title: "Restart required".into(),
+            body: String::new(),
+        };
+        assert_eq!(title_only.banner_title(), "System Settings");
+        assert_eq!(title_only.banner_subtitle(), "Restart required");
     }
 }

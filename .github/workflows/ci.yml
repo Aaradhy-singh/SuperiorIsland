@@ -1,16 +1,20 @@
-name: Windows CI
+name: CI
 
 on:
   push:
     branches:
       - main
-      - aaradhy-singh-superior-island-mvp
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  check-and-test:
+  windows:
+    name: Windows CI
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -25,35 +29,155 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
 
-      - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run unit tests
-        run: cargo test
+      - name: Run workspace unit tests
+        run: cargo test --workspace --all-targets
 
       - name: Run headless self-test
         run: cargo run -- --selftest
 
-      - name: Run screenshot diagnostic self-test
-        run: cargo run -- --screenshot "${{ runner.temp }}\screenshots"
+      - name: Run headless screenshot check
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "shots-win"
+          cargo run -- --screenshot $dir
+
+      - name: Build release executable
+        run: cargo build --release
+
+      - name: Package binary and print size summary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $out = "dist/SuperiorIsland-windows-x64.exe"
+          Copy-Item "target\release\superior-island.exe" $out -Force
+          $bytes = (Get-Item $out).Length
+          $mib = "{0:N2}" -f ($bytes / 1MB)
+          $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  SuperiorIsland-windows-x64.exe" | Set-Content -Encoding ascii "$out.sha256"
+          @(
+            "### Windows release binary"
+            "- Size: ``$bytes`` bytes ($mib MiB)"
+            "- SHA-256: ``$hash``"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: superior-island-windows-x64
+          path: dist/SuperiorIsland-windows-x64.exe*
+
+  linux:
+    name: Linux CI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace --all-targets
+
+      - name: Run headless self-test
+        run: cargo run -- --selftest
+
+      - name: Run headless software screenshot check
+        run: cargo run -- --screenshot "$RUNNER_TEMP/shots-linux"
 
       - name: Build release binary
         run: cargo build --release
 
-      - name: Stage portable executable
-        shell: pwsh
+      - name: Package binary and print size summary
         run: |
-          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\dist" | Out-Null
-          Copy-Item "target\release\superior-island.exe" "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe" -Force
-          $hash = (Get-FileHash "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  SuperiorIsland-windows-x64.exe" | Set-Content -Encoding ascii "${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe.sha256"
+          set -euo pipefail
+          mkdir -p dist
+          out="dist/SuperiorIsland-linux-x86_64"
+          cp target/release/superior-island "$out"
+          bytes=$(wc -c < "$out")
+          hash=$(sha256sum "$out" | awk '{print $1}')
+          echo "$hash  SuperiorIsland-linux-x86_64" > "$out.sha256"
+          {
+            echo "### Linux release binary"
+            echo "- Size: \`$bytes\` bytes"
+            echo "- SHA-256: \`$hash\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload portable executable artifact
+      - name: Upload Linux binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SuperiorIsland-windows-x64
-          path: |
-            ${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe
-            ${{ runner.temp }}\dist\SuperiorIsland-windows-x64.exe.sha256
+          name: superior-island-linux-x86_64
+          path: dist/SuperiorIsland-linux-x86_64*
+
+  macos:
+    name: macOS CI
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace --all-targets
+
+      - name: Run headless self-test
+        run: cargo run -- --selftest
+
+      - name: Run headless software screenshot check
+        run: cargo run -- --screenshot "$RUNNER_TEMP/shots-macos"
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package binary and print size summary
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          arch=$(uname -m)
+          name="SuperiorIsland-macos-$arch"
+          out="dist/$name"
+          cp target/release/superior-island "$out"
+          bytes=$(wc -c < "$out")
+          hash=$(shasum -a 256 "$out" | awk '{print $1}')
+          echo "$hash  $name" > "$out.sha256"
+          {
+            echo "### macOS release binary ($arch)"
+            echo "- Size: \`$bytes\` bytes"
+            echo "- SHA-256: \`$hash\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: superior-island-macos
+          path: dist/SuperiorIsland-macos-*

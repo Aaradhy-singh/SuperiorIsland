@@ -1,14 +1,31 @@
 [package]
 name = "superior-island"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
-description = "A smooth, privacy-first Dynamic Island for Windows"
+description = "A smooth, privacy-first Dynamic Island overlay for Windows, Linux, and macOS"
 repository = "https://github.com/Aaradhy-singh/SuperiorIsland"
 
+[workspace]
+members = [
+    "crates/superior-core",
+    "crates/superior-wgpu",
+    "crates/superior-linux",
+    "crates/superior-macos",
+]
+
 [dependencies]
+superior-core = { path = "crates/superior-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+superior-linux = { path = "crates/superior-linux" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+superior-macos = { path = "crates/superior-macos" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
 windows-core = "0.58"
 windows = { version = "0.58", features = [
     "implement",
@@ -84,5 +101,6 @@ windows = { version = "0.58", features = [
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# panic stays "unwind" (the default): src/modules.rs isolates worker panics with
+# catch_unwind, which is a no-op under panic = "abort".
 strip = true

@@ -54,12 +54,15 @@ jobs:
           $asset = "SuperiorIsland-$tag-windows-x64.exe"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target\release\superior-island.exe" "dist\$asset" -Force
+          $sizeBytes = (Get-Item "dist\$asset").Length
+          $sizeMiB = "{0:N2}" -f ($sizeBytes / 1MB)
           $hash = (Get-FileHash "dist\$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $asset" | Set-Content -Encoding ascii "dist\$asset.sha256"
           $notes = @(
             "## SuperiorIsland $tag"
             ""
             "- Portable Windows x64 executable (Direct2D + DirectWrite with GDI fallback)"
+            "- Executable size: ``$sizeBytes`` bytes ($sizeMiB MiB)"
             ('- SHA-256 (`' + $asset + '`): `' + $hash + '`')
           )
           $notes | Set-Content -Encoding utf8 "dist\release-notes.md"

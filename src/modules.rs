@@ -4,6 +4,11 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
+#[cfg(test)]
+pub(crate) use superior_core::panic_log::MAX_PANIC_LOG_BYTES;
+pub(crate) use superior_core::panic_log::{
+    append_bounded_log, append_bounded_panic_log, install_panic_hook,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -301,5 +306,98 @@ mod tests {
         });
         assert_eq!(entry.state, ProviderHealthState::Recovered);
         assert_eq!(entry.restarts, 1);
+    }
+
+    #[test]
+    fn watchdog_records_single_recovery_and_caps_at_isolation() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let recover_attempts = Arc::new(AtomicU32::new(0));
+        let recover_flag = Arc::clone(&recover_attempts);
+        let recover_handle = spawn_isolated_worker(
+            "test-phase1-recover",
+            "test-phase1-recover",
+            0,
+            0,
+            move || {
+                if recover_flag.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("transient phase1 panic");
+                }
+            },
+        );
+        recover_handle.join().unwrap();
+        let recovered = with_watchdog(|watchdog| {
+            watchdog
+                .snapshot()
+                .into_iter()
+                .find(|item| item.id == "test-phase1-recover")
+                .unwrap()
+        });
+        assert_eq!(recovered.restarts, 1);
+        assert_eq!(recovered.state, ProviderHealthState::Recovered);
+
+        let exhaust_attempts = Arc::new(AtomicU32::new(0));
+        let exhaust_flag = Arc::clone(&exhaust_attempts);
+        let exhaust_handle = spawn_isolated_worker(
+            "test-phase1-exhaust",
+            "test-phase1-exhaust",
+            0,
+            0,
+            move || {
+                exhaust_flag.fetch_add(1, Ordering::SeqCst);
+                panic!("persistent phase1 panic");
+            },
+        );
+        exhaust_handle.join().unwrap();
+        let isolated = with_watchdog(|watchdog| {
+            watchdog
+                .snapshot()
+                .into_iter()
+                .find(|item| item.id == "test-phase1-exhaust")
+                .unwrap()
+        });
+        assert_eq!(
+            exhaust_attempts.load(Ordering::SeqCst),
+            MAX_WATCHDOG_RESTARTS + 1
+        );
+        assert_eq!(isolated.restarts, MAX_WATCHDOG_RESTARTS);
+        assert_eq!(isolated.state, ProviderHealthState::Isolated);
+    }
+
+    #[test]
+    fn bounded_panic_log_appends_and_caps_at_256_kib() {
+        let path = std::env::temp_dir().join("superior_island_panic_log_test.log");
+        let _ = std::fs::remove_file(&path);
+        let chunk = format!("[1] src\\window.rs:10:1: {}\n", "x".repeat(4000));
+        for _ in 0..80 {
+            super::append_bounded_panic_log(&path, &chunk);
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.len() <= super::MAX_PANIC_LOG_BYTES);
+        assert!(!bytes.is_empty());
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.ends_with('\n'));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bounded_frame_stats_log_caps_at_64_kib() {
+        let path = std::env::temp_dir().join("superior_island_frame_stats_test.txt");
+        let _ = std::fs::remove_file(&path);
+        let cap = 64 * 1024;
+        let line = format!(
+            "[10] presented=600 (+600) heartbeat_ticks=0 (+0) {}\n",
+            "y".repeat(2000)
+        );
+        for _ in 0..50 {
+            super::append_bounded_log(&path, &line, cap);
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.len() <= cap);
+        assert!(!bytes.is_empty());
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.ends_with('\n'));
+        let _ = std::fs::remove_file(&path);
     }
 }

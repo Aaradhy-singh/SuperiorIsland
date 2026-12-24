@@ -8,13 +8,16 @@ without affecting the window or message loop.
 
 ## Stack
 
-- Rust stable
-- Win32 window and input APIs
-- Direct2D and DirectWrite for the rendering path
-- Windows Media Control API for media sessions
-- Windows notification listener APIs
+- Rust 2024, stable MSVC toolchain, static CRT
+- Win32 window, input, and message-loop APIs
+- Direct3D 11 + DirectComposition swapchain with an HLSL pixel shader (src/shader.hlsl, 9 shader modes) for the glass backdrop
+- Direct2D and DirectWrite for the UI overlay, with a GDI UpdateLayeredWindow fallback
+- Windows Media Control (GSMTC) for media sessions
+- Core Audio / WASAPI, DDC/CI and WMI for volume and brightness
+- Windows notification listener API (requires package identity; see PACKAGING_SPIKE.md)
 - Win32 clipboard format listener
 - PDH/WMI/WinRT for hardware and privacy state
+- WinHTTP for the opt-in weather and lookup calls
 - JSON local settings
 - SQLite only if a future module needs durable indexed history
 
@@ -31,7 +34,7 @@ strict ownership and panic boundaries around native callback code.
 5. A failed provider is isolated and must not shut down the overlay.
 6. Fullscreen apps, lock screen, presentation mode and focus mode can suppress
    the expanded island and all nonessential popups.
-7. Clipboard and notification collection are opt-in.
+7. Clipboard collection is opt-in and local to memory by default.
 8. Clipboard text and image previews are local; no cloud sync by default.
 9. Windows theme, accent, monitor and DPI changes invalidate layout lazily.
 
@@ -42,7 +45,7 @@ There are three states:
 - **Idle:** no frame work; wait for a Win32 message or state event.
 - **Animation:** target refresh rate, optionally adapting to the active monitor.
 - **Ambient:** low-frequency timer for content that visibly changes, such as
-  lyrics or a stopwatch.
+  a running stopwatch or media playback progress.
 
 The frame loop must use high-resolution scheduling and must never poll every
 millisecond. It also must stop ambient timers while hidden or fullscreen.
@@ -53,7 +56,7 @@ Core modules:
 
 - Media
 - Volume and brightness
-- Notifications
+- Focus Assist / DND suppression
 - Clipboard
 - Shelf
 - Timer and stopwatch
@@ -64,15 +67,25 @@ Core modules:
 - Focus mode
 - Quick search
 
-Optional modules:
+Implemented optional modules:
 
-- Lyrics
 - Battery and Bluetooth
-- App shortcuts
-- Tasks and reminders
-- File Drop
+- App shortcuts (Shelf and launcher)
+- File shelf
+- Incoming notification pill banners (opt-in: Windows `UserNotificationListener` when MSIX-packaged, Linux D-Bus `BecomeMonitor`, and internal timer/tool banners across Windows/Linux/macOS; macOS blocks third-party OS notification reading)
+
+Present in the source tree but not part of the shipped binary (compiled only under `cfg(test)`, not declared in `main.rs`, or `--probe`-only):
+
+- Coding-agent status (`src/agents.rs`, `--probe`-only; `agents_enabled` preserved for settings backward compatibility)
+- Lyrics (`src/lyrics.rs`, `#[cfg(test)]`)
+- Tasks and reminders (`src/tasks.rs`, `#[cfg(test)]`)
+- Notes and checklist (`src/notes.rs`, not declared in `main.rs`)
+
+Settings fields and module descriptors for lyrics, tasks, and coding agents are registered in `settings.rs` and `modules.rs` (and printed by `--selftest`) with no live GUI effect.
+
+Planned, no code yet:
+
 - AI assistant
-- Coding-agent status
 - Pixel/mascot companion
 
 ## Source synthesis
@@ -85,6 +98,14 @@ Optional modules:
 | Windhawk island | themes, monitor selection, privacy dots, hardware dashboards | process-hook architecture and external module injection |
 | FluentFlyout | external volume/input separation, fullscreen suppression, native flyout UX | GPL source reuse until direct portions are isolated and licensed |
 
+## Cross-platform workspace architecture
+
+- `crates/superior-core`: platform-neutral core (settings, themes, springs, layouts, `Canvas2d`, shared UI painter, Quick Lookup command palette, PNG thumbnailing/accenting, timers, tools, weather/lookup parsers, `IslandController`).
+- `crates/superior-wgpu`: `wgpu` swapchain compositor (with software adapter fallback), 9-mode WGSL shader (`shader.wgsl`), DPI scaling (`effective_dpi`), and `tiny-skia` + `fontdue` foreground rasterizer (`SkiaCanvas`) with offline software BMP export.
+- `crates/superior-linux`: `winit` Wayland/X11 floating utility overlay (`click-through`, multi-monitor cursor follow) and Linux providers (`zbus` MPRIS2 + art + seek, `pactl` PipeWire/PulseAudio, `sysfs`/`brightnessctl`/`ddcutil`, `nmcli`/`bluetoothctl`/Night Tint, `gsettings` DND & accent, `/proc` telemetry, `wl-paste`/`xclip` text/PNG clipboard, `grim`/`slurp`/`maim`/`tesseract` tools, Open-Meteo & Lookup `curl`, XDG `.desktop` apps/autostart, `$XDG_RUNTIME_DIR` single-instance socket).
+- `crates/superior-macos`: `winit` + `objc2-app-kit` `Accessory` translucent `NSWindow` shell (notch & Dock clearance, non-hiding, `first-mouse`, click-through collapsed) and macOS providers (Apple Music/Spotify/CoreAudio AppleScript + `sips` art + seek + per-app sliders, `ioreg`/`brightness`, `networksetup`/Focus/`AppleAccentColor`, `pmset`/`vm_stat`/`top`/`netstat`, `NSPasteboard` text/PNG clipboard, `screencapture` + Vision `swift`/`tesseract` OCR & color picker, `/Applications`, `LaunchAgents`, `$TMPDIR` single-instance socket).
+- Root crate (`src/main.rs`): dispatches the native Win32/D3D11/Direct2D shell on Windows (`#[cfg(target_os = "windows")]`) and `superior-linux` / `superior-macos` shells on Linux and macOS.
+
 ## Glitch prevention rules
 
 - One window per overlay role; never create competing top-edge windows.
@@ -92,7 +113,7 @@ Optional modules:
 - Use a single-instance mutex and named IPC for show/open-tab commands.
 - Coalesce clipboard, volume and battery events.
 - Never mutate UI state from worker threads; post events to the main thread.
-- Add a stale-event generation number for media sessions and notifications.
+- Add a stale-event generation number for media sessions.
 - Hide before moving between monitors and recompute DPI/work-area first.
 - Recreate D3D/D2D resources on device-loss only, with an explicit fallback.
 - Keep popups below a bounded queue and replace same-key alerts.
