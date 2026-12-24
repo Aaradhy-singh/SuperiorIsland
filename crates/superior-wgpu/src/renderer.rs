@@ -3,7 +3,9 @@ use bytemuck::{Pod, Zeroable};
 use std::io::Write;
 use std::path::Path;
 use superior_core::controller::IslandController;
-use superior_core::layout::{SHADOW_PAD, current_100ns_ticks, effective_theme, scale_for_dpi};
+use superior_core::layout::{
+    SHADOW_PAD, current_100ns_ticks, effective_dpi, effective_theme, scale_for_dpi,
+};
 use superior_core::painter::paint_layered;
 use superior_core::theme::Theme;
 use wgpu::CompositeAlphaMode;
@@ -104,12 +106,22 @@ impl WgpuCompositor {
         let surface = instance
             .create_surface(window.into())
             .map_err(|e| format!("create_surface failed: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        }))
-        .map_err(|e| format!("request_adapter failed: {e}"))?;
+        let adapter =
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })) {
+                Ok(a) => a,
+                Err(_) => {
+                    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::LowPower,
+                        compatible_surface: Some(&surface),
+                        force_fallback_adapter: true,
+                    }))
+                    .map_err(|e| format!("request_adapter failed (hardware and fallback): {e}"))?
+                }
+            };
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("superior-wgpu-device"),
@@ -344,6 +356,10 @@ impl WgpuCompositor {
         (texture, bind_group)
     }
 
+    pub fn surface_size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
     pub fn resize(&mut self, width_px: u32, height_px: u32) {
         let w = width_px.max(1);
         let h = height_px.max(1);
@@ -404,8 +420,12 @@ impl WgpuCompositor {
             Ok(f) => f,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                 self.surface.configure(&self.device, &self.config);
-                return Ok(());
+                match self.surface.get_current_texture() {
+                    Ok(f) => f,
+                    Err(_) => return Ok(()),
+                }
             }
+            Err(wgpu::SurfaceError::Timeout) => return Ok(()),
             Err(e) => return Err(format!("acquire frame failed: {e}")),
         };
         let view = frame
@@ -451,12 +471,13 @@ pub fn render_software_rgba(
     atlas: &mut SkiaFontAtlas,
     dpi: u32,
 ) -> (u32, u32, Vec<u8>) {
+    let eff_dpi = effective_dpi(dpi, controller.settings.scale_percent);
     let (body_w, body_h) = controller.current_dims();
     let total_w_dip = body_w + SHADOW_PAD * 2;
     let total_h_dip = body_h + SHADOW_PAD * 2;
-    let px_w = scale_for_dpi(total_w_dip, dpi).max(1) as u32;
-    let px_h = scale_for_dpi(total_h_dip, dpi).max(1) as u32;
-    let dpi_scale = dpi.max(96) as f32 / 96.0;
+    let px_w = scale_for_dpi(total_w_dip, eff_dpi).max(1) as u32;
+    let px_h = scale_for_dpi(total_h_dip, eff_dpi).max(1) as u32;
+    let dpi_scale = eff_dpi.max(72) as f32 / 96.0;
     let mut canvas = SkiaCanvas::new(px_w, px_h, dpi_scale, atlas);
     controller.paint(&mut canvas, current_100ns_ticks());
     (px_w, px_h, canvas.into_rgba())
@@ -468,12 +489,13 @@ pub fn render_ui_foreground_rgba(
     atlas: &mut SkiaFontAtlas,
     dpi: u32,
 ) -> (u32, u32, Vec<u8>) {
+    let eff_dpi = effective_dpi(dpi, controller.settings.scale_percent);
     let (body_w, body_h) = controller.current_dims();
     let total_w_dip = body_w + SHADOW_PAD * 2;
     let total_h_dip = body_h + SHADOW_PAD * 2;
-    let px_w = scale_for_dpi(total_w_dip, dpi).max(1) as u32;
-    let px_h = scale_for_dpi(total_h_dip, dpi).max(1) as u32;
-    let dpi_scale = dpi.max(96) as f32 / 96.0;
+    let px_w = scale_for_dpi(total_w_dip, eff_dpi).max(1) as u32;
+    let px_h = scale_for_dpi(total_h_dip, eff_dpi).max(1) as u32;
+    let dpi_scale = eff_dpi.max(72) as f32 / 96.0;
     let mut canvas = SkiaCanvas::new(px_w, px_h, dpi_scale, atlas);
     let now_ticks = current_100ns_ticks();
     let cpu: Vec<u8> = controller.spark_cpu.iter().copied().collect();
@@ -496,6 +518,9 @@ pub fn render_ui_foreground_rgba(
         shelf_app_scroll: controller.shelf_app_scroll,
         qr_use_custom: controller.qr_use_custom,
         slim_maximized: controller.slim_maximized,
+        lookup_open: controller.lookup_open,
+        lookup_query: &controller.lookup_query,
+        lookup_result: &controller.lookup_snapshot,
         hover_pos: controller.hover_pos,
         tab_pill_slot: controller.rig.tab_pill_slot.value,
         tab_slide_px: controller.rig.tab_slide_px.value,
@@ -541,10 +566,11 @@ pub fn build_frame_params_for_controller(
     dpi: u32,
     time_sec: f32,
 ) -> ShaderFrameParams {
+    let eff_dpi = effective_dpi(dpi, controller.settings.scale_percent);
     let (body_w, body_h) = controller.current_dims();
-    let total_w_px = scale_for_dpi(body_w + SHADOW_PAD * 2, dpi) as u32;
-    let total_h_px = scale_for_dpi(body_h + SHADOW_PAD * 2, dpi) as u32;
-    let scale = dpi.max(96) as f32 / 96.0;
+    let total_w_px = scale_for_dpi(body_w + SHADOW_PAD * 2, eff_dpi) as u32;
+    let total_h_px = scale_for_dpi(body_h + SHADOW_PAD * 2, eff_dpi) as u32;
+    let scale = eff_dpi.max(72) as f32 / 96.0;
     let body_x = SHADOW_PAD as f32 * scale;
     let body_y = SHADOW_PAD as f32 * scale;
     let body_w_px = body_w as f32 * scale;

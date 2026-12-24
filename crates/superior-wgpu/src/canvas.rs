@@ -90,17 +90,24 @@ impl SkiaFontAtlas {
 
 fn load_system_font() -> Option<Font> {
     let candidates = [
-        // Linux standard sans-serif fonts
+        // Linux standard sans-serif fonts (Ubuntu/Debian/Fedora/Arch/openSUSE)
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-        // macOS system UI fonts
+        "/usr/share/fonts/inter/Inter-Regular.ttf",
+        // macOS system UI fonts (Ventura / Sonoma / Sequoia)
         "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/SFNSRounded.ttf",
+        "/System/Library/Fonts/SFNSDisplay.ttf",
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/Library/Fonts/Arial.ttf",
+        "/System/Library/Fonts/HelveticaNeue.ttc",
         "/System/Library/Fonts/Helvetica.ttc",
         // Windows UI fonts
         r"C:\Windows\Fonts\segoeui.ttf",
