@@ -2,8 +2,7 @@ use std::time::{Duration, Instant};
 
 const MIN_SECONDS: u64 = 60;
 const MAX_SECONDS: u64 = 3 * 60 * 60;
-#[cfg(test)]
-const WATER_INTERVAL: Duration = Duration::from_secs(60 * 60);
+pub const WATER_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct CountdownTimer {
@@ -144,30 +143,62 @@ impl Stopwatch {
     }
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct WaterReminder {
+    interval: Duration,
     remaining: Duration,
     deadline: Option<Instant>,
+    pending_due: bool,
 }
 
-#[cfg(test)]
 impl Default for WaterReminder {
     fn default() -> Self {
         Self {
+            interval: WATER_INTERVAL,
             remaining: WATER_INTERVAL,
             deadline: None,
+            pending_due: false,
         }
     }
 }
 
-#[cfg(test)]
 impl WaterReminder {
+    pub fn from_minutes(minutes: u32) -> Self {
+        let dur = Duration::from_secs(u64::from(minutes.clamp(15, 240)) * 60);
+        Self {
+            interval: dur,
+            remaining: dur,
+            deadline: None,
+            pending_due: false,
+        }
+    }
+
+    pub fn interval_minutes(&self) -> u32 {
+        (self.interval.as_secs() / 60).clamp(15, 240) as u32
+    }
+
+    pub fn set_interval_minutes(&mut self, minutes: u32, now: Instant) {
+        let dur = Duration::from_secs(u64::from(minutes.clamp(15, 240)) * 60);
+        self.interval = dur;
+        self.remaining = dur;
+        self.pending_due = false;
+        if self.deadline.is_some() {
+            self.deadline = Some(now + dur);
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.deadline.is_some()
     }
 
+    pub fn is_due(&self) -> bool {
+        self.pending_due
+    }
+
     pub fn remaining_seconds(&self, now: Instant) -> u64 {
+        if self.pending_due {
+            return 0;
+        }
         self.deadline
             .map(|deadline| deadline.saturating_duration_since(now))
             .unwrap_or(self.remaining)
@@ -176,26 +207,66 @@ impl WaterReminder {
     }
 
     pub fn toggle(&mut self, now: Instant) {
+        self.pending_due = false;
         if let Some(deadline) = self.deadline.take() {
             if now >= deadline {
-                self.remaining = WATER_INTERVAL;
+                self.remaining = self.interval;
             } else {
                 self.remaining = deadline.saturating_duration_since(now);
             }
         } else {
+            if self.remaining.is_zero() {
+                self.remaining = self.interval;
+            }
             self.deadline = Some(now + self.remaining);
         }
     }
 
+    pub fn ensure_enabled(&mut self, enabled: bool, now: Instant) {
+        if !enabled {
+            self.reset();
+        } else if !self.is_running() && !self.pending_due {
+            self.remaining = self.interval;
+            self.deadline = Some(now + self.interval);
+        }
+    }
+
+    pub fn dismiss(&mut self, now: Instant, keep_running: bool) {
+        self.pending_due = false;
+        self.remaining = self.interval;
+        self.deadline = keep_running.then_some(now + self.interval);
+    }
+
+    pub fn snooze(&mut self, snooze_minutes: u32, now: Instant) {
+        let dur = Duration::from_secs(u64::from(snooze_minutes.clamp(1, 60)) * 60);
+        self.pending_due = false;
+        self.remaining = dur;
+        self.deadline = Some(now + dur);
+    }
+
     pub fn reset(&mut self) {
-        self.remaining = WATER_INTERVAL;
+        self.pending_due = false;
+        self.remaining = self.interval;
         self.deadline = None;
+    }
+
+    /// Checks whether the active water deadline has elapsed without duplicating alerts:
+    /// sets `is_due() == true` and disarms the timer until the user dismisses or snoozes.
+    pub fn poll_due_once(&mut self, now: Instant) -> bool {
+        if !self.pending_due && self.deadline.is_some_and(|deadline| now >= deadline) {
+            self.deadline = None;
+            self.remaining = Duration::ZERO;
+            self.pending_due = true;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
         if self.deadline.is_some_and(|deadline| now >= deadline) {
-            self.remaining = WATER_INTERVAL;
-            self.deadline = Some(now + WATER_INTERVAL);
+            self.remaining = self.interval;
+            self.deadline = Some(now + self.interval);
             true
         } else {
             false

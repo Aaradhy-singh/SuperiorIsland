@@ -1,8 +1,44 @@
 pub use superior_core::models::{ClipboardBuffer, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_ITEMS};
 
+/// Returns `true` when Wayland/X11 clipboard MIME targets carry a password-manager hint.
+pub fn targets_contain_sensitive_hint(targets: &str) -> bool {
+    targets.lines().any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        lower == "x-kde-passwordmanagerhint"
+            || lower == "application/x-password"
+            || lower.contains("passwordmanagerhint")
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn clipboard_has_sensitive_hint() -> bool {
+    use std::process::{Command, Stdio};
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        && let Ok(out) = Command::new("wl-paste")
+            .args(["--list-types"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        && out.status.success()
+    {
+        return targets_contain_sensitive_hint(&String::from_utf8_lossy(&out.stdout));
+    }
+    if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+        && let Ok(out) = Command::new("xclip")
+            .args(["-o", "-selection", "clipboard", "-t", "TARGETS"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        && out.status.success()
+    {
+        return targets_contain_sensitive_hint(&String::from_utf8_lossy(&out.stdout));
+    }
+    false
+}
+
 #[cfg(target_os = "linux")]
 pub fn poll_clipboard(buffer: &mut ClipboardBuffer) -> bool {
-    if !buffer.enabled {
+    if !buffer.enabled || clipboard_has_sensitive_hint() {
         return false;
     }
     let mut changed = false;
@@ -154,4 +190,20 @@ pub fn write_os_clipboard_text(_text: &str) -> bool {
 #[cfg(not(target_os = "linux"))]
 pub fn write_os_clipboard_png(_png_bytes: &[u8]) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::targets_contain_sensitive_hint;
+
+    #[test]
+    fn detects_password_manager_clipboard_mime_hints() {
+        assert!(targets_contain_sensitive_hint(
+            "text/plain;charset=utf-8\nx-kde-passwordManagerHint\n"
+        ));
+        assert!(targets_contain_sensitive_hint("application/x-password\n"));
+        assert!(!targets_contain_sensitive_hint(
+            "text/plain;charset=utf-8\nUTF8_STRING\nimage/png\n"
+        ));
+    }
 }

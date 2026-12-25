@@ -3,12 +3,13 @@ use crate::backdrop::BackdropManager;
 use crate::bluetooth::{self, BluetoothClient};
 use crate::brightness::BrightnessClient;
 use crate::capture::ColorPickResult;
-use crate::clipboard::ClipboardClient;
+use crate::clipboard::{ClipboardClient, ClipboardFilterKind};
 use crate::controls::{ControlsClient, FocusQueue};
 use crate::gpu::{CompositorRebuildBudget, GpuCompositor};
 use crate::icons::IconCache;
 use crate::launcher::{LaunchTarget, build_launch_index};
 use crate::lookup::LookupClient;
+use crate::lyrics::LyricsClient;
 use crate::media::{Availability, MediaClient, MediaSnapshot};
 use crate::notifications::{self, NotificationClient};
 use crate::privacy::PrivacyClient;
@@ -16,10 +17,15 @@ use crate::render::{Renderer, SpringValue, scale_for_dpi};
 use crate::settings::{AnimationStyle, CollapsedPillMode, Settings};
 use crate::shelf::FileShelf;
 use crate::spectrum::SpectrumClient;
-use crate::timer::{CountdownTimer, PomodoroTimer, Stopwatch};
+use crate::tasks::{
+    TaskReminderQueue, TaskRow, add_task_line, load_tasks_text, now_unix_epoch_seconds,
+    parse_checklist_rows, save_tasks_text, update_task_line,
+};
+use crate::timer::{CountdownTimer, PomodoroTimer, Stopwatch, WaterReminder};
 use crate::ui::ExpandedSnapshots;
 use crate::weather::{self, WeatherClient, WeatherStatus};
 use crate::{
+    agents::{AgentsSnapshot, sample_local_agents},
     dnd, i18n, startup,
     system::{self, SystemClient},
     theme,
@@ -27,12 +33,46 @@ use crate::{
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+use superior_core::notes_store::{NotesStore, notes_file_path};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, HBITMAP, HDC};
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+
+pub(crate) use superior_core::layout::{
+    ButtonRect, CAL_NEXT_BUTTON, CAL_PREV_BUTTON, CLIP_CAPTURE_BUTTON, CLIP_CLEAR_BUTTON,
+    CLIP_FILTER_ALL_BUTTON, CLIP_FILTER_IMAGES_BUTTON, CLIP_FILTER_PINNED_BUTTON,
+    CLIP_FILTER_TEXT_BUTTON, CLIP_IMAGES_BUTTON, CLIP_SEARCH_BOX, CLIP_SEARCH_CLEAR_BUTTON,
+    HEADER_GAP_BUTTON, HEADER_PILL_MODE_BUTTON, HEADER_SIZE_BUTTON, HEADER_THEME_BUTTON,
+    HIDE_BUTTON, MEDIA_AUTO_BUTTON, MEDIA_LYR_BACK_BUTTON, MEDIA_LYR_ENABLE_BUTTON,
+    MEDIA_LYR_OFFSET_DOWN_BUTTON, MEDIA_LYR_OFFSET_UP_BUTTON, MEDIA_LYR_REFRESH_BUTTON,
+    MEDIA_LYR_SCROLL_DOWN_BUTTON, MEDIA_LYR_SCROLL_UP_BUTTON, MEDIA_LYRICS_BUTTON, NOTE_DEL_BUTTON,
+    NOTE_EDITOR_BOX, NOTE_NEW_BUTTON, ONBOARDING_GOT_IT_BUTTON, PIN_BUTTON, PLAN_CALENDAR_BUTTON,
+    PLAN_NOTES_BUTTON, PLAN_PAGE_CALENDAR, PLAN_PAGE_NOTES, PLAN_PAGE_TASKS,
+    PLAN_POPOUT_EDITOR_BUTTON, PLAN_SUMMARY_TASKS_BUTTON, PLAN_TASKS_BUTTON,
+    PLAN_WEATHER_CITY_BUTTON, PLAN_WEATHER_REFRESH_BUTTON, PLAN_WEATHER_TOGGLE_BUTTON,
+    PLAN_WEATHER_UNIT_BUTTON, PREFS_ANIMATED_BG_BUTTON, PREFS_CLICK_THROUGH_BUTTON,
+    PREFS_CLOCK_24H_BUTTON, PREFS_FOLLOW_BUTTON, PREFS_LANG_BUTTON, PREFS_MOTION_BUTTON,
+    PREFS_OFFSET_LEFT_BUTTON, PREFS_OFFSET_RIGHT_BUTTON, PREFS_SHELF_PERSIST_BUTTON,
+    PREFS_WEEKDAY_BUTTON, QUIT_BUTTON, SHELF_ADD_APP_BUTTON, SHELF_ADD_FILE_BUTTON,
+    SHELF_CLEAR_BUTTON, SHELF_PASTE_BUTTON, SHELL_EDGE_BUTTON, SHELL_FOCUS_BUTTON,
+    SHELL_HIDE_NOW_BUTTON, SHELL_HOVER_BUTTON, SHELL_NOTIF_BUTTON, SHELL_PILL_MODE_BUTTON,
+    SHELL_QUIT_NOW_BUTTON, SHELL_REMOVE_STARTUP_BUTTON, SHELL_SLIM_MAX_BUTTON,
+    SHELL_TOP_GAP_BUTTON, STYLE_ACCENT_MODE_BUTTON, STYLE_AGENTS_BUTTON, STYLE_ANIM_BUTTON,
+    STYLE_BACKDROP_BUTTON, STYLE_COLORS_BUTTON, STYLE_CUSTOM_ACCENT_BUTTON, STYLE_DND_BUTTON,
+    STYLE_FULLSCREEN_BUTTON, STYLE_GAME_HUD_BUTTON, STYLE_LYRICS_BUTTON, STYLE_OPTIONS_BUTTON,
+    STYLE_PAGE_COLORS, STYLE_PAGE_OPTIONS, STYLE_PAGE_PREFS, STYLE_PAGE_SHELL, STYLE_PREFS_BUTTON,
+    STYLE_SHAPE_BUTTON, STYLE_SHELL_BUTTON, STYLE_SOUND_BUTTON, STYLE_SPECTRUM_BUTTON,
+    STYLE_STARTUP_BUTTON, STYLE_WATER_BUTTON, STYLE_WEATHER_BUTTON, TASK_ADD_SAVE_BUTTON,
+    TASK_CLEAR_DONE_BUTTON, TASK_DUE_PRESET_BUTTON, TASK_INPUT_BOX, TIMER_MODE_COUNTDOWN,
+    TIMER_MODE_POMODORO, TIMER_MODE_STOPWATCH, TIMER_MODE_WATER, TOOL_COLOR, TOOL_QR,
+    TOOL_SHOT_OCR, WATER_INTERVAL_BUTTON, WATER_PRIMARY_BUTTON, WATER_RESET_BUTTON,
+    WATER_SNOOZE_BUTTON, WATER_TOGGLE_BUTTON,
+};
 
 pub(crate) const CLASS_NAME: &str = "SuperiorIslandOverlay";
 pub(crate) const HOTKEY_ID: i32 = 1;
@@ -103,6 +143,8 @@ pub(crate) const TRAY_PIN_COMMAND: usize = 1007;
 pub(crate) const TRAY_HOVER_COMMAND: usize = 1008;
 pub(crate) const TRAY_HIDE_ONLY_COMMAND: usize = 1009;
 pub(crate) const TRAY_REMOVE_STARTUP_QUIT_COMMAND: usize = 1010;
+pub(crate) const TRAY_NOTES_COMMAND: usize = 1011;
+pub(crate) const TRAY_WATER_COMMAND: usize = 1012;
 pub(crate) const MENU_SCALE_BASE: usize = 1100;
 pub(crate) const MENU_THEME_BASE: usize = 1200;
 pub(crate) const MENU_SHAPE_BASE: usize = 1300;
@@ -111,108 +153,14 @@ pub(crate) const MENU_EDGE_BASE: usize = 1500;
 pub(crate) const MENU_ANIM_BASE: usize = 1600;
 pub(crate) const MENU_PILL_MODE_BASE: usize = 1700;
 pub(crate) const MENU_TOP_GAP_BASE: usize = 1800;
-pub(crate) const TIMER_MODE_COUNTDOWN: u32 = 0;
-pub(crate) const TIMER_MODE_STOPWATCH: u32 = 1;
-pub(crate) const TIMER_MODE_POMODORO: u32 = 2;
-pub(crate) const TOOL_COLOR: u32 = 0;
-pub(crate) const TOOL_SHOT_OCR: u32 = 1;
-pub(crate) const TOOL_QR: u32 = 2;
-pub(crate) const STYLE_PAGE_COLORS: u32 = 0;
-pub(crate) const STYLE_PAGE_OPTIONS: u32 = 1;
-pub(crate) const STYLE_PAGE_PREFS: u32 = 2;
-pub(crate) const STYLE_PAGE_SHELL: u32 = 3;
 
 pub(crate) const WEATHER_PRESET_CITIES: &[&str] = &[
     "Seattle", "New York", "London", "Tokyo", "Berlin", "Paris", "Delhi", "Sydney",
 ];
 
-#[derive(Clone, Copy)]
-pub(crate) struct ButtonRect {
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) width: i32,
-    pub(crate) height: i32,
-}
-
-impl ButtonRect {
-    pub(crate) const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-
-    pub(crate) const fn contains(self, x: i32, y: i32) -> bool {
-        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
-    }
-}
-
-pub(crate) const HEADER_THEME_BUTTON: ButtonRect = ButtonRect::new(20, 12, 30, 28);
-pub(crate) const HEADER_PILL_MODE_BUTTON: ButtonRect = ButtonRect::new(56, 12, 30, 28);
-pub(crate) const HEADER_GAP_BUTTON: ButtonRect = ButtonRect::new(318, 12, 28, 28);
-pub(crate) const HEADER_SIZE_BUTTON: ButtonRect = ButtonRect::new(352, 12, 28, 28);
-pub(crate) const PIN_BUTTON: ButtonRect = ButtonRect::new(386, 12, 28, 28);
-pub(crate) const HIDE_BUTTON: ButtonRect = ButtonRect::new(420, 12, 28, 28);
-pub(crate) const QUIT_BUTTON: ButtonRect = ButtonRect::new(454, 12, 28, 28);
-pub(crate) const ONBOARDING_GOT_IT_BUTTON: ButtonRect = ButtonRect::new(408, 266, 68, 24);
-pub(crate) const CLIP_CAPTURE_BUTTON: ButtonRect = ButtonRect::new(20, 92, 184, 26);
-pub(crate) const CLIP_IMAGES_BUTTON: ButtonRect = ButtonRect::new(212, 92, 220, 26);
-pub(crate) const CLIP_CLEAR_BUTTON: ButtonRect = ButtonRect::new(440, 92, 36, 26);
-pub(crate) const SHELF_ADD_FILE_BUTTON: ButtonRect = ButtonRect::new(20, 92, 134, 30);
-pub(crate) const SHELF_ADD_APP_BUTTON: ButtonRect = ButtonRect::new(160, 92, 128, 30);
-pub(crate) const SHELF_PASTE_BUTTON: ButtonRect = ButtonRect::new(294, 92, 140, 30);
-pub(crate) const SHELF_CLEAR_BUTTON: ButtonRect = ButtonRect::new(440, 92, 36, 30);
-pub(crate) const CAL_PREV_BUTTON: ButtonRect = ButtonRect::new(20, 92, 28, 22);
-pub(crate) const CAL_NEXT_BUTTON: ButtonRect = ButtonRect::new(198, 92, 28, 22);
-pub(crate) const PLAN_WEATHER_UNIT_BUTTON: ButtonRect = ButtonRect::new(438, 94, 34, 20);
-pub(crate) const PLAN_WEATHER_TOGGLE_BUTTON: ButtonRect = ButtonRect::new(248, 174, 220, 26);
-pub(crate) const PLAN_WEATHER_CITY_BUTTON: ButtonRect = ButtonRect::new(248, 250, 178, 26);
-pub(crate) const PLAN_WEATHER_REFRESH_BUTTON: ButtonRect = ButtonRect::new(432, 250, 36, 26);
 pub(crate) const LOOKUP_CLOSE_BUTTON: ButtonRect = ButtonRect::new(416, 12, 60, 28);
 pub(crate) const LOOKUP_SEARCH_BUTTON: ButtonRect = ButtonRect::new(392, 52, 84, 30);
 pub(crate) const LOOKUP_CLEAR_BUTTON: ButtonRect = ButtonRect::new(400, 92, 76, 22);
-
-pub(crate) const STYLE_COLORS_BUTTON: ButtonRect = ButtonRect::new(20, 92, 108, 26);
-pub(crate) const STYLE_OPTIONS_BUTTON: ButtonRect = ButtonRect::new(136, 92, 108, 26);
-pub(crate) const STYLE_PREFS_BUTTON: ButtonRect = ButtonRect::new(252, 92, 108, 26);
-pub(crate) const STYLE_SHELL_BUTTON: ButtonRect = ButtonRect::new(368, 92, 108, 26);
-pub(crate) const STYLE_ACCENT_MODE_BUTTON: ButtonRect = ButtonRect::new(20, 248, 108, 28);
-pub(crate) const STYLE_CUSTOM_ACCENT_BUTTON: ButtonRect = ButtonRect::new(136, 248, 108, 28);
-pub(crate) const STYLE_BACKDROP_BUTTON: ButtonRect = ButtonRect::new(252, 248, 108, 28);
-pub(crate) const STYLE_ANIM_BUTTON: ButtonRect = ButtonRect::new(368, 248, 108, 28);
-
-pub(crate) const STYLE_FULLSCREEN_BUTTON: ButtonRect = ButtonRect::new(20, 134, 222, 28);
-pub(crate) const STYLE_SHAPE_BUTTON: ButtonRect = ButtonRect::new(254, 134, 222, 28);
-pub(crate) const STYLE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(20, 170, 222, 28);
-pub(crate) const STYLE_SOUND_BUTTON: ButtonRect = ButtonRect::new(254, 170, 222, 28);
-pub(crate) const STYLE_SPECTRUM_BUTTON: ButtonRect = ButtonRect::new(20, 206, 222, 28);
-pub(crate) const STYLE_GAME_HUD_BUTTON: ButtonRect = ButtonRect::new(254, 206, 222, 28);
-pub(crate) const STYLE_DND_BUTTON: ButtonRect = ButtonRect::new(20, 242, 222, 28);
-pub(crate) const STYLE_WEATHER_BUTTON: ButtonRect = ButtonRect::new(254, 242, 222, 28);
-
-pub(crate) const PREFS_MOTION_BUTTON: ButtonRect = ButtonRect::new(20, 134, 222, 28);
-pub(crate) const PREFS_CLICK_THROUGH_BUTTON: ButtonRect = ButtonRect::new(254, 134, 222, 28);
-pub(crate) const PREFS_FOLLOW_BUTTON: ButtonRect = ButtonRect::new(20, 170, 222, 28);
-pub(crate) const PREFS_LANG_BUTTON: ButtonRect = ButtonRect::new(254, 170, 222, 28);
-pub(crate) const PREFS_SHELF_PERSIST_BUTTON: ButtonRect = ButtonRect::new(20, 206, 222, 28);
-pub(crate) const PREFS_ANIMATED_BG_BUTTON: ButtonRect = ButtonRect::new(254, 206, 222, 28);
-pub(crate) const PREFS_OFFSET_LEFT_BUTTON: ButtonRect = ButtonRect::new(20, 242, 107, 28);
-pub(crate) const PREFS_OFFSET_RIGHT_BUTTON: ButtonRect = ButtonRect::new(135, 242, 107, 28);
-pub(crate) const PREFS_WEEKDAY_BUTTON: ButtonRect = ButtonRect::new(254, 242, 107, 28);
-pub(crate) const PREFS_CLOCK_24H_BUTTON: ButtonRect = ButtonRect::new(369, 242, 107, 28);
-
-pub(crate) const SHELL_TOP_GAP_BUTTON: ButtonRect = ButtonRect::new(340, 130, 136, 26);
-pub(crate) const SHELL_EDGE_BUTTON: ButtonRect = ButtonRect::new(20, 166, 146, 28);
-pub(crate) const SHELL_HOVER_BUTTON: ButtonRect = ButtonRect::new(175, 166, 146, 28);
-pub(crate) const SHELL_SLIM_MAX_BUTTON: ButtonRect = ButtonRect::new(330, 166, 146, 28);
-pub(crate) const SHELL_PILL_MODE_BUTTON: ButtonRect = ButtonRect::new(20, 202, 146, 28);
-pub(crate) const SHELL_FOCUS_BUTTON: ButtonRect = ButtonRect::new(175, 202, 146, 28);
-pub(crate) const SHELL_NOTIF_BUTTON: ButtonRect = ButtonRect::new(330, 202, 146, 28);
-pub(crate) const SHELL_HIDE_NOW_BUTTON: ButtonRect = ButtonRect::new(20, 240, 146, 28);
-pub(crate) const SHELL_REMOVE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(175, 240, 146, 28);
-pub(crate) const SHELL_QUIT_NOW_BUTTON: ButtonRect = ButtonRect::new(330, 240, 146, 28);
 
 pub(crate) static EXPANDED: AtomicBool = AtomicBool::new(false);
 pub(crate) static ACTIVE_TAB: AtomicU32 = AtomicU32::new(TAB_MEDIA);
@@ -266,6 +214,29 @@ pub(crate) static PRIVACY: OnceLock<PrivacyClient> = OnceLock::new();
 pub(crate) static COUNTDOWN: OnceLock<Mutex<CountdownTimer>> = OnceLock::new();
 pub(crate) static POMODORO: OnceLock<Mutex<PomodoroTimer>> = OnceLock::new();
 pub(crate) static STOPWATCH: OnceLock<Mutex<Stopwatch>> = OnceLock::new();
+pub(crate) static WATER_REMINDER: OnceLock<Mutex<WaterReminder>> = OnceLock::new();
+pub(crate) static LYRICS: OnceLock<LyricsClient> = OnceLock::new();
+pub(crate) static AGENTS_SNAP: OnceLock<Mutex<(Instant, AgentsSnapshot)>> = OnceLock::new();
+pub(crate) static MEDIA_LYRICS_VIEW: AtomicBool = AtomicBool::new(false);
+pub(crate) static LYRICS_PLAIN_SCROLL: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static CLIP_FILTER: AtomicU32 = AtomicU32::new(0);
+pub(crate) static CLIP_SEARCH_FOCUSED: AtomicBool = AtomicBool::new(false);
+pub(crate) static CLIP_SEARCH_QUERY: OnceLock<Mutex<String>> = OnceLock::new();
+pub(crate) static PLAN_PAGE: AtomicU32 = AtomicU32::new(PLAN_PAGE_CALENDAR);
+pub(crate) static TASKS_TEXT: OnceLock<Mutex<String>> = OnceLock::new();
+pub(crate) static TASKS_ROWS: OnceLock<Mutex<Vec<TaskRow>>> = OnceLock::new();
+pub(crate) static TASKS_QUEUE: OnceLock<Mutex<TaskReminderQueue>> = OnceLock::new();
+pub(crate) static TASKS_LOAD_ERROR: AtomicBool = AtomicBool::new(false);
+pub(crate) static TASKS_SCROLL: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static TASK_INPUT: OnceLock<Mutex<String>> = OnceLock::new();
+pub(crate) static TASK_INPUT_FOCUSED: AtomicBool = AtomicBool::new(false);
+pub(crate) static TASK_DUE_PRESET: AtomicU32 = AtomicU32::new(1);
+pub(crate) static TASK_EDITING_LINE: OnceLock<Mutex<Option<usize>>> = OnceLock::new();
+pub(crate) static TASK_STATUS_MSG: OnceLock<Mutex<String>> = OnceLock::new();
+pub(crate) static NOTES_STORE: OnceLock<Mutex<NotesStore>> = OnceLock::new();
+pub(crate) static SELECTED_NOTE_IDX: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static NOTE_EDITOR_FOCUSED: AtomicBool = AtomicBool::new(false);
+pub(crate) static NOTE_STATUS_MSG: OnceLock<Mutex<String>> = OnceLock::new();
 pub(crate) static TIMER_MODE: AtomicU32 = AtomicU32::new(TIMER_MODE_COUNTDOWN);
 pub(crate) static STYLE_PAGE: AtomicU32 = AtomicU32::new(STYLE_PAGE_COLORS);
 pub(crate) static CLIPBOARD_SETTING_ERROR: AtomicBool = AtomicBool::new(false);
@@ -574,8 +545,24 @@ pub(crate) fn is_cursor_hovering(rect: ButtonRect) -> bool {
         .is_some_and(|(x, y)| rect.contains(x, y))
 }
 
-pub(crate) fn is_modal_edit_active() -> bool {
+pub(crate) fn windows_text_input_focused() -> bool {
     LOOKUP_UI_OPEN.load(Ordering::SeqCst)
+        || (EXPANDED.load(Ordering::SeqCst)
+            && ((ACTIVE_TAB.load(Ordering::SeqCst) == TAB_CLIPBOARD
+                && CLIP_SEARCH_FOCUSED.load(Ordering::SeqCst))
+                || (ACTIVE_TAB.load(Ordering::SeqCst) == TAB_PLAN
+                    && (TASK_INPUT_FOCUSED.load(Ordering::SeqCst)
+                        || NOTE_EDITOR_FOCUSED.load(Ordering::SeqCst)))))
+}
+
+pub(crate) fn clear_windows_text_focus() {
+    CLIP_SEARCH_FOCUSED.store(false, Ordering::SeqCst);
+    TASK_INPUT_FOCUSED.store(false, Ordering::SeqCst);
+    NOTE_EDITOR_FOCUSED.store(false, Ordering::SeqCst);
+}
+
+pub(crate) fn is_modal_edit_active() -> bool {
+    windows_text_input_focused()
         || IS_SCRUBBING.load(Ordering::SeqCst)
         || MENU_OPEN.load(Ordering::SeqCst)
         || MODAL_FILE_PICKER_ACTIVE.load(Ordering::SeqCst)
@@ -674,6 +661,225 @@ pub(crate) fn with_stopwatch<T>(update: impl FnOnce(&mut Stopwatch) -> T) -> T {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     update(&mut stopwatch)
+}
+
+pub(crate) fn with_water_reminder<T>(update: impl FnOnce(&mut WaterReminder) -> T) -> T {
+    let water = WATER_REMINDER.get_or_init(|| {
+        let s = settings_snapshot().unwrap_or_default();
+        let mut w = WaterReminder::from_minutes(s.water_interval_minutes);
+        w.ensure_enabled(s.water_reminder_enabled, Instant::now());
+        Mutex::new(w)
+    });
+    let mut water = water.lock().unwrap_or_else(|p| p.into_inner());
+    update(&mut water)
+}
+
+pub(crate) fn clipboard_filter_kind() -> ClipboardFilterKind {
+    match CLIP_FILTER.load(Ordering::SeqCst) {
+        1 => ClipboardFilterKind::Text,
+        2 => ClipboardFilterKind::Images,
+        3 => ClipboardFilterKind::Pinned,
+        _ => ClipboardFilterKind::All,
+    }
+}
+
+pub(crate) fn reload_tasks_and_notes_from_disk() {
+    let (txt, load_err) = load_tasks_text();
+    TASKS_LOAD_ERROR.store(load_err, Ordering::SeqCst);
+    let rows = if load_err {
+        Vec::new()
+    } else {
+        parse_checklist_rows(&txt)
+    };
+    *TASKS_TEXT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = txt.clone();
+    *TASKS_ROWS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = rows;
+    if !load_err {
+        let q = TASKS_QUEUE.get_or_init(|| Mutex::new(TaskReminderQueue::default()));
+        let mut guard = q.lock().unwrap_or_else(|p| p.into_inner());
+        guard.replace_from_text(&txt);
+    }
+    let notes = NotesStore::load_default();
+    *NOTES_STORE
+        .get_or_init(|| Mutex::new(NotesStore::default()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = notes;
+}
+
+pub(crate) fn init_tasks_and_notes_state() -> Option<(usize, String)> {
+    let (txt, load_err) = load_tasks_text();
+    TASKS_LOAD_ERROR.store(load_err, Ordering::SeqCst);
+    let rows = if load_err {
+        Vec::new()
+    } else {
+        parse_checklist_rows(&txt)
+    };
+    *TASKS_TEXT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = txt.clone();
+    *TASKS_ROWS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = rows;
+    let notes = NotesStore::load_default();
+    *NOTES_STORE
+        .get_or_init(|| Mutex::new(NotesStore::default()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = notes;
+
+    if load_err {
+        return None;
+    }
+    let q = TASKS_QUEUE.get_or_init(|| Mutex::new(TaskReminderQueue::default()));
+    let mut guard = q.lock().unwrap_or_else(|p| p.into_inner());
+    guard.replace_from_text(&txt);
+    guard.seed_on_startup(now_unix_epoch_seconds())
+}
+
+pub(crate) fn apply_windows_tasks_text(next: String) {
+    if TASKS_LOAD_ERROR.load(Ordering::SeqCst) {
+        return;
+    }
+    let rows = parse_checklist_rows(&next);
+    *TASKS_TEXT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = next.clone();
+    *TASKS_ROWS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = rows;
+    {
+        let q = TASKS_QUEUE.get_or_init(|| Mutex::new(TaskReminderQueue::default()));
+        q.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace_from_text(&next);
+    }
+    let status = match save_tasks_text(&next) {
+        Ok(()) => String::new(),
+        Err(err) => err,
+    };
+    *TASK_STATUS_MSG
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = status;
+}
+
+pub(crate) fn commit_windows_task_input() {
+    if TASKS_LOAD_ERROR.load(Ordering::SeqCst) {
+        *TASK_STATUS_MSG
+            .get_or_init(|| Mutex::new(String::new()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) =
+            "Refusing to modify unreadable tasks.txt".to_owned();
+        return;
+    }
+    let title = TASK_INPUT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let existing = TASKS_TEXT
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let edit_line = *TASK_EDITING_LINE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let now_u64 = now_unix_epoch_seconds().max(0) as u64;
+    let due_epoch = match TASK_DUE_PRESET.load(Ordering::SeqCst) {
+        1 => Some(now_u64 + 15 * 60),
+        2 => Some(now_u64 + 60 * 60),
+        3 => Some(now_u64 + 24 * 60 * 60),
+        _ => None,
+    };
+    let res = if let Some(line_idx) = edit_line {
+        update_task_line(&existing, line_idx, &title, due_epoch)
+    } else {
+        add_task_line(&existing, &title, due_epoch)
+    };
+    match res {
+        Ok(next) => {
+            TASK_INPUT
+                .get_or_init(|| Mutex::new(String::new()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+            *TASK_EDITING_LINE
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            TASK_INPUT_FOCUSED.store(false, Ordering::SeqCst);
+            apply_windows_tasks_text(next);
+        }
+        Err(err) => {
+            *TASK_STATUS_MSG
+                .get_or_init(|| Mutex::new(String::new()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = err.to_owned();
+        }
+    }
+}
+
+pub(crate) fn persist_windows_notes() {
+    let store = NOTES_STORE
+        .get_or_init(|| Mutex::new(NotesStore::default()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let msg = match store.save_to(&notes_file_path()) {
+        Ok(()) => "Saved to notes.txt".to_owned(),
+        Err(err) => err,
+    };
+    *NOTE_STATUS_MSG
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = msg;
+}
+
+pub(crate) fn sync_windows_lyrics_if_needed(force: bool) {
+    let Some(lyrics) = LYRICS.get() else {
+        return;
+    };
+    let settings = settings_snapshot().unwrap_or_default();
+    let media = MEDIA
+        .get()
+        .map(MediaClient::snapshot)
+        .unwrap_or_else(MediaSnapshot::no_session);
+    lyrics.request_for_track(
+        settings.lyrics_enabled,
+        &media.title,
+        &media.artist,
+        &media.album_title,
+        media.duration_ms,
+        settings.lyrics_cache_max_mb,
+        force,
+    );
+}
+
+pub(crate) fn cached_agents_snapshot(enabled: bool) -> AgentsSnapshot {
+    if !enabled {
+        return AgentsSnapshot::default();
+    }
+    let cell = AGENTS_SNAP.get_or_init(|| {
+        Mutex::new((
+            Instant::now() - std::time::Duration::from_secs(30),
+            AgentsSnapshot::default(),
+        ))
+    });
+    let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.0.elapsed() >= std::time::Duration::from_secs(5) || !guard.1.enabled {
+        guard.1 = sample_local_agents(true);
+        guard.0 = Instant::now();
+    }
+    guard.1.clone()
 }
 
 pub(crate) fn with_pomodoro<T>(update: impl FnOnce(&mut PomodoroTimer) -> T) -> T {
@@ -807,11 +1013,13 @@ pub(crate) fn save_clipboard_images_setting(enabled: bool) -> bool {
 }
 
 pub(crate) fn build_snapshots_now() -> ExpandedSnapshots {
+    let settings = settings_snapshot().unwrap_or_default();
     ExpandedSnapshots {
         media: MEDIA
             .get()
             .map(MediaClient::snapshot)
             .unwrap_or_else(MediaSnapshot::no_session),
+        lyrics: LYRICS.get().map(LyricsClient::snapshot).unwrap_or_default(),
         audio: AUDIO
             .get()
             .map(AudioClient::snapshot)
@@ -829,6 +1037,7 @@ pub(crate) fn build_snapshots_now() -> ExpandedSnapshots {
             .map(ClipboardClient::snapshot)
             .unwrap_or_default(),
         system: SYSTEM.get().map(SystemClient::snapshot).unwrap_or_default(),
+        agents: cached_agents_snapshot(settings.agents_enabled),
         privacy: PRIVACY
             .get()
             .map(PrivacyClient::snapshot)

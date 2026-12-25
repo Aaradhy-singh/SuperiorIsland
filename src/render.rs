@@ -1638,10 +1638,6 @@ impl DrawSurface<'_> {
         }
     }
 
-    pub fn draw_circle(&mut self, cx: f32, cy: f32, radius: f32, stroke_width: f32, rgb: u32) {
-        self.draw_circle_alpha(cx, cy, radius, stroke_width, rgb, 1.0);
-    }
-
     pub fn draw_circle_alpha(
         &mut self,
         cx: f32,

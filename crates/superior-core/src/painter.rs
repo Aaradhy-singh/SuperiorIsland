@@ -1,11 +1,13 @@
 use crate::calendar;
 use crate::i18n;
 use crate::layout::*;
+use crate::lyrics::{self, LyricsStatus};
 use crate::models::{
-    AudioAvailability, Availability, BatteryStatus, ExpandedSnapshots, LaunchTarget,
-    LookupSnapshot, LookupStatus, NotificationAccess, PlaybackState, SPECTRUM_BANDS,
-    SpectrumSnapshot,
+    AudioAvailability, Availability, BatteryStatus, ClipboardFilterKind, ExpandedSnapshots,
+    LaunchTarget, LookupSnapshot, LookupStatus, NotificationAccess, PlaybackState, SPECTRUM_BANDS,
+    SpectrumSnapshot, filter_clips,
 };
+use crate::notes_store::NotesStore;
 use crate::qr;
 use crate::settings::{
     AccentMode, AnimatedBackground, BackdropMaterial, CollapsedPillMode, EdgePosition,
@@ -15,6 +17,10 @@ use crate::shelf::MAX_SHELF_ITEMS;
 use crate::surface::{
     Canvas2d, ChromeSpec, GradientRoundedSpec, RadialGlowSpec, RoundedBounds, ThumbnailSpec,
     VectorIcon,
+};
+use crate::tasks::{
+    self, TaskRow, format_due_compact, now_unix_epoch_seconds, sorted_open_then_done_rows,
+    task_counts,
 };
 use crate::theme::{ShaderEffect, Theme};
 use crate::timer::FocusPhase;
@@ -31,6 +37,23 @@ pub struct PaintState<'a> {
     pub style_page: u32,
     pub style_theme_scroll_px: i32,
     pub timer_mode: u32,
+    pub media_lyrics_view: bool,
+    pub lyrics_plain_scroll: usize,
+    pub clipboard_filter: ClipboardFilterKind,
+    pub clipboard_search_focused: bool,
+    pub clipboard_search_query: &'a str,
+    pub plan_page: u32,
+    pub tasks_rows: &'a [TaskRow],
+    pub tasks_scroll: usize,
+    pub task_input: &'a str,
+    pub task_input_focused: bool,
+    pub task_due_preset: u8,
+    pub task_editing_line: Option<usize>,
+    pub task_status_msg: &'a str,
+    pub notes_store: &'a NotesStore,
+    pub selected_note_idx: usize,
+    pub note_editor_focused: bool,
+    pub note_status_msg: &'a str,
     pub tool_page: u32,
     pub calendar_offset_months: i32,
     pub shelf_app_picker_open: bool,
@@ -54,6 +77,9 @@ pub struct PaintState<'a> {
     pub focus_completed_sessions: u32,
     pub focus_remaining_seconds: u64,
     pub focus_running: bool,
+    pub water_seconds: u64,
+    pub water_running: bool,
+    pub water_due: bool,
     pub spark_cpu: &'a [u8],
     pub spark_gpu: &'a [u8],
     pub spark_net: &'a [u8],
@@ -1464,6 +1490,244 @@ fn paint_media_tab(
 ) {
     let settings = state.settings;
     let snaps = state.snapshots;
+    let live_pos = interpolated_position_ms(&snaps.media, state.now_ticks);
+
+    if state.media_lyrics_view {
+        draw_button(
+            canvas,
+            "< PLAYER",
+            MEDIA_LYR_BACK_BUTTON,
+            theme,
+            false,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            if settings.lyrics_enabled {
+                "LYRICS: ON"
+            } else {
+                "LYRICS: OFF"
+            },
+            MEDIA_LYR_ENABLE_BUTTON,
+            theme,
+            settings.lyrics_enabled,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            "-250ms",
+            MEDIA_LYR_OFFSET_DOWN_BUTTON,
+            theme,
+            false,
+            state.hover_pos,
+        );
+        draw_glass_card(canvas, 282.0, 92.0, 76.0, 26.0, 7.0, theme);
+        canvas.draw_caption_centered(
+            &format!("{:+}ms", settings.lyrics_offset_ms),
+            282,
+            92,
+            76,
+            26,
+            theme.text,
+        );
+        draw_button(
+            canvas,
+            "+250ms",
+            MEDIA_LYR_OFFSET_UP_BUTTON,
+            theme,
+            false,
+            state.hover_pos,
+        );
+        draw_icon_pill(
+            canvas,
+            VectorIcon::Refresh,
+            MEDIA_LYR_REFRESH_BUTTON,
+            theme,
+            false,
+            false,
+            state.hover_pos,
+        );
+
+        draw_glass_card(canvas, 20.0, 124.0, 456.0, 128.0, 11.0, theme);
+        let track_hdr = if snaps.media.title.is_empty() {
+            "No active track".to_owned()
+        } else if snaps.media.artist.is_empty() {
+            snaps.media.title.clone()
+        } else {
+            format!("{} — {}", snaps.media.title, snaps.media.artist)
+        };
+        canvas.draw_caption(&truncate_text(&track_hdr, 44), 30, 129, 320, theme.muted);
+        let sync_badge = match snaps.lyrics.status {
+            LyricsStatus::Ready if snaps.lyrics.is_synced => "SYNCED",
+            LyricsStatus::Ready if snaps.lyrics.instrumental => "INSTRUMENTAL",
+            LyricsStatus::Ready => "PLAIN",
+            LyricsStatus::Loading => "LOADING",
+            LyricsStatus::Disabled => "OFF",
+            LyricsStatus::Unavailable => "UNAVAILABLE",
+        };
+        canvas.draw_caption_centered(sync_badge, 376, 128, 92, 16, theme.accent);
+
+        match snaps.lyrics.status {
+            LyricsStatus::Disabled => {
+                canvas.draw_centered_text(
+                    "Lyrics lookup (lrclib.net) is off by default.",
+                    30,
+                    162,
+                    436,
+                    22,
+                    theme.text,
+                );
+                canvas.draw_caption_centered(
+                    "Toggle LYRICS: ON above or in Style > Options.",
+                    30,
+                    190,
+                    436,
+                    18,
+                    theme.muted,
+                );
+            }
+            LyricsStatus::Loading => {
+                canvas.draw_centered_text(
+                    "Fetching lyrics from lrclib.net...",
+                    30,
+                    174,
+                    436,
+                    24,
+                    theme.muted,
+                );
+            }
+            LyricsStatus::Unavailable => {
+                canvas.draw_centered_text(
+                    &truncate_text(&snaps.lyrics.status_note, 52),
+                    30,
+                    174,
+                    436,
+                    24,
+                    theme.muted,
+                );
+            }
+            LyricsStatus::Ready if snaps.lyrics.instrumental => {
+                canvas.draw_centered_text("Instrumental track", 30, 174, 436, 24, theme.accent);
+            }
+            LyricsStatus::Ready if snaps.lyrics.is_synced => {
+                let (cur_opt, cur_line, next_line) = lyrics::active_and_next_lines(
+                    &snaps.lyrics,
+                    live_pos,
+                    settings.lyrics_offset_ms,
+                );
+                if let Some(prev_idx) = cur_opt.and_then(|i| i.checked_sub(1))
+                    && let Some(prev) = snaps.lyrics.lines.get(prev_idx)
+                {
+                    canvas.draw_caption_centered(
+                        &truncate_text(&prev.text, 56),
+                        28,
+                        148,
+                        440,
+                        18,
+                        theme.muted,
+                    );
+                }
+                if let Some(cur) = cur_line {
+                    canvas.fill_rounded_rect_f(28.0, 171.0, 440.0, 28.0, 8.0, theme.accent, 0.22);
+                    canvas.draw_centered_text(
+                        &truncate_text(&cur.text, 48),
+                        34,
+                        173,
+                        428,
+                        24,
+                        theme.text,
+                    );
+                }
+                if let Some(next) = next_line {
+                    canvas.draw_caption_centered(
+                        &truncate_text(&next.text, 56),
+                        28,
+                        204,
+                        440,
+                        18,
+                        theme.muted,
+                    );
+                }
+                if let Some(n2) = cur_opt.and_then(|i| snaps.lyrics.lines.get(i + 2)) {
+                    canvas.draw_caption_centered(
+                        &truncate_text(&n2.text, 56),
+                        28,
+                        226,
+                        440,
+                        18,
+                        theme.muted,
+                    );
+                }
+            }
+            LyricsStatus::Ready => {
+                let max_scroll = snaps.lyrics.lines.len().saturating_sub(4);
+                let start = state.lyrics_plain_scroll.min(max_scroll);
+                for (row, line) in snaps.lyrics.lines.iter().skip(start).take(4).enumerate() {
+                    let y = 152 + row as i32 * 23;
+                    canvas.draw_text(
+                        &truncate_text(&line.text, 50),
+                        30,
+                        y,
+                        404,
+                        if row == 0 { theme.text } else { theme.muted },
+                        row == 0,
+                    );
+                }
+                draw_icon_pill(
+                    canvas,
+                    VectorIcon::ChevronLeft,
+                    MEDIA_LYR_SCROLL_UP_BUTTON,
+                    theme,
+                    false,
+                    false,
+                    state.hover_pos,
+                );
+                draw_icon_pill(
+                    canvas,
+                    VectorIcon::ChevronRight,
+                    MEDIA_LYR_SCROLL_DOWN_BUTTON,
+                    theme,
+                    false,
+                    false,
+                    state.hover_pos,
+                );
+            }
+        }
+
+        draw_icon_pill(
+            canvas,
+            VectorIcon::Prev,
+            ButtonRect::new(20, 258, 144, 28),
+            theme,
+            false,
+            false,
+            state.hover_pos,
+        );
+        let play_icon = match snaps.media.playback {
+            PlaybackState::Playing => VectorIcon::Pause,
+            _ => VectorIcon::Play,
+        };
+        draw_icon_pill(
+            canvas,
+            play_icon,
+            ButtonRect::new(176, 258, 144, 28),
+            theme,
+            true,
+            false,
+            state.hover_pos,
+        );
+        draw_icon_pill(
+            canvas,
+            VectorIcon::Next,
+            ButtonRect::new(332, 258, 144, 28),
+            theme,
+            false,
+            false,
+            state.hover_pos,
+        );
+        return;
+    }
+
     canvas.fill_radial_glow(53.0, 125.0, 56.0, 48.0, theme.accent, 0.22);
     if let Some(art) = snaps.media.art.as_ref() {
         canvas.draw_bgra_thumbnail(ThumbnailSpec {
@@ -1486,22 +1750,30 @@ fn paint_media_tab(
     draw_button(
         canvas,
         "AUTO",
-        ButtonRect::new(96, 92, 60, 26),
+        MEDIA_AUTO_BUTTON,
         theme,
         snaps.media.sources.len() <= 1,
         state.hover_pos,
     );
-    for (idx, src) in snaps.media.sources.iter().take(3).enumerate() {
-        let bx = 164 + idx as i32 * 106;
+    for (idx, src) in snaps.media.sources.iter().take(2).enumerate() {
+        let bx = 158 + idx as i32 * 92;
         draw_button(
             canvas,
-            &truncate_text(&src.label, 11),
-            ButtonRect::new(bx, 92, 100, 26),
+            &truncate_text(&src.label, 9),
+            ButtonRect::new(bx, 92, 86, 26),
             theme,
             src.aumid == snaps.media.source_id && snaps.media.sources.len() > 1,
             state.hover_pos,
         );
     }
+    draw_button(
+        canvas,
+        "LYRICS",
+        MEDIA_LYRICS_BUTTON,
+        theme,
+        settings.lyrics_enabled && snaps.lyrics.status == LyricsStatus::Ready,
+        state.hover_pos,
+    );
 
     let playback = match snaps.media.playback {
         PlaybackState::Playing => "Playing",
@@ -1531,7 +1803,6 @@ fn paint_media_tab(
         false,
     );
 
-    let live_pos = interpolated_position_ms(&snaps.media, state.now_ticks);
     let frac = timeline_fraction(live_pos, snaps.media.duration_ms);
     canvas.fill_rounded_rect_f(20.0, 166.0, 456.0, 5.0, 2.5, theme.card_rgb(), 0.95);
     let fill_w = 456.0 * frac;
@@ -1585,6 +1856,25 @@ fn paint_media_tab(
             true,
             state.hover_pos,
         );
+    } else if settings.lyrics_enabled && snaps.lyrics.status == LyricsStatus::Ready {
+        let (_, cur_line, _) =
+            lyrics::active_and_next_lines(&snaps.lyrics, live_pos, settings.lyrics_offset_ms);
+        if let Some(cur) = cur_line {
+            canvas.draw_caption(
+                &truncate_text(&format!("Lyrics: {}", cur.text), 60),
+                20,
+                268,
+                456,
+                theme.accent,
+            );
+            return;
+        }
+        let footer = if snaps.lyrics.instrumental {
+            "Instrumental track · Tap LYRICS for details".to_owned()
+        } else {
+            "Lyrics ready · Tap LYRICS to view".to_owned()
+        };
+        canvas.draw_caption(&footer, 20, 268, 456, theme.muted);
     } else {
         let src_name = if snaps.media.source_label.is_empty() {
             "Auto"
@@ -1801,9 +2091,9 @@ fn paint_clipboard_tab(
     draw_button(
         canvas,
         if snaps.clipboard.enabled {
-            strings.capture_on
+            "CAP: ON"
         } else {
-            strings.capture_off
+            "CAP: OFF"
         },
         CLIP_CAPTURE_BUTTON,
         theme,
@@ -1814,15 +2104,80 @@ fn paint_clipboard_tab(
         canvas,
         VectorIcon::ImageIcon,
         if snaps.clipboard.images_enabled {
-            "IMAGES ON"
+            "IMG: ON"
         } else {
-            "IMAGES OFF"
+            "IMG: OFF"
         },
         CLIP_IMAGES_BUTTON,
         theme,
         snaps.clipboard.images_enabled,
         state.hover_pos,
     );
+    canvas.fill_rounded_rect_f(
+        CLIP_SEARCH_BOX.x as f32,
+        CLIP_SEARCH_BOX.y as f32,
+        CLIP_SEARCH_BOX.width as f32,
+        CLIP_SEARCH_BOX.height as f32,
+        7.0,
+        theme.card_rgb(),
+        0.92,
+    );
+    canvas.draw_rounded_rect_f(
+        CLIP_SEARCH_BOX.x as f32,
+        CLIP_SEARCH_BOX.y as f32,
+        CLIP_SEARCH_BOX.width as f32,
+        CLIP_SEARCH_BOX.height as f32,
+        7.0,
+        if state.clipboard_search_focused {
+            1.4
+        } else {
+            1.0
+        },
+        if state.clipboard_search_focused {
+            theme.accent
+        } else {
+            theme.border_rgb()
+        },
+        if state.clipboard_search_focused {
+            0.95
+        } else {
+            0.45
+        },
+    );
+    canvas.draw_icon(VectorIcon::Search, 293.0, 104.0, 11.0, theme.muted, 0.9);
+    let search_txt = if state.clipboard_search_query.is_empty() {
+        if state.clipboard_search_focused {
+            "Type filter_".to_owned()
+        } else {
+            "Search clips".to_owned()
+        }
+    } else if state.clipboard_search_focused {
+        format!("{}_", state.clipboard_search_query)
+    } else {
+        state.clipboard_search_query.to_owned()
+    };
+    canvas.draw_caption(
+        &truncate_text(&search_txt, 16),
+        304,
+        96,
+        106,
+        if state.clipboard_search_query.is_empty() && !state.clipboard_search_focused {
+            theme.muted
+        } else {
+            theme.text
+        },
+    );
+    if !state.clipboard_search_query.is_empty() {
+        draw_icon_pill(
+            canvas,
+            VectorIcon::Close,
+            CLIP_SEARCH_CLEAR_BUTTON,
+            theme,
+            false,
+            false,
+            state.hover_pos,
+        );
+    }
     draw_icon_pill(
         canvas,
         VectorIcon::Trash,
@@ -1833,15 +2188,58 @@ fn paint_clipboard_tab(
         state.hover_pos,
     );
 
-    if let Some(pin) = snaps.clipboard.pinned.first() {
-        canvas.fill_rounded_rect_f(20.0, 126.0, 414.0, 22.0, 7.0, theme.card_rgb(), 0.72);
-        canvas.fill_rounded_rect_f(26.0, 130.0, 38.0, 14.0, 4.0, theme.accent, 0.22);
-        canvas.draw_caption_centered("TEXT", 26, 130, 38, 14, theme.accent);
-        canvas.draw_caption(&truncate_text(pin, 44), 70, 129, 356, theme.text);
+    for (kind, rect) in [
+        (ClipboardFilterKind::All, CLIP_FILTER_ALL_BUTTON),
+        (ClipboardFilterKind::Text, CLIP_FILTER_TEXT_BUTTON),
+        (ClipboardFilterKind::Images, CLIP_FILTER_IMAGES_BUTTON),
+        (ClipboardFilterKind::Pinned, CLIP_FILTER_PINNED_BUTTON),
+    ] {
+        draw_button(
+            canvas,
+            kind.label(),
+            rect,
+            theme,
+            state.clipboard_filter == kind,
+            state.hover_pos,
+        );
+    }
+
+    let filtered_pinned = filter_clips(&snaps.clipboard.pinned, state.clipboard_search_query);
+    let filtered_items = filter_clips(&snaps.clipboard.items, state.clipboard_search_query);
+    let show_pin = matches!(
+        state.clipboard_filter,
+        ClipboardFilterKind::All | ClipboardFilterKind::Pinned
+    ) && !filtered_pinned.is_empty();
+    let show_text = matches!(
+        state.clipboard_filter,
+        ClipboardFilterKind::All | ClipboardFilterKind::Text
+    );
+    let show_img = matches!(
+        state.clipboard_filter,
+        ClipboardFilterKind::All | ClipboardFilterKind::Images
+    );
+
+    let count_summary = format!(
+        "{} text · {} img · {} pin",
+        filtered_items.len(),
+        if show_img {
+            snaps.clipboard.images.len()
+        } else {
+            0
+        },
+        filtered_pinned.len()
+    );
+    canvas.draw_caption(&count_summary, 294, 122, 182, theme.muted);
+
+    if show_pin && let Some((_, pin)) = filtered_pinned.first() {
+        canvas.fill_rounded_rect_f(20.0, 146.0, 414.0, 22.0, 7.0, theme.card_rgb(), 0.72);
+        canvas.fill_rounded_rect_f(26.0, 150.0, 34.0, 14.0, 4.0, theme.accent, 0.22);
+        canvas.draw_caption_centered("PIN", 26, 150, 34, 14, theme.accent);
+        canvas.draw_caption(&truncate_text(pin, 44), 66, 149, 360, theme.text);
         draw_icon_pill(
             canvas,
             VectorIcon::Close,
-            ButtonRect::new(440, 126, 36, 22),
+            ButtonRect::new(440, 146, 36, 22),
             theme,
             false,
             false,
@@ -1849,11 +2247,18 @@ fn paint_clipboard_tab(
         );
     }
 
-    let list_top = if snaps.clipboard.pinned.is_empty() {
-        128
+    let list_top = if show_pin { 174 } else { 146 };
+    let visible_text = if show_text {
+        &filtered_items[..]
     } else {
-        156
+        &[][..]
     };
+    let visible_img = if show_img {
+        snaps.clipboard.images.first()
+    } else {
+        None
+    };
+
     if !snaps.clipboard.enabled {
         canvas.draw_text(
             strings.clipboard_off_msg,
@@ -1863,22 +2268,27 @@ fn paint_clipboard_tab(
             theme.muted,
             false,
         );
-    } else if snaps.clipboard.items.is_empty() && snaps.clipboard.images.is_empty() {
-        canvas.draw_text(
-            strings.clipboard_empty,
-            20,
-            list_top + 16,
-            456,
-            theme.muted,
-            false,
-        );
-    } else {
-        let text_limit = if snaps.clipboard.images.is_empty() {
-            4
+    } else if !show_pin && visible_text.is_empty() && visible_img.is_none() {
+        let empty_msg = if !state.clipboard_search_query.trim().is_empty() {
+            format!(
+                "No items match \"{}\".",
+                truncate_text(state.clipboard_search_query, 24)
+            )
+        } else if state.clipboard_filter == ClipboardFilterKind::Images {
+            if snaps.clipboard.images_enabled {
+                "No captured images yet.".to_owned()
+            } else {
+                "Image capture is off.".to_owned()
+            }
+        } else if state.clipboard_filter == ClipboardFilterKind::Pinned {
+            "No pinned items yet.".to_owned()
         } else {
-            2
+            strings.clipboard_empty.to_owned()
         };
-        for (vis_idx, item) in snaps.clipboard.items.iter().take(text_limit).enumerate() {
+        canvas.draw_text(&empty_msg, 20, list_top + 16, 456, theme.muted, false);
+    } else {
+        let text_limit = if visible_img.is_some() { 2 } else { 4 };
+        for (vis_idx, (_, item)) in visible_text.iter().take(text_limit).enumerate() {
             let row_y = list_top + vis_idx as i32 * 24;
             canvas.fill_rounded_rect_f(
                 20.0,
@@ -1919,23 +2329,44 @@ fn paint_clipboard_tab(
                 state.hover_pos,
             );
         }
-        if let Some(image) = snaps.clipboard.images.first() {
-            canvas.fill_rounded_rect_f(20.0, 212.0, 412.0, 46.0, 8.0, theme.card_rgb(), 0.50);
+        if let Some(image) = visible_img {
+            let img_y = if visible_text.is_empty() {
+                list_top
+            } else {
+                220
+            };
+            canvas.fill_rounded_rect_f(
+                20.0,
+                img_y as f32,
+                412.0,
+                44.0,
+                8.0,
+                theme.card_rgb(),
+                0.50,
+            );
             canvas.draw_bgra_thumbnail(ThumbnailSpec {
                 x: 24,
-                y: 217,
+                y: img_y + 4,
                 width: 56,
                 height: 36,
                 img_w: image.thumb_w,
                 img_h: image.thumb_h,
                 bgra_top_down: &image.thumb_bgra,
             });
-            canvas.fill_rounded_rect_f(88.0, 224.0, 48.0, 16.0, 4.0, theme.secondary, 0.24);
-            canvas.draw_caption_centered("IMAGE", 88, 224, 48, 16, theme.secondary);
+            canvas.fill_rounded_rect_f(
+                88.0,
+                (img_y + 12) as f32,
+                48.0,
+                16.0,
+                4.0,
+                theme.secondary,
+                0.24,
+            );
+            canvas.draw_caption_centered("IMAGE", 88, img_y + 12, 48, 16, theme.secondary);
             canvas.draw_text(
                 &format!("{}x{} · Click to copy image", image.width, image.height),
                 142,
-                223,
+                img_y + 11,
                 290,
                 theme.text,
                 false,
@@ -1943,7 +2374,7 @@ fn paint_clipboard_tab(
             draw_icon_pill(
                 canvas,
                 VectorIcon::Trash,
-                ButtonRect::new(440, 222, 36, 26),
+                ButtonRect::new(440, img_y + 9, 36, 26),
                 theme,
                 false,
                 false,
@@ -1952,7 +2383,7 @@ fn paint_clipboard_tab(
         }
     }
     canvas.draw_caption(
-        "Memory only · Pin survives Clear",
+        "Memory only · Excludes password managers",
         20,
         272,
         456,
@@ -1963,18 +2394,20 @@ fn paint_clipboard_tab(
 fn paint_timer_tab(canvas: &mut dyn Canvas2d, state: &PaintState<'_>, theme: Theme) {
     let countdown_selected = state.timer_mode == TIMER_MODE_COUNTDOWN;
     let stopwatch_selected = state.timer_mode == TIMER_MODE_STOPWATCH;
+    let pomodoro_selected = state.timer_mode == TIMER_MODE_POMODORO;
+    let water_selected = state.timer_mode == TIMER_MODE_WATER;
     draw_button(
         canvas,
-        "COUNTDOWN",
-        ButtonRect::new(20, 92, 144, 30),
+        "TIMER",
+        ButtonRect::new(20, 92, 108, 28),
         theme,
         countdown_selected,
         state.hover_pos,
     );
     draw_button(
         canvas,
-        "STOPWATCH",
-        ButtonRect::new(176, 92, 144, 30),
+        "WATCH",
+        ButtonRect::new(136, 92, 108, 28),
         theme,
         stopwatch_selected,
         state.hover_pos,
@@ -1982,9 +2415,17 @@ fn paint_timer_tab(canvas: &mut dyn Canvas2d, state: &PaintState<'_>, theme: The
     draw_button(
         canvas,
         "FOCUS",
-        ButtonRect::new(332, 92, 144, 30),
+        ButtonRect::new(252, 92, 108, 28),
         theme,
-        state.timer_mode == TIMER_MODE_POMODORO,
+        pomodoro_selected,
+        state.hover_pos,
+    );
+    draw_button(
+        canvas,
+        if state.water_due { "WATER!" } else { "WATER" },
+        ButtonRect::new(368, 92, 108, 28),
+        theme,
+        water_selected || state.water_due,
         state.hover_pos,
     );
 
@@ -2103,7 +2544,7 @@ fn paint_timer_tab(canvas: &mut dyn Canvas2d, state: &PaintState<'_>, theme: The
             laps.join("  ·  ")
         };
         canvas.draw_caption_centered(&truncate_text(&lap_line, 64), 20, 250, 456, 20, theme.muted);
-    } else {
+    } else if pomodoro_selected {
         let title = match state.focus_phase {
             FocusPhase::Focus => format!("FOCUS  {} / 4", state.focus_completed_sessions % 4 + 1),
             FocusPhase::Break if state.focus_completed_sessions.is_multiple_of(4) => {
@@ -2141,6 +2582,86 @@ fn paint_timer_tab(canvas: &mut dyn Canvas2d, state: &PaintState<'_>, theme: The
             state.focus_running,
             false,
             state.hover_pos,
+        );
+    } else {
+        let headline = if state.water_due {
+            "TIME TO HYDRATE".to_owned()
+        } else if !state.settings.water_reminder_enabled {
+            format!(
+                "OFF · {} MIN INTERVAL",
+                state.settings.water_interval_minutes
+            )
+        } else {
+            format_timer(state.water_seconds)
+        };
+        canvas.draw_centered_text(
+            &headline,
+            20,
+            128,
+            456,
+            30,
+            if state.water_due {
+                theme.accent
+            } else {
+                theme.text
+            },
+        );
+        draw_button(
+            canvas,
+            if state.settings.water_reminder_enabled {
+                "REMINDER: ON"
+            } else {
+                "REMINDER: OFF"
+            },
+            WATER_TOGGLE_BUTTON,
+            theme,
+            state.settings.water_reminder_enabled,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            &format!("EVERY: {}M", state.settings.water_interval_minutes),
+            WATER_INTERVAL_BUTTON,
+            theme,
+            false,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            "RESET",
+            WATER_RESET_BUTTON,
+            theme,
+            false,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            if state.water_due {
+                "DRANK WATER (DISMISS)"
+            } else if state.water_running {
+                "PAUSE REMINDER"
+            } else {
+                "START REMINDER"
+            },
+            WATER_PRIMARY_BUTTON,
+            theme,
+            state.water_due || state.water_running,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            "POSTPONE +10M",
+            WATER_SNOOZE_BUTTON,
+            theme,
+            false,
+            state.hover_pos,
+        );
+        canvas.draw_caption(
+            "Single-fire hydration reminder · Respects Focus & DND",
+            20,
+            258,
+            456,
+            theme.muted,
         );
     }
 }
@@ -2315,196 +2836,565 @@ fn paint_system_tab(canvas: &mut dyn Canvas2d, state: &PaintState<'_>, theme: Th
         BatteryStatus::NoBattery => (100, "AC POWER".to_owned(), "External Supply", theme.success),
         BatteryStatus::Unavailable => (0, "BAT  --".to_owned(), "Unavailable", theme.muted),
     };
-    draw_glass_card(canvas, 330.0, 184.0, 146.0, 92.0, 11.0, theme);
+    draw_glass_card(canvas, 330.0, 184.0, 146.0, 74.0, 11.0, theme);
     canvas.draw_icon(VectorIcon::ModeBattery, 344.0, 203.0, 15.0, bat_col, 1.0);
     canvas.draw_text(&bat_txt, 358, 194, 110, theme.text, true);
     canvas.draw_caption(bat_sub, 340, 214, 126, theme.muted);
-    canvas.fill_rounded_rect(340, 242, 126, 12, 6.0, theme.background);
+    canvas.fill_rounded_rect(340, 236, 126, 12, 6.0, theme.background);
     let bat_w = ((126 * bat_pct as i32) / 100).max(if bat_pct > 0 { 8 } else { 0 });
     if bat_w > 0 {
-        canvas.fill_rounded_rect(340, 242, bat_w, 12, 6.0, bat_col);
-        canvas.fill_circle(340.0 + bat_w as f32, 248.0, 4.5, 0xFFFFFF);
+        canvas.fill_rounded_rect(340, 236, bat_w, 12, 6.0, bat_col);
+        canvas.fill_circle(340.0 + bat_w as f32, 242.0, 4.5, 0xFFFFFF);
     }
+
+    let footer = if state.settings.agents_enabled {
+        if snaps.agents.entries.is_empty() {
+            "Coding Agents: None detected (~/.claude, ~/.codex)".to_owned()
+        } else {
+            let summary: Vec<String> = snaps
+                .agents
+                .entries
+                .iter()
+                .map(|a| format!("{}: {:?} ({})", a.name, a.status, a.age_label))
+                .collect();
+            format!("Agents: {}", summary.join(" · "))
+        }
+    } else {
+        let priv_txt = if snaps.privacy.camera_active || snaps.privacy.microphone_active {
+            "Privacy: Mic/Cam Active"
+        } else {
+            "Privacy: Idle · Enable Agents in Style > Options"
+        };
+        priv_txt.to_owned()
+    };
+    canvas.draw_caption(
+        &truncate_text(&footer, 62),
+        20,
+        266,
+        456,
+        if snaps.privacy.camera_active || snaps.privacy.microphone_active {
+            theme.warning
+        } else {
+            theme.muted
+        },
+    );
 }
 
 fn paint_plan_tab(canvas: &mut dyn Canvas2d, state: &PaintState<'_>, theme: Theme) {
     let settings = state.settings;
     let snaps = state.snapshots;
     let now = calendar::current_local_datetime();
-    let total_months = now.year * 12 + (now.month as i32 - 1) + state.calendar_offset_months;
-    let view_year = total_months.div_euclid(12);
-    let view_month = (total_months.rem_euclid(12) + 1) as u8;
-    let empty_task_days = std::collections::HashSet::new();
-    let grid = calendar::month_grid(
-        view_year,
-        view_month,
-        (now.year, now.month, now.day),
-        settings.first_day_monday,
-        &empty_task_days,
-    );
+    let now_epoch = now_unix_epoch_seconds();
+    let counts = task_counts(state.tasks_rows, now_epoch);
 
-    canvas.fill_rounded_rect_f(16.0, 88.0, 216.0, 198.0, 12.0, theme.card_rgb(), 0.55);
-    draw_icon_pill(
-        canvas,
-        VectorIcon::ChevronLeft,
-        CAL_PREV_BUTTON,
-        theme,
-        false,
-        false,
-        state.hover_pos,
-    );
-    canvas.draw_centered_text(
-        &format!("{} {}", calendar::month_full_name(view_month), view_year),
-        52,
-        92,
-        142,
-        22,
-        theme.text,
-    );
-    draw_icon_pill(
-        canvas,
-        VectorIcon::ChevronRight,
-        CAL_NEXT_BUTTON,
-        theme,
-        false,
-        false,
-        state.hover_pos,
-    );
-
-    for (col, label) in calendar::weekday_headers(settings.first_day_monday)
-        .iter()
-        .enumerate()
-    {
-        canvas.draw_caption_centered(label, 20 + col as i32 * 29, 122, 28, 16, theme.muted);
-    }
-    for (idx, cell) in grid.iter().enumerate() {
-        let col = (idx % 7) as i32;
-        let row = (idx / 7) as i32;
-        let cx = 20 + col * 29;
-        let cy = 142 + row * 23;
-        if cell.is_today {
-            canvas.fill_rounded_rect(cx, cy, 26, 20, 6.0, theme.accent);
-        }
-        let fg = if cell.is_today {
-            Theme::contrast_fg(theme.accent)
-        } else if cell.in_month {
-            theme.text
-        } else {
-            theme.muted
-        };
-        canvas.draw_centered_text(&cell.day.to_string(), cx, cy, 26, 20, fg);
-    }
-
-    draw_glass_card(canvas, 240.0, 88.0, 236.0, 198.0, 12.0, theme);
-    canvas.draw_icon(
-        VectorIcon::ModeWeather,
-        256.0,
-        104.0,
-        16.5,
-        theme.accent,
-        1.0,
-    );
-    canvas.draw_text("Time & Weather", 271, 94, 158, theme.accent, true);
     draw_button(
         canvas,
-        if settings.weather_fahrenheit {
-            "F"
-        } else {
-            "C"
-        },
-        PLAN_WEATHER_UNIT_BUTTON,
+        "CALENDAR",
+        PLAN_CALENDAR_BUTTON,
         theme,
-        false,
+        state.plan_page == PLAN_PAGE_CALENDAR,
+        state.hover_pos,
+    );
+    let tasks_tab_label = if counts.overdue > 0 {
+        format!("TASKS ({} · {}!)", counts.open, counts.overdue)
+    } else {
+        format!("TASKS ({})", counts.open)
+    };
+    draw_button(
+        canvas,
+        &tasks_tab_label,
+        PLAN_TASKS_BUTTON,
+        theme,
+        state.plan_page == PLAN_PAGE_TASKS,
+        state.hover_pos,
+    );
+    draw_button(
+        canvas,
+        &format!("NOTES ({})", state.notes_store.notes.len()),
+        PLAN_NOTES_BUTTON,
+        theme,
+        state.plan_page == PLAN_PAGE_NOTES,
         state.hover_pos,
     );
 
-    let clock_str = calendar::format_clock(now, settings.clock_24h, false);
-    let date_str = calendar::format_short_date(now);
-    canvas.draw_text(
-        &format!("{clock_str}  ·  {date_str}"),
-        248,
-        124,
-        220,
-        theme.text,
-        true,
-    );
+    if state.plan_page == PLAN_PAGE_CALENDAR {
+        let total_months = now.year * 12 + (now.month as i32 - 1) + state.calendar_offset_months;
+        let view_year = total_months.div_euclid(12);
+        let view_month = (total_months.rem_euclid(12) + 1) as u8;
+        let task_days =
+            tasks::local_task_days_in_month(state.tasks_rows, view_year, view_month, now);
+        let grid = calendar::month_grid(
+            view_year,
+            view_month,
+            (now.year, now.month, now.day),
+            settings.first_day_monday,
+            &task_days,
+        );
 
-    if !settings.weather_enabled {
-        canvas.draw_caption(
-            "Weather is off by default (opt-in).",
-            248,
-            148,
-            220,
-            theme.muted,
-        );
-        draw_button(
+        canvas.fill_rounded_rect_f(16.0, 118.0, 216.0, 168.0, 12.0, theme.card_rgb(), 0.55);
+        draw_icon_pill(
             canvas,
-            "ENABLE WEATHER",
-            PLAN_WEATHER_TOGGLE_BUTTON,
-            theme,
-            true,
-            state.hover_pos,
-        );
-    } else {
-        match snaps.weather.status {
-            WeatherStatus::Ready => {
-                let temp =
-                    weather::format_temperature(snaps.weather.temp_c, settings.weather_fahrenheit);
-                let feels = weather::format_temperature(
-                    snaps.weather.feels_like_c,
-                    settings.weather_fahrenheit,
-                );
-                canvas.draw_text(
-                    &format!("{temp}  ·  {}", snaps.weather.condition),
-                    248,
-                    154,
-                    220,
-                    theme.accent,
-                    true,
-                );
-                canvas.draw_caption(
-                    &format!(
-                        "Feels {feels}  ·  Hum {}%  ·  {:.0} km/h",
-                        snaps.weather.humidity_pct, snaps.weather.wind_kmh
-                    ),
-                    248,
-                    182,
-                    220,
-                    theme.muted,
-                );
-            }
-            WeatherStatus::Loading => {
-                canvas.draw_text("Updating forecast...", 248, 160, 220, theme.muted, false)
-            }
-            WeatherStatus::NeedsCity => {
-                canvas.draw_text("Pick a city below", 248, 160, 220, theme.muted, false)
-            }
-            WeatherStatus::Unavailable | WeatherStatus::Disabled => {
-                canvas.draw_text("Weather unavailable", 248, 160, 220, theme.warning, false)
-            }
-        }
-        let city_lbl = if settings.weather_city.trim().is_empty() {
-            "SET CITY".to_owned()
-        } else {
-            truncate_text(&settings.weather_city, 16)
-        };
-        draw_button(
-            canvas,
-            &city_lbl,
-            PLAN_WEATHER_CITY_BUTTON,
+            VectorIcon::ChevronLeft,
+            CAL_PREV_BUTTON,
             theme,
             false,
+            false,
             state.hover_pos,
+        );
+        canvas.draw_centered_text(
+            &format!("{} {}", calendar::month_short_name(view_month), view_year),
+            52,
+            122,
+            142,
+            20,
+            theme.text,
         );
         draw_icon_pill(
             canvas,
-            VectorIcon::Refresh,
-            PLAN_WEATHER_REFRESH_BUTTON,
+            VectorIcon::ChevronRight,
+            CAL_NEXT_BUTTON,
             theme,
             false,
             false,
             state.hover_pos,
         );
+
+        for (col, label) in calendar::weekday_headers(settings.first_day_monday)
+            .iter()
+            .enumerate()
+        {
+            canvas.draw_caption_centered(label, 20 + col as i32 * 29, 145, 28, 15, theme.muted);
+        }
+        for (idx, cell) in grid.iter().enumerate() {
+            let col = (idx % 7) as i32;
+            let row = (idx / 7) as i32;
+            let cx = 20 + col * 29;
+            let cy = 162 + row * 20;
+            if cell.is_today {
+                canvas.fill_rounded_rect(cx, cy, 26, 18, 6.0, theme.accent);
+            }
+            let fg = if cell.is_today {
+                Theme::contrast_fg(theme.accent)
+            } else if cell.in_month {
+                theme.text
+            } else {
+                theme.muted
+            };
+            canvas.draw_centered_text(&cell.day.to_string(), cx, cy, 26, 18, fg);
+            if cell.has_task {
+                canvas.fill_circle(
+                    cx as f32 + 13.0,
+                    cy as f32 + 16.5,
+                    2.0,
+                    if cell.is_today {
+                        Theme::contrast_fg(theme.accent)
+                    } else {
+                        theme.accent
+                    },
+                );
+            }
+        }
+
+        draw_glass_card(canvas, 240.0, 118.0, 236.0, 168.0, 12.0, theme);
+        canvas.draw_icon(
+            VectorIcon::ModeWeather,
+            256.0,
+            132.0,
+            15.5,
+            theme.accent,
+            1.0,
+        );
+        canvas.draw_text("Time & Weather", 271, 122, 158, theme.accent, true);
+        draw_button(
+            canvas,
+            if settings.weather_fahrenheit {
+                "F"
+            } else {
+                "C"
+            },
+            PLAN_WEATHER_UNIT_BUTTON,
+            theme,
+            false,
+            state.hover_pos,
+        );
+
+        let clock_str = calendar::format_clock(now, settings.clock_24h, false);
+        let date_str = calendar::format_short_date(now);
+        canvas.draw_text(
+            &format!("{clock_str}  ·  {date_str}"),
+            248,
+            148,
+            220,
+            theme.text,
+            true,
+        );
+
+        if !settings.weather_enabled {
+            canvas.draw_caption(
+                "Weather is off by default (opt-in).",
+                248,
+                168,
+                220,
+                theme.muted,
+            );
+            draw_button(
+                canvas,
+                "ENABLE WEATHER",
+                PLAN_WEATHER_TOGGLE_BUTTON,
+                theme,
+                true,
+                state.hover_pos,
+            );
+        } else {
+            match snaps.weather.status {
+                WeatherStatus::Ready => {
+                    let temp = weather::format_temperature(
+                        snaps.weather.temp_c,
+                        settings.weather_fahrenheit,
+                    );
+                    let feels = weather::format_temperature(
+                        snaps.weather.feels_like_c,
+                        settings.weather_fahrenheit,
+                    );
+                    canvas.draw_text(
+                        &format!("{temp}  ·  {}", snaps.weather.condition),
+                        248,
+                        172,
+                        220,
+                        theme.accent,
+                        true,
+                    );
+                    canvas.draw_caption(
+                        &format!(
+                            "Feels {feels}  ·  Hum {}%  ·  {:.0} km/h",
+                            snaps.weather.humidity_pct, snaps.weather.wind_kmh
+                        ),
+                        248,
+                        196,
+                        220,
+                        theme.muted,
+                    );
+                }
+                WeatherStatus::Loading => {
+                    canvas.draw_text("Updating forecast...", 248, 178, 220, theme.muted, false)
+                }
+                WeatherStatus::NeedsCity => {
+                    canvas.draw_text("Pick a city below", 248, 178, 220, theme.muted, false)
+                }
+                WeatherStatus::Unavailable | WeatherStatus::Disabled => {
+                    canvas.draw_text("Weather unavailable", 248, 178, 220, theme.warning, false)
+                }
+            }
+            let city_lbl = if settings.weather_city.trim().is_empty() {
+                "SET CITY".to_owned()
+            } else {
+                truncate_text(&settings.weather_city, 16)
+            };
+            draw_button(
+                canvas,
+                &city_lbl,
+                PLAN_WEATHER_CITY_BUTTON,
+                theme,
+                false,
+                state.hover_pos,
+            );
+            draw_icon_pill(
+                canvas,
+                VectorIcon::Refresh,
+                PLAN_WEATHER_REFRESH_BUTTON,
+                theme,
+                false,
+                false,
+                state.hover_pos,
+            );
+        }
+        draw_button(
+            canvas,
+            &format!("{} OPEN · {} OVERDUE", counts.open, counts.overdue),
+            PLAN_SUMMARY_TASKS_BUTTON,
+            theme,
+            counts.overdue > 0,
+            state.hover_pos,
+        );
+        return;
+    }
+
+    if state.plan_page == PLAN_PAGE_TASKS {
+        canvas.fill_rounded_rect_f(
+            TASK_INPUT_BOX.x as f32,
+            TASK_INPUT_BOX.y as f32,
+            TASK_INPUT_BOX.width as f32,
+            TASK_INPUT_BOX.height as f32,
+            7.0,
+            theme.card_rgb(),
+            0.92,
+        );
+        canvas.draw_rounded_rect_f(
+            TASK_INPUT_BOX.x as f32,
+            TASK_INPUT_BOX.y as f32,
+            TASK_INPUT_BOX.width as f32,
+            TASK_INPUT_BOX.height as f32,
+            7.0,
+            if state.task_input_focused { 1.4 } else { 1.0 },
+            if state.task_input_focused {
+                theme.accent
+            } else {
+                theme.border_rgb()
+            },
+            if state.task_input_focused { 0.95 } else { 0.45 },
+        );
+        let input_disp = if state.task_input.is_empty() {
+            if state.task_input_focused {
+                "Type task title_".to_owned()
+            } else {
+                "+ Add task (click to type)".to_owned()
+            }
+        } else if state.task_input_focused {
+            format!("{}_", state.task_input)
+        } else {
+            state.task_input.to_owned()
+        };
+        canvas.draw_caption(
+            &truncate_text(&input_disp, 26),
+            28,
+            122,
+            196,
+            if state.task_input.is_empty() && !state.task_input_focused {
+                theme.muted
+            } else {
+                theme.text
+            },
+        );
+        let due_lbl = match state.task_due_preset {
+            1 => "DUE: +15M",
+            2 => "DUE: +1H",
+            3 => "DUE: +1D",
+            _ => "NO DUE",
+        };
+        draw_button(
+            canvas,
+            due_lbl,
+            TASK_DUE_PRESET_BUTTON,
+            theme,
+            state.task_due_preset > 0,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            if state.task_editing_line.is_some() {
+                "SAVE"
+            } else {
+                "ADD"
+            },
+            TASK_ADD_SAVE_BUTTON,
+            theme,
+            !state.task_input.trim().is_empty(),
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            "CLR DONE",
+            TASK_CLEAR_DONE_BUTTON,
+            theme,
+            false,
+            state.hover_pos,
+        );
+
+        let ordered = sorted_open_then_done_rows(state.tasks_rows);
+        if ordered.is_empty() {
+            canvas.draw_centered_text(
+                "No tasks yet — click input above to add a task.",
+                20,
+                182,
+                456,
+                24,
+                theme.muted,
+            );
+        } else {
+            let max_s = ordered.len().saturating_sub(4);
+            let start = state.tasks_scroll.min(max_s);
+            for (idx, row) in ordered.iter().skip(start).take(4).enumerate() {
+                let ry = 150 + idx as i32 * 28;
+                draw_button(
+                    canvas,
+                    if row.completed { "x" } else { "" },
+                    ButtonRect::new(20, ry, 24, 24),
+                    theme,
+                    row.completed,
+                    state.hover_pos,
+                );
+                let row_editing = state.task_editing_line == Some(row.line_index);
+                canvas.fill_rounded_rect_f(
+                    48.0,
+                    ry as f32,
+                    290.0,
+                    24.0,
+                    6.0,
+                    theme.card_rgb(),
+                    if row_editing { 0.85 } else { 0.52 },
+                );
+                let due_badge = row
+                    .due_epoch_seconds
+                    .filter(|_| !row.completed)
+                    .map(|e| format_due_compact(e, now_epoch));
+                let title_fg = if row.completed {
+                    theme.muted
+                } else {
+                    theme.text
+                };
+                canvas.draw_caption(
+                    &truncate_text(&row.title, if due_badge.is_some() { 26 } else { 36 }),
+                    56,
+                    ry + 4,
+                    210,
+                    title_fg,
+                );
+                if let Some(badge) = due_badge {
+                    let is_late = row.due_epoch_seconds.is_some_and(|e| e < now_epoch);
+                    canvas.draw_caption_centered(
+                        &badge,
+                        270,
+                        ry + 3,
+                        64,
+                        18,
+                        if is_late { theme.warning } else { theme.accent },
+                    );
+                }
+                draw_button(
+                    canvas,
+                    "+15M",
+                    ButtonRect::new(342, ry, 44, 24),
+                    theme,
+                    false,
+                    state.hover_pos,
+                );
+                draw_button(
+                    canvas,
+                    "EDIT",
+                    ButtonRect::new(390, ry, 42, 24),
+                    theme,
+                    row_editing,
+                    state.hover_pos,
+                );
+                draw_icon_pill(
+                    canvas,
+                    VectorIcon::Trash,
+                    ButtonRect::new(436, ry, 40, 24),
+                    theme,
+                    false,
+                    false,
+                    state.hover_pos,
+                );
+            }
+        }
+        let footer = if !state.task_status_msg.is_empty() {
+            state.task_status_msg.to_owned()
+        } else {
+            format!(
+                "{} open · {} upcoming · {} overdue · tasks.txt",
+                counts.open, counts.upcoming, counts.overdue
+            )
+        };
+        canvas.draw_caption(&truncate_text(&footer, 56), 20, 268, 456, theme.muted);
+        return;
+    }
+
+    // PLAN_PAGE_NOTES
+    canvas.fill_rounded_rect_f(20.0, 118.0, 140.0, 140.0, 9.0, theme.card_rgb(), 0.55);
+    for (idx, note) in state.notes_store.notes.iter().take(5).enumerate() {
+        let ny = 122 + idx as i32 * 27;
+        draw_button(
+            canvas,
+            &truncate_text(&note.title, 15),
+            ButtonRect::new(24, ny, 132, 24),
+            theme,
+            idx == state.selected_note_idx,
+            state.hover_pos,
+        );
+    }
+    if state.notes_store.notes.is_empty() {
+        canvas.draw_caption_centered("No notes", 24, 174, 132, 20, theme.muted);
+    }
+    draw_button(
+        canvas,
+        "+ NEW",
+        NOTE_NEW_BUTTON,
+        theme,
+        true,
+        state.hover_pos,
+    );
+    draw_button(
+        canvas,
+        "DEL",
+        NOTE_DEL_BUTTON,
+        theme,
+        false,
+        state.hover_pos,
+    );
+
+    canvas.fill_rounded_rect_f(
+        NOTE_EDITOR_BOX.x as f32,
+        NOTE_EDITOR_BOX.y as f32,
+        NOTE_EDITOR_BOX.width as f32,
+        NOTE_EDITOR_BOX.height as f32,
+        9.0,
+        theme.card_rgb(),
+        0.72,
+    );
+    canvas.draw_rounded_rect_f(
+        NOTE_EDITOR_BOX.x as f32,
+        NOTE_EDITOR_BOX.y as f32,
+        NOTE_EDITOR_BOX.width as f32,
+        NOTE_EDITOR_BOX.height as f32,
+        9.0,
+        if state.note_editor_focused { 1.4 } else { 1.0 },
+        if state.note_editor_focused {
+            theme.accent
+        } else {
+            theme.border_rgb()
+        },
+        if state.note_editor_focused {
+            0.95
+        } else {
+            0.45
+        },
+    );
+    if let Some(note) = state.notes_store.notes.get(state.selected_note_idx) {
+        canvas.draw_text(
+            &truncate_text(&note.title, 30),
+            178,
+            124,
+            288,
+            theme.accent,
+            true,
+        );
+        let mut cursor_y = 148;
+        let display_body = if state.note_editor_focused {
+            format!("{}_", note.body)
+        } else {
+            note.body.clone()
+        };
+        for line in display_body.lines().take(5) {
+            canvas.draw_caption(&truncate_text(line, 40), 178, cursor_y, 288, theme.text);
+            cursor_y += 20;
+        }
+        let used_chars = note.body.encode_utf16().count();
+        let footer = if !state.note_status_msg.is_empty() {
+            state.note_status_msg.to_owned()
+        } else {
+            format!("{used_chars}/4096 chars · notes.txt")
+        };
+        canvas.draw_caption(&truncate_text(&footer, 44), 168, 268, 308, theme.muted);
+    } else {
+        canvas.draw_centered_text(
+            "Click box or + NEW to create a local note.",
+            176,
+            172,
+            292,
+            24,
+            theme.muted,
+        );
+        canvas.draw_caption("Stored locally in notes.txt", 168, 268, 308, theme.muted);
     }
 }
 
@@ -3114,6 +4004,42 @@ fn paint_settings_tab(
             settings.weather_enabled,
             state.hover_pos,
         );
+        draw_button(
+            canvas,
+            if settings.lyrics_enabled {
+                "LYRICS: ON"
+            } else {
+                "LYRICS: OFF"
+            },
+            STYLE_LYRICS_BUTTON,
+            theme,
+            settings.lyrics_enabled,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            if settings.water_reminder_enabled {
+                "WATER: ON"
+            } else {
+                "WATER: OFF"
+            },
+            STYLE_WATER_BUTTON,
+            theme,
+            settings.water_reminder_enabled,
+            state.hover_pos,
+        );
+        draw_button(
+            canvas,
+            if settings.agents_enabled {
+                "AGENTS: ON"
+            } else {
+                "AGENTS: OFF"
+            },
+            STYLE_AGENTS_BUTTON,
+            theme,
+            settings.agents_enabled,
+            state.hover_pos,
+        );
     } else if page == STYLE_PAGE_PREFS {
         draw_button(
             canvas,
@@ -3345,11 +4271,13 @@ mod tests {
         TIMER_MODE_COUNTDOWN, TIMER_MODE_POMODORO, TIMER_MODE_STOPWATCH, TOOL_COLOR, TOOL_QR,
         TOOL_SHOT_OCR,
     };
-    use crate::models::{ExpandedSnapshots, LookupSnapshot, MediaSnapshot};
+    use crate::models::{ClipboardFilterKind, ExpandedSnapshots, LookupSnapshot, MediaSnapshot};
+    use crate::notes_store::NotesStore;
     use crate::settings::{CollapsedPillMode, Settings};
     use crate::surface::{
         Canvas2d, GradientRoundedSpec, RadialGlowSpec, RoundedBounds, ThumbnailSpec, VectorIcon,
     };
+    use crate::tasks::parse_checklist_rows;
     use crate::timer::FocusPhase;
 
     #[derive(Default)]
@@ -3451,6 +4379,7 @@ mod tests {
         snaps.system.gpu_percent = Some(14);
         snaps.system.memory_percent = Some(51);
 
+        let empty_notes = NotesStore::default();
         for mode in [
             CollapsedPillMode::ClockMedia,
             CollapsedPillMode::Telemetry,
@@ -3469,6 +4398,23 @@ mod tests {
                 style_page: STYLE_PAGE_COLORS,
                 style_theme_scroll_px: 0,
                 timer_mode: TIMER_MODE_COUNTDOWN,
+                media_lyrics_view: false,
+                lyrics_plain_scroll: 0,
+                clipboard_filter: ClipboardFilterKind::All,
+                clipboard_search_focused: false,
+                clipboard_search_query: "",
+                plan_page: crate::layout::PLAN_PAGE_CALENDAR,
+                tasks_rows: &[],
+                tasks_scroll: 0,
+                task_input: "",
+                task_input_focused: false,
+                task_due_preset: 1,
+                task_editing_line: None,
+                task_status_msg: "",
+                notes_store: &empty_notes,
+                selected_note_idx: 0,
+                note_editor_focused: false,
+                note_status_msg: "",
                 tool_page: TOOL_QR,
                 calendar_offset_months: 0,
                 shelf_app_picker_open: false,
@@ -3492,6 +4438,9 @@ mod tests {
                 focus_completed_sessions: 0,
                 focus_remaining_seconds: 1500,
                 focus_running: false,
+                water_seconds: 3600,
+                water_running: false,
+                water_due: false,
                 spark_cpu: &[10, 20, 30],
                 spark_gpu: &[5, 15],
                 spark_net: &[12, 40],
@@ -3531,9 +4480,14 @@ mod tests {
                 (STYLE_PAGE_COLORS, TIMER_MODE_COUNTDOWN, TOOL_COLOR),
                 (STYLE_PAGE_OPTIONS, TIMER_MODE_STOPWATCH, TOOL_SHOT_OCR),
                 (STYLE_PAGE_PREFS, TIMER_MODE_POMODORO, TOOL_QR),
-                (STYLE_PAGE_SHELL, TIMER_MODE_COUNTDOWN, TOOL_QR),
+                (STYLE_PAGE_SHELL, crate::layout::TIMER_MODE_WATER, TOOL_QR),
             ] {
                 let mut canvas = MockCanvas::default();
+                let plan_page = match style_page {
+                    STYLE_PAGE_OPTIONS => crate::layout::PLAN_PAGE_TASKS,
+                    STYLE_PAGE_PREFS => crate::layout::PLAN_PAGE_NOTES,
+                    _ => crate::layout::PLAN_PAGE_CALENDAR,
+                };
                 let state = PaintState {
                     settings: &settings,
                     snapshots: &snaps,
@@ -3543,6 +4497,23 @@ mod tests {
                     style_page,
                     style_theme_scroll_px: 0,
                     timer_mode,
+                    media_lyrics_view: style_page == STYLE_PAGE_OPTIONS,
+                    lyrics_plain_scroll: 0,
+                    clipboard_filter: ClipboardFilterKind::All,
+                    clipboard_search_focused: false,
+                    clipboard_search_query: "",
+                    plan_page,
+                    tasks_rows: &[],
+                    tasks_scroll: 0,
+                    task_input: "",
+                    task_input_focused: false,
+                    task_due_preset: 1,
+                    task_editing_line: None,
+                    task_status_msg: "",
+                    notes_store: &empty_notes,
+                    selected_note_idx: 0,
+                    note_editor_focused: false,
+                    note_status_msg: "",
                     tool_page,
                     calendar_offset_months: 0,
                     shelf_app_picker_open: false,
@@ -3566,6 +4537,9 @@ mod tests {
                     focus_completed_sessions: 0,
                     focus_remaining_seconds: 1500,
                     focus_running: false,
+                    water_seconds: 3600,
+                    water_running: false,
+                    water_due: style_page == STYLE_PAGE_SHELL,
                     spark_cpu: &[10, 22],
                     spark_gpu: &[14, 18],
                     spark_net: &[8, 12],
@@ -3603,6 +4577,14 @@ mod tests {
                 body: "Call at 7pm".into(),
             }),
         };
+        let sample_notes = NotesStore {
+            notes: vec![crate::notes_store::NoteDocument {
+                title: "Standup".to_owned(),
+                body: "Review PRs".to_owned(),
+            }],
+            load_error: false,
+        };
+        let sample_tasks = parse_checklist_rows("- [ ] @2026-12-17T09:30Z | Ship preview\n");
         let notif_state = PaintState {
             settings: &settings,
             snapshots: &snaps,
@@ -3612,6 +4594,23 @@ mod tests {
             style_page: STYLE_PAGE_SHELL,
             style_theme_scroll_px: 0,
             timer_mode: TIMER_MODE_COUNTDOWN,
+            media_lyrics_view: false,
+            lyrics_plain_scroll: 0,
+            clipboard_filter: ClipboardFilterKind::All,
+            clipboard_search_focused: false,
+            clipboard_search_query: "",
+            plan_page: crate::layout::PLAN_PAGE_CALENDAR,
+            tasks_rows: &sample_tasks,
+            tasks_scroll: 0,
+            task_input: "",
+            task_input_focused: false,
+            task_due_preset: 1,
+            task_editing_line: None,
+            task_status_msg: "",
+            notes_store: &sample_notes,
+            selected_note_idx: 0,
+            note_editor_focused: false,
+            note_status_msg: "",
             tool_page: TOOL_COLOR,
             calendar_offset_months: 0,
             shelf_app_picker_open: false,
@@ -3635,6 +4634,9 @@ mod tests {
             focus_completed_sessions: 0,
             focus_remaining_seconds: 1500,
             focus_running: false,
+            water_seconds: 3600,
+            water_running: false,
+            water_due: false,
             spark_cpu: &[10],
             spark_gpu: &[10],
             spark_net: &[10],

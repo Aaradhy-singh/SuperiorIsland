@@ -175,20 +175,16 @@ fn save_active_text() -> bool {
     match result {
         Ok(()) => {
             let mut reminder_refresh_failed = false;
-            if ACTIVE_TAB.load(Ordering::SeqCst) {
-                let owner = HWND(TASKS_OWNER.load(Ordering::SeqCst) as *mut c_void);
-                if !owner.0.is_null()
-                    && let Err(error) =
-                        unsafe { PostMessageW(owner, WM_TASKS_CHANGED, WPARAM(0), LPARAM(0)) }
-                {
-                    eprintln!(
-                        "Could not refresh task reminders after saving the checklist: {error}"
-                    );
-                    reminder_refresh_failed = true;
-                }
+            let owner = HWND(TASKS_OWNER.load(Ordering::SeqCst) as *mut c_void);
+            if !owner.0.is_null()
+                && let Err(error) =
+                    unsafe { PostMessageW(owner, WM_TASKS_CHANGED, WPARAM(0), LPARAM(0)) }
+            {
+                eprintln!("Could not refresh notes/tasks state after saving: {error}");
+                reminder_refresh_failed = true;
             }
             let message = if reminder_refresh_failed {
-                "Tasks saved; restart the app to refresh reminders."
+                "Saved; restart the app to refresh reminders."
             } else if ACTIVE_TAB.load(Ordering::SeqCst) {
                 "Tasks saved locally."
             } else {

@@ -7,12 +7,15 @@ pub mod controls;
 pub mod instance;
 pub mod launcher;
 pub mod lookup;
+pub mod lyrics;
 pub mod media;
 pub mod notifications;
 #[cfg(target_os = "macos")]
 pub mod shell;
 pub mod system;
 pub mod tools;
+#[cfg(target_os = "macos")]
+pub mod tray;
 pub mod weather;
 
 use std::path::Path;
@@ -67,6 +70,11 @@ pub fn handle_cli_args(args: &[String]) -> bool {
         println!("Brightness: {:?}", brightness::poll_macos_brightness());
         println!("Controls: {:?}", controls::poll_controls_snapshot(false));
         println!("DND: {:?}", controls::poll_dnd_status());
+        println!(
+            "Agents (passive metadata): {:?}",
+            superior_core::agents::sample_local_agents(true)
+        );
+        println!("Lyrics cache dir: {}", lyrics::cache_dir().display());
         println!(
             "Notifications (OS API): {:?}",
             notifications::poll_macos_notification_access(true)

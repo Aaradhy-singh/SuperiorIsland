@@ -142,14 +142,44 @@ pub(crate) fn paint_system_tab(
         BatteryStatus::NoBattery => (100, "AC POWER".to_owned(), "External Supply", theme.success),
         BatteryStatus::Unavailable => (0, "BAT  --".to_owned(), "Unavailable", theme.muted),
     };
-    draw_glass_card(surface, 330.0, 184.0, 146.0, 92.0, 11.0, theme);
+    draw_glass_card(surface, 330.0, 184.0, 146.0, 74.0, 11.0, theme);
     surface.draw_icon(VectorIcon::ModeBattery, 344.0, 203.0, 15.0, bat_col, 1.0);
     surface.draw_text(&bat_txt, 358, 194, 110, theme.text, true);
     surface.draw_caption(bat_sub, 340, 214, 126, theme.muted);
-    surface.fill_rounded_rect(340, 242, 126, 12, 6.0, theme.background);
+    surface.fill_rounded_rect(340, 236, 126, 12, 6.0, theme.background);
     let bat_w = ((126 * bat_pct as i32) / 100).max(if bat_pct > 0 { 8 } else { 0 });
     if bat_w > 0 {
-        surface.fill_rounded_rect(340, 242, bat_w, 12, 6.0, bat_col);
-        surface.fill_circle(340.0 + bat_w as f32, 248.0, 4.5, 0xFFFFFF);
+        surface.fill_rounded_rect(340, 236, bat_w, 12, 6.0, bat_col);
+        surface.fill_circle(340.0 + bat_w as f32, 242.0, 4.5, 0xFFFFFF);
     }
+
+    let settings = crate::settings_snapshot().unwrap_or_default();
+    let footer = if settings.agents_enabled {
+        if snaps.agents.entries.is_empty() {
+            "Coding Agents: None detected (~/.claude, ~/.codex)".to_owned()
+        } else {
+            let summary: Vec<String> = snaps
+                .agents
+                .entries
+                .iter()
+                .map(|a| format!("{}: {:?} ({})", a.name, a.status, a.age_label))
+                .collect();
+            format!("Agents: {}", summary.join(" · "))
+        }
+    } else if snaps.privacy.camera_active || snaps.privacy.microphone_active {
+        "Privacy: Mic/Cam Active".to_owned()
+    } else {
+        "Privacy: Idle · Enable Agents in Style > Options".to_owned()
+    };
+    surface.draw_caption(
+        &crate::truncate_text(&footer, 62),
+        20,
+        266,
+        456,
+        if snaps.privacy.camera_active || snaps.privacy.microphone_active {
+            theme.warning
+        } else {
+            theme.muted
+        },
+    );
 }

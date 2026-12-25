@@ -12,11 +12,12 @@ use crate::{
     SETTINGS_SAVE_ERROR, SHELL_EDGE_BUTTON, SHELL_FOCUS_BUTTON, SHELL_HIDE_NOW_BUTTON,
     SHELL_HOVER_BUTTON, SHELL_NOTIF_BUTTON, SHELL_PILL_MODE_BUTTON, SHELL_QUIT_NOW_BUTTON,
     SHELL_REMOVE_STARTUP_BUTTON, SHELL_SLIM_MAX_BUTTON, SHELL_TOP_GAP_BUTTON,
-    STARTUP_SETTING_ERROR, STYLE_ACCENT_MODE_BUTTON, STYLE_ANIM_BUTTON, STYLE_BACKDROP_BUTTON,
-    STYLE_COLORS_BUTTON, STYLE_CUSTOM_ACCENT_BUTTON, STYLE_DND_BUTTON, STYLE_FULLSCREEN_BUTTON,
-    STYLE_GAME_HUD_BUTTON, STYLE_OPTIONS_BUTTON, STYLE_PAGE, STYLE_PAGE_COLORS, STYLE_PAGE_OPTIONS,
-    STYLE_PAGE_PREFS, STYLE_PAGE_SHELL, STYLE_PREFS_BUTTON, STYLE_SHAPE_BUTTON, STYLE_SHELL_BUTTON,
-    STYLE_SOUND_BUTTON, STYLE_SPECTRUM_BUTTON, STYLE_STARTUP_BUTTON, STYLE_THEME_SCROLL_PX,
+    STARTUP_SETTING_ERROR, STYLE_ACCENT_MODE_BUTTON, STYLE_AGENTS_BUTTON, STYLE_ANIM_BUTTON,
+    STYLE_BACKDROP_BUTTON, STYLE_COLORS_BUTTON, STYLE_CUSTOM_ACCENT_BUTTON, STYLE_DND_BUTTON,
+    STYLE_FULLSCREEN_BUTTON, STYLE_GAME_HUD_BUTTON, STYLE_LYRICS_BUTTON, STYLE_OPTIONS_BUTTON,
+    STYLE_PAGE, STYLE_PAGE_COLORS, STYLE_PAGE_OPTIONS, STYLE_PAGE_PREFS, STYLE_PAGE_SHELL,
+    STYLE_PREFS_BUTTON, STYLE_SHAPE_BUTTON, STYLE_SHELL_BUTTON, STYLE_SOUND_BUTTON,
+    STYLE_SPECTRUM_BUTTON, STYLE_STARTUP_BUTTON, STYLE_THEME_SCROLL_PX, STYLE_WATER_BUTTON,
     STYLE_WEATHER_BUTTON, THEME_CARD_H, THEME_CARD_STRIDE_X, THEME_CARD_STRIDE_Y, THEME_CARD_W,
     THEME_GRID_COLS, THEME_VIEWPORT_BOTTOM, THEME_VIEWPORT_TOP, effective_pill_mode, i18n,
     is_cursor_hovering, max_theme_scroll_px, theme,
@@ -259,6 +260,39 @@ pub(crate) fn paint_settings_tab(
             STYLE_WEATHER_BUTTON,
             theme,
             settings.weather_enabled,
+        );
+        draw_button(
+            surface,
+            if settings.lyrics_enabled {
+                "LYRICS: ON"
+            } else {
+                "LYRICS: OFF"
+            },
+            STYLE_LYRICS_BUTTON,
+            theme,
+            settings.lyrics_enabled,
+        );
+        draw_button(
+            surface,
+            if settings.water_reminder_enabled {
+                "WATER: ON"
+            } else {
+                "WATER: OFF"
+            },
+            STYLE_WATER_BUTTON,
+            theme,
+            settings.water_reminder_enabled,
+        );
+        draw_button(
+            surface,
+            if settings.agents_enabled {
+                "AGENTS: ON"
+            } else {
+                "AGENTS: OFF"
+            },
+            STYLE_AGENTS_BUTTON,
+            theme,
+            settings.agents_enabled,
         );
     } else if page == STYLE_PAGE_PREFS {
         draw_button(

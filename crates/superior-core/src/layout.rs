@@ -32,6 +32,11 @@ pub const TAB_COUNT: i32 = 9;
 pub const TIMER_MODE_COUNTDOWN: u32 = 0;
 pub const TIMER_MODE_STOPWATCH: u32 = 1;
 pub const TIMER_MODE_POMODORO: u32 = 2;
+pub const TIMER_MODE_WATER: u32 = 3;
+
+pub const PLAN_PAGE_CALENDAR: u32 = 0;
+pub const PLAN_PAGE_TASKS: u32 = 1;
+pub const PLAN_PAGE_NOTES: u32 = 2;
 
 pub const TOOL_COLOR: u32 = 0;
 pub const TOOL_SHOT_OCR: u32 = 1;
@@ -87,19 +92,55 @@ pub const PIN_BUTTON: ButtonRect = ButtonRect::new(386, 12, 28, 28);
 pub const HIDE_BUTTON: ButtonRect = ButtonRect::new(420, 12, 28, 28);
 pub const QUIT_BUTTON: ButtonRect = ButtonRect::new(454, 12, 28, 28);
 pub const ONBOARDING_GOT_IT_BUTTON: ButtonRect = ButtonRect::new(408, 266, 68, 24);
-pub const CLIP_CAPTURE_BUTTON: ButtonRect = ButtonRect::new(20, 92, 184, 26);
-pub const CLIP_IMAGES_BUTTON: ButtonRect = ButtonRect::new(212, 92, 220, 26);
-pub const CLIP_CLEAR_BUTTON: ButtonRect = ButtonRect::new(440, 92, 36, 26);
+pub const MEDIA_AUTO_BUTTON: ButtonRect = ButtonRect::new(96, 92, 56, 26);
+pub const MEDIA_LYRICS_BUTTON: ButtonRect = ButtonRect::new(394, 92, 82, 26);
+pub const MEDIA_LYR_BACK_BUTTON: ButtonRect = ButtonRect::new(20, 92, 74, 26);
+pub const MEDIA_LYR_ENABLE_BUTTON: ButtonRect = ButtonRect::new(100, 92, 118, 26);
+pub const MEDIA_LYR_OFFSET_DOWN_BUTTON: ButtonRect = ButtonRect::new(224, 92, 54, 26);
+pub const MEDIA_LYR_OFFSET_UP_BUTTON: ButtonRect = ButtonRect::new(362, 92, 54, 26);
+pub const MEDIA_LYR_REFRESH_BUTTON: ButtonRect = ButtonRect::new(422, 92, 54, 26);
+pub const MEDIA_LYR_SCROLL_UP_BUTTON: ButtonRect = ButtonRect::new(442, 148, 26, 22);
+pub const MEDIA_LYR_SCROLL_DOWN_BUTTON: ButtonRect = ButtonRect::new(442, 222, 26, 22);
+
+pub const CLIP_CAPTURE_BUTTON: ButtonRect = ButtonRect::new(20, 92, 126, 24);
+pub const CLIP_IMAGES_BUTTON: ButtonRect = ButtonRect::new(152, 92, 122, 24);
+pub const CLIP_SEARCH_BOX: ButtonRect = ButtonRect::new(280, 92, 154, 24);
+pub const CLIP_SEARCH_CLEAR_BUTTON: ButtonRect = ButtonRect::new(412, 92, 22, 24);
+pub const CLIP_CLEAR_BUTTON: ButtonRect = ButtonRect::new(440, 92, 36, 24);
+pub const CLIP_FILTER_ALL_BUTTON: ButtonRect = ButtonRect::new(20, 120, 62, 20);
+pub const CLIP_FILTER_TEXT_BUTTON: ButtonRect = ButtonRect::new(88, 120, 62, 20);
+pub const CLIP_FILTER_IMAGES_BUTTON: ButtonRect = ButtonRect::new(156, 120, 62, 20);
+pub const CLIP_FILTER_PINNED_BUTTON: ButtonRect = ButtonRect::new(224, 120, 62, 20);
+
+pub const WATER_TOGGLE_BUTTON: ButtonRect = ButtonRect::new(20, 166, 144, 30);
+pub const WATER_INTERVAL_BUTTON: ButtonRect = ButtonRect::new(176, 166, 144, 30);
+pub const WATER_RESET_BUTTON: ButtonRect = ButtonRect::new(332, 166, 144, 30);
+pub const WATER_PRIMARY_BUTTON: ButtonRect = ButtonRect::new(20, 206, 222, 38);
+pub const WATER_SNOOZE_BUTTON: ButtonRect = ButtonRect::new(254, 206, 222, 38);
+
 pub const SHELF_ADD_FILE_BUTTON: ButtonRect = ButtonRect::new(20, 92, 134, 30);
 pub const SHELF_ADD_APP_BUTTON: ButtonRect = ButtonRect::new(160, 92, 128, 30);
 pub const SHELF_PASTE_BUTTON: ButtonRect = ButtonRect::new(294, 92, 140, 30);
 pub const SHELF_CLEAR_BUTTON: ButtonRect = ButtonRect::new(440, 92, 36, 30);
-pub const CAL_PREV_BUTTON: ButtonRect = ButtonRect::new(20, 92, 28, 22);
-pub const CAL_NEXT_BUTTON: ButtonRect = ButtonRect::new(198, 92, 28, 22);
-pub const PLAN_WEATHER_UNIT_BUTTON: ButtonRect = ButtonRect::new(438, 94, 34, 20);
-pub const PLAN_WEATHER_TOGGLE_BUTTON: ButtonRect = ButtonRect::new(248, 174, 220, 26);
-pub const PLAN_WEATHER_CITY_BUTTON: ButtonRect = ButtonRect::new(248, 250, 178, 26);
-pub const PLAN_WEATHER_REFRESH_BUTTON: ButtonRect = ButtonRect::new(432, 250, 36, 26);
+
+pub const PLAN_CALENDAR_BUTTON: ButtonRect = ButtonRect::new(20, 88, 146, 24);
+pub const PLAN_TASKS_BUTTON: ButtonRect = ButtonRect::new(175, 88, 146, 24);
+pub const PLAN_NOTES_BUTTON: ButtonRect = ButtonRect::new(330, 88, 146, 24);
+pub const CAL_PREV_BUTTON: ButtonRect = ButtonRect::new(20, 122, 28, 20);
+pub const CAL_NEXT_BUTTON: ButtonRect = ButtonRect::new(198, 122, 28, 20);
+pub const PLAN_WEATHER_UNIT_BUTTON: ButtonRect = ButtonRect::new(438, 122, 34, 20);
+pub const PLAN_WEATHER_TOGGLE_BUTTON: ButtonRect = ButtonRect::new(248, 184, 220, 26);
+pub const PLAN_WEATHER_CITY_BUTTON: ButtonRect = ButtonRect::new(248, 222, 178, 24);
+pub const PLAN_WEATHER_REFRESH_BUTTON: ButtonRect = ButtonRect::new(432, 222, 36, 24);
+pub const PLAN_SUMMARY_TASKS_BUTTON: ButtonRect = ButtonRect::new(248, 254, 220, 24);
+pub const TASK_INPUT_BOX: ButtonRect = ButtonRect::new(20, 118, 212, 24);
+pub const TASK_DUE_PRESET_BUTTON: ButtonRect = ButtonRect::new(238, 118, 94, 24);
+pub const TASK_ADD_SAVE_BUTTON: ButtonRect = ButtonRect::new(338, 118, 66, 24);
+pub const TASK_CLEAR_DONE_BUTTON: ButtonRect = ButtonRect::new(410, 118, 66, 24);
+pub const PLAN_POPOUT_EDITOR_BUTTON: ButtonRect = ButtonRect::new(340, 264, 136, 22);
+pub const NOTE_NEW_BUTTON: ButtonRect = ButtonRect::new(20, 264, 68, 22);
+pub const NOTE_DEL_BUTTON: ButtonRect = ButtonRect::new(92, 264, 68, 22);
+pub const NOTE_EDITOR_BOX: ButtonRect = ButtonRect::new(168, 118, 308, 140);
 
 pub const STYLE_COLORS_BUTTON: ButtonRect = ButtonRect::new(20, 92, 108, 26);
 pub const STYLE_OPTIONS_BUTTON: ButtonRect = ButtonRect::new(136, 92, 108, 26);
@@ -110,14 +151,17 @@ pub const STYLE_CUSTOM_ACCENT_BUTTON: ButtonRect = ButtonRect::new(136, 248, 108
 pub const STYLE_BACKDROP_BUTTON: ButtonRect = ButtonRect::new(252, 248, 108, 28);
 pub const STYLE_ANIM_BUTTON: ButtonRect = ButtonRect::new(368, 248, 108, 28);
 
-pub const STYLE_FULLSCREEN_BUTTON: ButtonRect = ButtonRect::new(20, 134, 222, 28);
-pub const STYLE_SHAPE_BUTTON: ButtonRect = ButtonRect::new(254, 134, 222, 28);
-pub const STYLE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(20, 170, 222, 28);
-pub const STYLE_SOUND_BUTTON: ButtonRect = ButtonRect::new(254, 170, 222, 28);
-pub const STYLE_SPECTRUM_BUTTON: ButtonRect = ButtonRect::new(20, 206, 222, 28);
-pub const STYLE_GAME_HUD_BUTTON: ButtonRect = ButtonRect::new(254, 206, 222, 28);
-pub const STYLE_DND_BUTTON: ButtonRect = ButtonRect::new(20, 242, 222, 28);
-pub const STYLE_WEATHER_BUTTON: ButtonRect = ButtonRect::new(254, 242, 222, 28);
+pub const STYLE_FULLSCREEN_BUTTON: ButtonRect = ButtonRect::new(20, 130, 146, 28);
+pub const STYLE_SHAPE_BUTTON: ButtonRect = ButtonRect::new(175, 130, 146, 28);
+pub const STYLE_STARTUP_BUTTON: ButtonRect = ButtonRect::new(330, 130, 146, 28);
+pub const STYLE_SOUND_BUTTON: ButtonRect = ButtonRect::new(20, 166, 146, 28);
+pub const STYLE_SPECTRUM_BUTTON: ButtonRect = ButtonRect::new(175, 166, 146, 28);
+pub const STYLE_GAME_HUD_BUTTON: ButtonRect = ButtonRect::new(330, 166, 146, 28);
+pub const STYLE_DND_BUTTON: ButtonRect = ButtonRect::new(20, 202, 146, 28);
+pub const STYLE_WEATHER_BUTTON: ButtonRect = ButtonRect::new(175, 202, 146, 28);
+pub const STYLE_LYRICS_BUTTON: ButtonRect = ButtonRect::new(330, 202, 146, 28);
+pub const STYLE_WATER_BUTTON: ButtonRect = ButtonRect::new(20, 238, 146, 28);
+pub const STYLE_AGENTS_BUTTON: ButtonRect = ButtonRect::new(175, 238, 146, 28);
 
 pub const PREFS_MOTION_BUTTON: ButtonRect = ButtonRect::new(20, 134, 222, 28);
 pub const PREFS_CLICK_THROUGH_BUTTON: ButtonRect = ButtonRect::new(254, 134, 222, 28);
@@ -295,6 +339,23 @@ pub fn visualizer_visible(inputs: FrameDriveInputs) -> bool {
         inputs.on_media_tab
     } else {
         inputs.pill_shows_media
+    }
+}
+
+/// Caps collapsed passive visualizer rendering at 30 fps while preserving `configured_target_fps`
+/// for open/hover/spring transitions so idle media playback uses half the GPU/CPU work.
+pub fn effective_drive_target_fps(inputs: FrameDriveInputs, configured_target_fps: u32) -> u32 {
+    if !inputs.anim_active
+        && !inputs.transition_running
+        && !inputs.hover_glow_settling
+        && !inputs.expanded
+        && !inputs.pointer_over_island
+        && !inputs.lookup_open
+        && visualizer_visible(inputs)
+    {
+        configured_target_fps.min(30)
+    } else {
+        configured_target_fps
     }
 }
 
@@ -669,6 +730,28 @@ mod tests {
         assert_eq!(
             settings_palette_index_at(24, 236, max_theme_scroll_px()),
             Some(15)
+        );
+        assert_eq!(
+            super::effective_drive_target_fps(
+                FrameDriveInputs {
+                    anim_active: false,
+                    reduced_motion: false,
+                    shader_animated: true,
+                    expanded: false,
+                    spectrum_ready: true,
+                    media_playing: true,
+                    spectrum_enabled: true,
+                    on_media_tab: false,
+                    pill_shows_media: true,
+                    lookup_open: false,
+                    pointer_over_island: false,
+                    hover_glow_settling: false,
+                    transition_running: false,
+                    animated_background: AnimatedBackground::ActiveOnly,
+                },
+                60
+            ),
+            30
         );
     }
 }

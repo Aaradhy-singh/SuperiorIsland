@@ -613,67 +613,14 @@ pub(crate) unsafe fn sync_clock_rollover_timer(hwnd: HWND) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FrameDriveMode {
-    Drive,
-    Heartbeat,
-    Stopped,
-}
+#[cfg(test)]
+pub(crate) use superior_core::layout::visualizer_visible;
+pub(crate) use superior_core::layout::{
+    FrameDriveInputs, FrameDriveMode, decide_frame_drive, effective_drive_target_fps,
+};
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct FrameDriveInputs {
-    pub(crate) anim_active: bool,
-    pub(crate) reduced_motion: bool,
-    pub(crate) shader_animated: bool,
-    pub(crate) expanded: bool,
-    pub(crate) spectrum_ready: bool,
-    pub(crate) media_playing: bool,
-    pub(crate) spectrum_enabled: bool,
-    pub(crate) on_media_tab: bool,
-    pub(crate) pill_shows_media: bool,
-    pub(crate) lookup_open: bool,
-    pub(crate) pointer_over_island: bool,
-    pub(crate) hover_glow_settling: bool,
-    pub(crate) transition_running: bool,
-    pub(crate) animated_background: AnimatedBackground,
-}
-
-pub(crate) fn visualizer_visible(inputs: FrameDriveInputs) -> bool {
-    if !inputs.spectrum_ready
-        || !inputs.media_playing
-        || !inputs.spectrum_enabled
-        || inputs.lookup_open
-    {
-        return false;
-    }
-    if inputs.expanded {
-        inputs.on_media_tab
-    } else {
-        inputs.pill_shows_media
-    }
-}
-
-pub(crate) fn decide_frame_drive(inputs: FrameDriveInputs) -> FrameDriveMode {
-    if inputs.anim_active || inputs.transition_running || inputs.hover_glow_settling {
-        return FrameDriveMode::Drive;
-    }
-    if visualizer_visible(inputs) {
-        return FrameDriveMode::Drive;
-    }
-    if inputs.reduced_motion || !inputs.shader_animated {
-        return FrameDriveMode::Stopped;
-    }
-    match inputs.animated_background {
-        AnimatedBackground::Always => FrameDriveMode::Drive,
-        AnimatedBackground::Off => FrameDriveMode::Stopped,
-        AnimatedBackground::ActiveOnly => {
-            if inputs.expanded || inputs.pointer_over_island {
-                FrameDriveMode::Drive
-            } else {
-                FrameDriveMode::Heartbeat
-            }
-        }
-    }
+pub(crate) fn effective_drive_target_fps_now(settings: &Settings) -> u32 {
+    effective_drive_target_fps(current_frame_drive_inputs(settings), settings.target_fps)
 }
 
 pub(crate) fn current_frame_drive_inputs(settings: &Settings) -> FrameDriveInputs {
@@ -1806,16 +1753,31 @@ pub(crate) unsafe fn update_countdown_timer(hwnd: HWND) {
         let stopwatch_running = with_stopwatch(|stopwatch| stopwatch.is_running());
         let pomodoro_seconds =
             with_pomodoro(|timer| timer.is_running().then(|| timer.remaining_seconds(now)));
+        let water_seconds =
+            with_water_reminder(|water| water.is_running().then(|| water.remaining_seconds(now)));
+        let task_seconds = if TASKS_LOAD_ERROR.load(Ordering::SeqCst) {
+            None
+        } else {
+            TASKS_QUEUE
+                .get()
+                .and_then(|q| q.lock().ok())
+                .and_then(|q| q.next_check_seconds(crate::tasks::now_unix_epoch_seconds()))
+        };
+        let combined_bg = [water_seconds, task_seconds].into_iter().flatten().min();
         let visible = IsWindowVisible(hwnd).as_bool();
         let timer_display_visible = visible
             && (!EXPANDED.load(Ordering::SeqCst) || ACTIVE_TAB.load(Ordering::SeqCst) == TAB_TIMER);
+        let water_display_visible = visible
+            && EXPANDED.load(Ordering::SeqCst)
+            && ACTIVE_TAB.load(Ordering::SeqCst) == TAB_TIMER
+            && TIMER_MODE.load(Ordering::SeqCst) == TIMER_MODE_WATER;
         match countdown_tick_interval_ms(
             countdown_seconds,
             stopwatch_running,
             pomodoro_seconds,
-            None,
+            combined_bg,
             timer_display_visible,
-            false,
+            water_display_visible,
         ) {
             Some(interval) => {
                 if SetTimer(hwnd, COUNTDOWN_TIMER_ID, interval, None) == 0 {
@@ -1826,6 +1788,33 @@ pub(crate) unsafe fn update_countdown_timer(hwnd: HWND) {
                 let _ = KillTimer(hwnd, COUNTDOWN_TIMER_ID);
             }
         }
+    }
+}
+
+pub(crate) fn poll_due_tasks_and_notify(hwnd: HWND) {
+    if TASKS_LOAD_ERROR.load(Ordering::SeqCst) {
+        return;
+    }
+    let due = TASKS_QUEUE
+        .get()
+        .map(|q| {
+            q.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .poll_due(crate::tasks::now_unix_epoch_seconds())
+        })
+        .unwrap_or_default();
+    if let Some(first) = due.first()
+        && should_display_alert_with_focus(hwnd, &first.title, false)
+    {
+        if settings_snapshot().is_some_and(|s| s.timer_alerts_enabled) {
+            let _ = unsafe { MessageBeep(MB_ICONASTERISK) };
+        }
+        let body = if due.len() > 1 {
+            format!("{} (+{} more due)", first.title, due.len() - 1)
+        } else {
+            first.title.clone()
+        };
+        show_pill_notification_banner(hwnd, 0, "Task", "Reminder Due", &body, NOTIF_ALERT_MS);
     }
 }
 
@@ -2126,6 +2115,14 @@ pub(crate) unsafe fn wnd_proc_inner(
                 check_bt_alert(hwnd);
                 check_notification_alert(hwnd);
                 sync_provider_driven_ui(hwnd);
+                sync_windows_lyrics_if_needed(false);
+                refresh_cached_snapshots();
+                repaint_overlay(hwnd);
+                LRESULT(0)
+            }
+            message if message == crate::notes::WM_TASKS_CHANGED => {
+                reload_tasks_and_notes_from_disk();
+                update_countdown_timer(hwnd);
                 refresh_cached_snapshots();
                 repaint_overlay(hwnd);
                 LRESULT(0)
@@ -2400,6 +2397,7 @@ pub(crate) unsafe fn wnd_proc_inner(
             }
             WM_TIMER if wparam.0 == CLOCK_ROLLOVER_TIMER_ID => {
                 stop_clock_rollover_timer(hwnd);
+                poll_due_tasks_and_notify(hwnd);
                 let settings = settings_snapshot().unwrap_or_default();
                 if should_arm_clock_rollover_now(hwnd, &settings) {
                     present_overlay(hwnd);
@@ -2441,11 +2439,10 @@ pub(crate) unsafe fn wnd_proc_inner(
                 let now = Instant::now();
                 let countdown_finished = with_countdown(|timer| timer.tick(now));
                 let focus_phase_changed = with_pomodoro(|pomodoro| pomodoro.tick(now));
-                if (countdown_finished || focus_phase_changed)
-                    && settings_snapshot()
-                        .map(|settings| settings.timer_alerts_enabled)
-                        .unwrap_or(false)
-                {
+                let water_due_now = with_water_reminder(|water| water.poll_due_once(now));
+                poll_due_tasks_and_notify(hwnd);
+                let alerts_sound = settings_snapshot().is_some_and(|s| s.timer_alerts_enabled);
+                if (countdown_finished || focus_phase_changed) && alerts_sound {
                     if let Err(error) = MessageBeep(MB_ICONASTERISK) {
                         eprintln!("Could not play the timer completion sound: {error}");
                     }
@@ -2472,6 +2469,19 @@ pub(crate) unsafe fn wnd_proc_inner(
                             NOTIF_ALERT_MS,
                         );
                     }
+                }
+                if water_due_now && should_display_alert_with_focus(hwnd, "Water Reminder", false) {
+                    if alerts_sound {
+                        let _ = MessageBeep(MB_ICONASTERISK);
+                    }
+                    show_pill_notification_banner(
+                        hwnd,
+                        0,
+                        "Hydration",
+                        "Water Reminder",
+                        "Time to drink water (tap Timer > Water)",
+                        NOTIF_ALERT_MS,
+                    );
                 }
                 update_countdown_timer(hwnd);
                 repaint_overlay(hwnd);
@@ -2522,6 +2532,18 @@ pub(crate) unsafe fn wnd_proc_inner(
                             update_click_through_style(hwnd);
                         }
                         repaint_overlay(hwnd);
+                    }
+                    TRAY_NOTES_COMMAND => {
+                        crate::notes::open(hwnd);
+                    }
+                    TRAY_WATER_COMMAND => {
+                        wake_from_heartbeat(hwnd);
+                        let next = !settings_snapshot().is_some_and(|s| s.water_reminder_enabled);
+                        if update_saved_settings(|s| s.water_reminder_enabled = next) {
+                            with_water_reminder(|w| w.ensure_enabled(next, Instant::now()));
+                            update_countdown_timer(hwnd);
+                            repaint_overlay(hwnd);
+                        }
                     }
                     TRAY_LOOKUP_COMMAND => open_quick_lookup(hwnd),
                     TRAY_GAME_HUD_COMMAND => toggle_game_hud(hwnd),
@@ -2743,39 +2765,140 @@ pub(crate) unsafe fn wnd_proc_inner(
                 update_fullscreen_state(hwnd);
                 LRESULT(0)
             }
-            WM_CHAR if LOOKUP_UI_OPEN.load(Ordering::SeqCst) => {
+            WM_CHAR if LOOKUP_UI_OPEN.load(Ordering::SeqCst) || windows_text_input_focused() => {
                 let code = wparam.0 as u32;
                 if let Some(ch) = char::from_u32(code) {
-                    match code {
-                        0x08 => {
-                            let mut input = LOOKUP_INPUT
-                                .get_or_init(|| Mutex::new(String::new()))
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner());
-                            input.pop();
+                    if LOOKUP_UI_OPEN.load(Ordering::SeqCst) {
+                        match code {
+                            0x08 => {
+                                let mut input = LOOKUP_INPUT
+                                    .get_or_init(|| Mutex::new(String::new()))
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                input.pop();
+                            }
+                            0x0D => submit_quick_lookup(hwnd),
+                            0x1B => close_quick_lookup(hwnd),
+                            _ if !ch.is_control() => {
+                                let mut input = LOOKUP_INPUT
+                                    .get_or_init(|| Mutex::new(String::new()))
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                if input.chars().count() < 64 {
+                                    input.push(ch);
+                                }
+                            }
+                            _ => {}
                         }
-                        0x0D => submit_quick_lookup(hwnd),
-                        0x1B => close_quick_lookup(hwnd),
-                        _ if !ch.is_control() => {
-                            let mut input = LOOKUP_INPUT
-                                .get_or_init(|| Mutex::new(String::new()))
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner());
-                            if input.chars().count() < 64 {
-                                input.push(ch);
+                    } else if ACTIVE_TAB.load(Ordering::SeqCst) == TAB_CLIPBOARD
+                        && CLIP_SEARCH_FOCUSED.load(Ordering::SeqCst)
+                    {
+                        match code {
+                            0x08 => {
+                                CLIP_SEARCH_QUERY
+                                    .get_or_init(|| Mutex::new(String::new()))
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .pop();
+                            }
+                            0x1B => {
+                                CLIP_SEARCH_FOCUSED.store(false, Ordering::SeqCst);
+                            }
+                            _ if !ch.is_control() => {
+                                let mut q = CLIP_SEARCH_QUERY
+                                    .get_or_init(|| Mutex::new(String::new()))
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                if q.chars().count() < 40 {
+                                    q.push(ch);
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if ACTIVE_TAB.load(Ordering::SeqCst) == TAB_PLAN
+                        && PLAN_PAGE.load(Ordering::SeqCst) == PLAN_PAGE_TASKS
+                        && TASK_INPUT_FOCUSED.load(Ordering::SeqCst)
+                    {
+                        match code {
+                            0x08 => {
+                                TASK_INPUT
+                                    .get_or_init(|| Mutex::new(String::new()))
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .pop();
+                            }
+                            0x0D => {
+                                commit_windows_task_input();
+                                update_countdown_timer(hwnd);
+                            }
+                            0x1B => {
+                                TASK_INPUT_FOCUSED.store(false, Ordering::SeqCst);
+                            }
+                            _ if !ch.is_control() => {
+                                let mut inp = TASK_INPUT
+                                    .get_or_init(|| Mutex::new(String::new()))
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                if inp.chars().count() < 100 {
+                                    inp.push(ch);
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if ACTIVE_TAB.load(Ordering::SeqCst) == TAB_PLAN
+                        && PLAN_PAGE.load(Ordering::SeqCst) == PLAN_PAGE_NOTES
+                        && NOTE_EDITOR_FOCUSED.load(Ordering::SeqCst)
+                    {
+                        let sel_idx = SELECTED_NOTE_IDX.load(Ordering::SeqCst);
+                        let mut store = NOTES_STORE
+                            .get_or_init(|| {
+                                Mutex::new(superior_core::notes_store::NotesStore::default())
+                            })
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        if let Some(note) = store.notes.get(sel_idx) {
+                            let mut next_body = note.body.clone();
+                            let modified = match code {
+                                0x08 => next_body.pop().is_some(),
+                                0x0D => {
+                                    next_body.push('\n');
+                                    true
+                                }
+                                0x1B => {
+                                    NOTE_EDITOR_FOCUSED.store(false, Ordering::SeqCst);
+                                    false
+                                }
+                                _ if !ch.is_control() => {
+                                    next_body.push(ch);
+                                    true
+                                }
+                                _ => false,
+                            };
+                            if modified && store.update_note(sel_idx, &next_body).is_ok() {
+                                drop(store);
+                                persist_windows_notes();
                             }
                         }
-                        _ => {}
                     }
                     repaint_overlay(hwnd);
                 }
                 LRESULT(0)
             }
-            WM_KEYDOWN if LOOKUP_UI_OPEN.load(Ordering::SeqCst) => {
+            WM_KEYDOWN if LOOKUP_UI_OPEN.load(Ordering::SeqCst) || windows_text_input_focused() => {
                 let vk = VIRTUAL_KEY(wparam.0 as u16);
                 match vk {
-                    VK_ESCAPE => close_quick_lookup(hwnd),
-                    VK_RETURN => submit_quick_lookup(hwnd),
+                    VK_ESCAPE => {
+                        if LOOKUP_UI_OPEN.load(Ordering::SeqCst) {
+                            close_quick_lookup(hwnd);
+                        } else {
+                            clear_windows_text_focus();
+                        }
+                        repaint_overlay(hwnd);
+                    }
+                    VK_RETURN if LOOKUP_UI_OPEN.load(Ordering::SeqCst) => {
+                        submit_quick_lookup(hwnd);
+                        repaint_overlay(hwnd);
+                    }
                     _ => {}
                 }
                 LRESULT(0)
@@ -2846,6 +2969,25 @@ pub(crate) unsafe fn wnd_proc_inner(
                         let cur = STYLE_THEME_SCROLL_PX.load(Ordering::SeqCst);
                         let next = (cur + step_notches * 34).clamp(0, max_theme_scroll_px());
                         STYLE_THEME_SCROLL_PX.store(next, Ordering::SeqCst);
+                        repaint_overlay(hwnd);
+                    } else if tab == TAB_MEDIA && MEDIA_LYRICS_VIEW.load(Ordering::SeqCst) {
+                        let total = LYRICS.get().map(|l| l.snapshot().lines.len()).unwrap_or(0);
+                        let max_off = total.saturating_sub(4);
+                        let cur = LYRICS_PLAIN_SCROLL.load(Ordering::SeqCst) as i32;
+                        let next = (cur + step_notches).clamp(0, max_off as i32) as usize;
+                        LYRICS_PLAIN_SCROLL.store(next, Ordering::SeqCst);
+                        repaint_overlay(hwnd);
+                    } else if tab == TAB_PLAN && PLAN_PAGE.load(Ordering::SeqCst) == PLAN_PAGE_TASKS
+                    {
+                        let total = TASKS_ROWS
+                            .get()
+                            .and_then(|m| m.lock().ok())
+                            .map(|r| r.len())
+                            .unwrap_or(0);
+                        let max_off = total.saturating_sub(4);
+                        let cur = TASKS_SCROLL.load(Ordering::SeqCst) as i32;
+                        let next = (cur + step_notches).clamp(0, max_off as i32) as usize;
+                        TASKS_SCROLL.store(next, Ordering::SeqCst);
                         repaint_overlay(hwnd);
                     } else if tab == TAB_SHELF
                         && SHELF_APP_PICKER_OPEN.load(Ordering::SeqCst)
@@ -3207,6 +3349,7 @@ pub(crate) unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
     }
 
     if let Some(tab) = tab_at(x, y) {
+        clear_windows_text_focus();
         let prev = ACTIVE_TAB.load(Ordering::SeqCst);
         ACTIVE_TAB.store(tab, Ordering::SeqCst);
         unsafe {
@@ -3234,20 +3377,84 @@ pub(crate) unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
 }
 
 pub(crate) fn handle_media_click(_hwnd: HWND, x: i32, y: i32) {
+    if MEDIA_LYRICS_VIEW.load(Ordering::SeqCst) {
+        if MEDIA_LYR_BACK_BUTTON.contains(x, y) {
+            MEDIA_LYRICS_VIEW.store(false, Ordering::SeqCst);
+            return;
+        }
+        if MEDIA_LYR_ENABLE_BUTTON.contains(x, y) {
+            let next = !settings_snapshot().is_some_and(|s| s.lyrics_enabled);
+            if update_saved_settings(|s| s.lyrics_enabled = next) {
+                sync_windows_lyrics_if_needed(true);
+            }
+            return;
+        }
+        if MEDIA_LYR_OFFSET_DOWN_BUTTON.contains(x, y) {
+            let _ = update_saved_settings(|s| {
+                s.lyrics_offset_ms = (s.lyrics_offset_ms - 250).clamp(-3000, 3000);
+            });
+            return;
+        }
+        if MEDIA_LYR_OFFSET_UP_BUTTON.contains(x, y) {
+            let _ = update_saved_settings(|s| {
+                s.lyrics_offset_ms = (s.lyrics_offset_ms + 250).clamp(-3000, 3000);
+            });
+            return;
+        }
+        if MEDIA_LYR_REFRESH_BUTTON.contains(x, y) {
+            sync_windows_lyrics_if_needed(true);
+            return;
+        }
+        if MEDIA_LYR_SCROLL_UP_BUTTON.contains(x, y) {
+            let cur = LYRICS_PLAIN_SCROLL.load(Ordering::SeqCst);
+            LYRICS_PLAIN_SCROLL.store(cur.saturating_sub(1), Ordering::SeqCst);
+            return;
+        }
+        if MEDIA_LYR_SCROLL_DOWN_BUTTON.contains(x, y) {
+            let max_s = LYRICS
+                .get()
+                .map(|l| l.snapshot().lines.len())
+                .unwrap_or(0)
+                .saturating_sub(4);
+            let cur = LYRICS_PLAIN_SCROLL.load(Ordering::SeqCst);
+            LYRICS_PLAIN_SCROLL.store((cur + 1).min(max_s), Ordering::SeqCst);
+            return;
+        }
+        if (258..=288).contains(&y)
+            && let Some(media) = MEDIA.get()
+        {
+            let action = if (20..=164).contains(&x) {
+                Some(TransportAction::Previous)
+            } else if (176..=320).contains(&x) {
+                Some(TransportAction::TogglePlayback)
+            } else if (332..=476).contains(&x) {
+                Some(TransportAction::Next)
+            } else {
+                None
+            };
+            if let Some(a) = action {
+                media.transport(a);
+            }
+        }
+        return;
+    }
+
+    if MEDIA_LYRICS_BUTTON.contains(x, y) {
+        MEDIA_LYRICS_VIEW.store(true, Ordering::SeqCst);
+        sync_windows_lyrics_if_needed(false);
+        return;
+    }
+
     if (92..=118).contains(&y) {
         if let Some(media) = MEDIA.get() {
-            if (96..=156).contains(&x) {
+            if MEDIA_AUTO_BUTTON.contains(x, y) {
                 media.select_source(None);
-            } else if (164..=264).contains(&x) {
+            } else if (158..=244).contains(&x) {
                 if let Some(src) = media.snapshot().sources.first() {
                     media.select_source(Some(src.aumid.clone()));
                 }
-            } else if (270..=370).contains(&x) {
-                if let Some(src) = media.snapshot().sources.get(1) {
-                    media.select_source(Some(src.aumid.clone()));
-                }
-            } else if (376..=476).contains(&x)
-                && let Some(src) = media.snapshot().sources.get(2)
+            } else if (250..=336).contains(&x)
+                && let Some(src) = media.snapshot().sources.get(1)
             {
                 media.select_source(Some(src.aumid.clone()));
             }
@@ -3410,6 +3617,7 @@ pub(crate) fn handle_volume_click(hwnd: HWND, x: i32, y: i32) {
 
 pub(crate) fn handle_clipboard_click(x: i32, y: i32) {
     if CLIP_CAPTURE_BUTTON.contains(x, y) {
+        CLIP_SEARCH_FOCUSED.store(false, Ordering::SeqCst);
         if let Some(clipboard) = CLIPBOARD.get() {
             let enabled = clipboard.snapshot().enabled;
             let _ = save_clipboard_setting(!enabled);
@@ -3417,36 +3625,91 @@ pub(crate) fn handle_clipboard_click(x: i32, y: i32) {
         return;
     }
     if CLIP_IMAGES_BUTTON.contains(x, y) {
+        CLIP_SEARCH_FOCUSED.store(false, Ordering::SeqCst);
         if let Some(clipboard) = CLIPBOARD.get() {
             let enabled = clipboard.snapshot().images_enabled;
             let _ = save_clipboard_images_setting(!enabled);
         }
         return;
     }
+    let query_non_empty = !CLIP_SEARCH_QUERY
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_empty();
+    if query_non_empty && CLIP_SEARCH_CLEAR_BUTTON.contains(x, y) {
+        CLIP_SEARCH_QUERY
+            .get_or_init(|| Mutex::new(String::new()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        CLIP_SEARCH_FOCUSED.store(true, Ordering::SeqCst);
+        return;
+    }
+    if CLIP_SEARCH_BOX.contains(x, y) {
+        CLIP_SEARCH_FOCUSED.store(true, Ordering::SeqCst);
+        PINNED_EXPANDED.store(true, Ordering::SeqCst);
+        return;
+    }
+    CLIP_SEARCH_FOCUSED.store(false, Ordering::SeqCst);
     if CLIP_CLEAR_BUTTON.contains(x, y) {
         if let Some(clipboard) = CLIPBOARD.get() {
             clipboard.clear();
         }
         return;
     }
+    if CLIP_FILTER_ALL_BUTTON.contains(x, y) {
+        CLIP_FILTER.store(0, Ordering::SeqCst);
+        return;
+    }
+    if CLIP_FILTER_TEXT_BUTTON.contains(x, y) {
+        CLIP_FILTER.store(1, Ordering::SeqCst);
+        return;
+    }
+    if CLIP_FILTER_IMAGES_BUTTON.contains(x, y) {
+        CLIP_FILTER.store(2, Ordering::SeqCst);
+        return;
+    }
+    if CLIP_FILTER_PINNED_BUTTON.contains(x, y) {
+        CLIP_FILTER.store(3, Ordering::SeqCst);
+        return;
+    }
     let Some(clipboard) = CLIPBOARD.get() else {
         return;
     };
     let snap = clipboard.snapshot();
-    // Pinned bar at y = 126..148 if present
-    let has_pinned = !snap.pinned.is_empty();
-    if has_pinned && (126..=148).contains(&y) {
+    let query = CLIP_SEARCH_QUERY
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let filter_kind = clipboard_filter_kind();
+    let filtered_pinned = crate::clipboard::filter_clips(&snap.pinned, &query);
+    let filtered_items = crate::clipboard::filter_clips(&snap.items, &query);
+    let show_pin = matches!(
+        filter_kind,
+        crate::clipboard::ClipboardFilterKind::All | crate::clipboard::ClipboardFilterKind::Pinned
+    ) && !filtered_pinned.is_empty();
+    let show_text = matches!(
+        filter_kind,
+        crate::clipboard::ClipboardFilterKind::All | crate::clipboard::ClipboardFilterKind::Text
+    );
+    let show_img = matches!(
+        filter_kind,
+        crate::clipboard::ClipboardFilterKind::All | crate::clipboard::ClipboardFilterKind::Images
+    );
+    if show_pin && (146..=168).contains(&y) {
+        let orig_pin = filtered_pinned[0].0;
         if x >= 440 {
-            clipboard.unpin_item(0);
+            clipboard.unpin_item(orig_pin);
         } else {
-            clipboard.copy_pinned(0);
+            clipboard.copy_pinned(orig_pin);
         }
         return;
     }
-    let list_top = if has_pinned { 156 } else { 128 };
+    let list_top = if show_pin { 174 } else { 146 };
     if (list_top..=268).contains(&y) {
-        let image_rows = snap.images.len().min(1);
-        if image_rows > 0 && y >= 210 {
+        if show_img && !snap.images.is_empty() && (y >= 220 || !show_text) {
             if x >= 440 {
                 clipboard.delete_image(0);
             } else {
@@ -3454,25 +3717,28 @@ pub(crate) fn handle_clipboard_click(x: i32, y: i32) {
             }
             return;
         }
-        let vis_row = ((y - list_top) / 24) as usize;
-        if vis_row < snap.items.len() {
-            if x >= 440 {
-                clipboard.delete(vis_row);
-            } else if x >= 400 {
-                clipboard.pin_item(vis_row);
-            } else {
-                clipboard.copy_item(vis_row);
+        if show_text {
+            let vis_row = ((y - list_top) / 24) as usize;
+            if let Some((orig_idx, _)) = filtered_items.get(vis_row) {
+                if x >= 440 {
+                    clipboard.delete(*orig_idx);
+                } else if x >= 400 {
+                    clipboard.pin_item(*orig_idx);
+                } else {
+                    clipboard.copy_item(*orig_idx);
+                }
             }
         }
     }
 }
 
 pub(crate) fn handle_timer_click(hwnd: HWND, x: i32, y: i32) {
-    if (92..=122).contains(&y) {
+    if (92..=120).contains(&y) {
         let mode = match x {
-            20..=164 => Some(TIMER_MODE_COUNTDOWN),
-            176..=320 => Some(TIMER_MODE_STOPWATCH),
-            332..=476 => Some(TIMER_MODE_POMODORO),
+            20..=128 => Some(TIMER_MODE_COUNTDOWN),
+            136..=244 => Some(TIMER_MODE_STOPWATCH),
+            252..=360 => Some(TIMER_MODE_POMODORO),
+            368..=476 => Some(TIMER_MODE_WATER),
             _ => None,
         };
         if let Some(mode) = mode {
@@ -3523,48 +3789,280 @@ pub(crate) fn handle_timer_click(hwnd: HWND, x: i32, y: i32) {
             _ => {}
         }
         unsafe { update_countdown_timer(hwnd) };
+    } else if mode == TIMER_MODE_WATER {
+        let now = Instant::now();
+        if WATER_TOGGLE_BUTTON.contains(x, y) {
+            let next = !settings_snapshot().is_some_and(|s| s.water_reminder_enabled);
+            if update_saved_settings(|s| s.water_reminder_enabled = next) {
+                with_water_reminder(|w| w.ensure_enabled(next, now));
+            }
+        } else if WATER_INTERVAL_BUTTON.contains(x, y) {
+            let next_min = crate::settings::next_water_interval_minutes(
+                settings_snapshot()
+                    .map(|s| s.water_interval_minutes)
+                    .unwrap_or(60),
+            );
+            if update_saved_settings(|s| s.water_interval_minutes = next_min) {
+                with_water_reminder(|w| w.set_interval_minutes(next_min, now));
+            }
+        } else if WATER_RESET_BUTTON.contains(x, y) {
+            let enabled = settings_snapshot().is_some_and(|s| s.water_reminder_enabled);
+            with_water_reminder(|w| {
+                w.reset();
+                if enabled {
+                    w.ensure_enabled(true, now);
+                }
+            });
+        } else if WATER_PRIMARY_BUTTON.contains(x, y) {
+            let keep = settings_snapshot().is_some_and(|s| s.water_reminder_enabled);
+            with_water_reminder(|w| {
+                if w.is_due() {
+                    w.dismiss(now, keep);
+                } else {
+                    w.toggle(now);
+                }
+            });
+        } else if WATER_SNOOZE_BUTTON.contains(x, y) {
+            let _ = update_saved_settings(|s| s.water_reminder_enabled = true);
+            with_water_reminder(|w| w.snooze(10, now));
+        }
+        unsafe { update_countdown_timer(hwnd) };
     }
 }
 
-pub(crate) fn handle_plan_click(_hwnd: HWND, x: i32, y: i32) {
-    if CAL_PREV_BUTTON.contains(x, y) {
-        CALENDAR_OFFSET_MONTHS.fetch_sub(1, Ordering::SeqCst);
-    } else if CAL_NEXT_BUTTON.contains(x, y) {
-        CALENDAR_OFFSET_MONTHS.fetch_add(1, Ordering::SeqCst);
-    } else if PLAN_WEATHER_UNIT_BUTTON.contains(x, y) {
-        let next = !settings_snapshot().is_some_and(|s| s.weather_fahrenheit);
-        let _ = update_saved_settings(|s| s.weather_fahrenheit = next);
-    } else if PLAN_WEATHER_TOGGLE_BUTTON.contains(x, y)
-        && !settings_snapshot().is_some_and(|s| s.weather_enabled)
-    {
-        if update_saved_settings(|s| {
-            s.weather_enabled = true;
-            if s.weather_city.trim().is_empty() {
-                s.weather_city = WEATHER_PRESET_CITIES[0].to_owned();
-            }
-        }) && let Some(weather) = WEATHER.get()
+pub(crate) fn handle_plan_click(hwnd: HWND, x: i32, y: i32) {
+    if PLAN_CALENDAR_BUTTON.contains(x, y) {
+        PLAN_PAGE.store(PLAN_PAGE_CALENDAR, Ordering::SeqCst);
+        clear_windows_text_focus();
+        return;
+    }
+    if PLAN_TASKS_BUTTON.contains(x, y) {
+        PLAN_PAGE.store(PLAN_PAGE_TASKS, Ordering::SeqCst);
+        NOTE_EDITOR_FOCUSED.store(false, Ordering::SeqCst);
+        return;
+    }
+    if PLAN_NOTES_BUTTON.contains(x, y) {
+        PLAN_PAGE.store(PLAN_PAGE_NOTES, Ordering::SeqCst);
+        TASK_INPUT_FOCUSED.store(false, Ordering::SeqCst);
+        return;
+    }
+    let page = PLAN_PAGE.load(Ordering::SeqCst);
+    if page == PLAN_PAGE_CALENDAR {
+        if CAL_PREV_BUTTON.contains(x, y) {
+            CALENDAR_OFFSET_MONTHS.fetch_sub(1, Ordering::SeqCst);
+        } else if CAL_NEXT_BUTTON.contains(x, y) {
+            CALENDAR_OFFSET_MONTHS.fetch_add(1, Ordering::SeqCst);
+        } else if PLAN_WEATHER_UNIT_BUTTON.contains(x, y) {
+            let next = !settings_snapshot().is_some_and(|s| s.weather_fahrenheit);
+            let _ = update_saved_settings(|s| s.weather_fahrenheit = next);
+        } else if PLAN_WEATHER_TOGGLE_BUTTON.contains(x, y)
+            && !settings_snapshot().is_some_and(|s| s.weather_enabled)
         {
-            let settings = settings_snapshot().unwrap_or_default();
-            weather.configure(true, &settings.weather_city);
-        }
-    } else if settings_snapshot().is_some_and(|s| s.weather_enabled)
-        && PLAN_WEATHER_CITY_BUTTON.contains(x, y)
-    {
-        let next_city = cycle_weather_city(
-            &settings_snapshot()
-                .map(|s| s.weather_city)
-                .unwrap_or_default(),
-        );
-        if update_saved_settings(|s| s.weather_city = next_city.clone())
+            if update_saved_settings(|s| {
+                s.weather_enabled = true;
+                if s.weather_city.trim().is_empty() {
+                    s.weather_city = WEATHER_PRESET_CITIES[0].to_owned();
+                }
+            }) && let Some(weather) = WEATHER.get()
+            {
+                let settings = settings_snapshot().unwrap_or_default();
+                weather.configure(true, &settings.weather_city);
+            }
+        } else if settings_snapshot().is_some_and(|s| s.weather_enabled)
+            && PLAN_WEATHER_CITY_BUTTON.contains(x, y)
+        {
+            let next_city = cycle_weather_city(
+                &settings_snapshot()
+                    .map(|s| s.weather_city)
+                    .unwrap_or_default(),
+            );
+            if update_saved_settings(|s| s.weather_city = next_city.clone())
+                && let Some(weather) = WEATHER.get()
+            {
+                weather.configure(true, &next_city);
+            }
+        } else if settings_snapshot().is_some_and(|s| s.weather_enabled)
+            && PLAN_WEATHER_REFRESH_BUTTON.contains(x, y)
             && let Some(weather) = WEATHER.get()
         {
-            weather.configure(true, &next_city);
+            weather.refresh_now();
+        } else if PLAN_SUMMARY_TASKS_BUTTON.contains(x, y) {
+            PLAN_PAGE.store(PLAN_PAGE_TASKS, Ordering::SeqCst);
         }
-    } else if settings_snapshot().is_some_and(|s| s.weather_enabled)
-        && PLAN_WEATHER_REFRESH_BUTTON.contains(x, y)
-        && let Some(weather) = WEATHER.get()
+        return;
+    }
+
+    if (page == PLAN_PAGE_TASKS || page == PLAN_PAGE_NOTES)
+        && PLAN_POPOUT_EDITOR_BUTTON.contains(x, y)
     {
-        weather.refresh_now();
+        crate::notes::open(hwnd);
+        return;
+    }
+
+    if page == PLAN_PAGE_TASKS {
+        if TASK_INPUT_BOX.contains(x, y) {
+            TASK_INPUT_FOCUSED.store(true, Ordering::SeqCst);
+            PINNED_EXPANDED.store(true, Ordering::SeqCst);
+            return;
+        }
+        TASK_INPUT_FOCUSED.store(false, Ordering::SeqCst);
+        if TASK_DUE_PRESET_BUTTON.contains(x, y) {
+            let next = (TASK_DUE_PRESET.load(Ordering::SeqCst) + 1) % 4;
+            TASK_DUE_PRESET.store(next, Ordering::SeqCst);
+            return;
+        }
+        if TASK_ADD_SAVE_BUTTON.contains(x, y) {
+            commit_windows_task_input();
+            unsafe { update_countdown_timer(hwnd) };
+            return;
+        }
+        if TASK_CLEAR_DONE_BUTTON.contains(x, y) {
+            if !TASKS_LOAD_ERROR.load(Ordering::SeqCst) {
+                let mut next = TASKS_TEXT
+                    .get_or_init(|| Mutex::new(String::new()))
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let done_lines: Vec<usize> = TASKS_ROWS
+                    .get_or_init(|| Mutex::new(Vec::new()))
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .filter(|r| r.completed)
+                    .map(|r| r.line_index)
+                    .rev()
+                    .collect();
+                for idx in done_lines {
+                    if let Some(updated) = crate::tasks::delete_task_line(&next, idx) {
+                        next = updated;
+                    }
+                }
+                *TASK_EDITING_LINE
+                    .get_or_init(|| Mutex::new(None))
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = None;
+                apply_windows_tasks_text(next);
+                unsafe { update_countdown_timer(hwnd) };
+            }
+            return;
+        }
+        if (150..=260).contains(&y) && (20..=476).contains(&x) {
+            let rows = TASKS_ROWS
+                .get_or_init(|| Mutex::new(Vec::new()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let ordered = crate::tasks::sorted_open_then_done_rows(&rows);
+            let scroll = TASKS_SCROLL.load(Ordering::SeqCst);
+            let vis = ((y - 150) / 28) as usize;
+            if let Some(row) = ordered.get(scroll + vis) {
+                let line_idx = row.line_index;
+                let text = TASKS_TEXT
+                    .get_or_init(|| Mutex::new(String::new()))
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                if x < 48 {
+                    if let Some(updated) = crate::tasks::toggle_checklist_line(&text, line_idx) {
+                        apply_windows_tasks_text(updated);
+                        unsafe { update_countdown_timer(hwnd) };
+                    }
+                } else if (342..=386).contains(&x) {
+                    let now_u64 = crate::tasks::now_unix_epoch_seconds().max(0) as u64;
+                    if let Ok(updated) =
+                        crate::tasks::postpone_task_line(&text, line_idx, now_u64, 15 * 60)
+                    {
+                        apply_windows_tasks_text(updated);
+                        unsafe { update_countdown_timer(hwnd) };
+                    }
+                } else if (390..=432).contains(&x) || x < 340 {
+                    *TASK_INPUT
+                        .get_or_init(|| Mutex::new(String::new()))
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = row.title.clone();
+                    *TASK_EDITING_LINE
+                        .get_or_init(|| Mutex::new(None))
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = Some(line_idx);
+                    TASK_INPUT_FOCUSED.store(true, Ordering::SeqCst);
+                    PINNED_EXPANDED.store(true, Ordering::SeqCst);
+                } else if x >= 436
+                    && let Some(updated) = crate::tasks::delete_task_line(&text, line_idx)
+                {
+                    *TASK_EDITING_LINE
+                        .get_or_init(|| Mutex::new(None))
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = None;
+                    apply_windows_tasks_text(updated);
+                    unsafe { update_countdown_timer(hwnd) };
+                }
+            }
+        }
+        return;
+    }
+
+    if page == PLAN_PAGE_NOTES {
+        if NOTE_NEW_BUTTON.contains(x, y) {
+            let mut store = NOTES_STORE
+                .get_or_init(|| Mutex::new(superior_core::notes_store::NotesStore::default()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let next_num = store.notes.len() + 1;
+            if let Ok(idx) = store.create_note(&format!("Note {next_num}"), "New note") {
+                SELECTED_NOTE_IDX.store(idx, Ordering::SeqCst);
+                NOTE_EDITOR_FOCUSED.store(true, Ordering::SeqCst);
+                PINNED_EXPANDED.store(true, Ordering::SeqCst);
+                drop(store);
+                persist_windows_notes();
+            }
+            return;
+        }
+        if NOTE_DEL_BUTTON.contains(x, y) {
+            let mut store = NOTES_STORE
+                .get_or_init(|| Mutex::new(superior_core::notes_store::NotesStore::default()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let sel = SELECTED_NOTE_IDX.load(Ordering::SeqCst);
+            if store.delete_note(sel) {
+                if sel >= store.notes.len() && sel > 0 {
+                    SELECTED_NOTE_IDX.store(sel - 1, Ordering::SeqCst);
+                }
+                NOTE_EDITOR_FOCUSED.store(false, Ordering::SeqCst);
+                drop(store);
+                persist_windows_notes();
+            }
+            return;
+        }
+        if (118..=258).contains(&y) && (20..=160).contains(&x) {
+            let row = ((y - 118) / 28) as usize;
+            let len = NOTES_STORE
+                .get_or_init(|| Mutex::new(superior_core::notes_store::NotesStore::default()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .notes
+                .len();
+            if row < len {
+                SELECTED_NOTE_IDX.store(row, Ordering::SeqCst);
+                NOTE_EDITOR_FOCUSED.store(false, Ordering::SeqCst);
+            }
+            return;
+        }
+        if NOTE_EDITOR_BOX.contains(x, y) {
+            let mut store = NOTES_STORE
+                .get_or_init(|| Mutex::new(superior_core::notes_store::NotesStore::default()))
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if store.notes.is_empty()
+                && let Ok(idx) = store.create_note("Quick Note", " ")
+            {
+                SELECTED_NOTE_IDX.store(idx, Ordering::SeqCst);
+                let _ = store.update_note(0, "");
+            }
+            NOTE_EDITOR_FOCUSED.store(true, Ordering::SeqCst);
+            PINNED_EXPANDED.store(true, Ordering::SeqCst);
+            return;
+        }
+        NOTE_EDITOR_FOCUSED.store(false, Ordering::SeqCst);
     }
 }
 
@@ -3821,6 +4319,20 @@ pub(crate) fn handle_settings_click(hwnd: HWND, x: i32, y: i32) {
                     let settings = settings_snapshot().unwrap_or_default();
                     weather.configure(settings.weather_enabled, &settings.weather_city);
                 }
+            } else if STYLE_LYRICS_BUTTON.contains(x, y) {
+                let next = !settings_snapshot().is_some_and(|s| s.lyrics_enabled);
+                if update_saved_settings(|s| s.lyrics_enabled = next) {
+                    sync_windows_lyrics_if_needed(true);
+                }
+            } else if STYLE_WATER_BUTTON.contains(x, y) {
+                let next = !settings_snapshot().is_some_and(|s| s.water_reminder_enabled);
+                if update_saved_settings(|s| s.water_reminder_enabled = next) {
+                    with_water_reminder(|w| w.ensure_enabled(next, Instant::now()));
+                    unsafe { update_countdown_timer(hwnd) };
+                }
+            } else if STYLE_AGENTS_BUTTON.contains(x, y) {
+                let next = !settings_snapshot().is_some_and(|s| s.agents_enabled);
+                let _ = update_saved_settings(|s| s.agents_enabled = next);
             }
         }
         STYLE_PAGE_PREFS => {
@@ -4315,5 +4827,58 @@ mod tests {
             FrameDriveMode::Stopped,
             false
         ));
+    }
+
+    #[test]
+    fn passive_collapsed_visualizer_caps_drive_fps_at_30() {
+        let base = FrameDriveInputs {
+            anim_active: false,
+            reduced_motion: false,
+            shader_animated: true,
+            expanded: false,
+            spectrum_ready: true,
+            media_playing: true,
+            spectrum_enabled: true,
+            on_media_tab: true,
+            pill_shows_media: true,
+            lookup_open: false,
+            pointer_over_island: false,
+            hover_glow_settling: false,
+            transition_running: false,
+            animated_background: AnimatedBackground::ActiveOnly,
+        };
+        assert_eq!(
+            superior_core::layout::effective_drive_target_fps(base, 60),
+            30
+        );
+
+        let mut hovered = base;
+        hovered.pointer_over_island = true;
+        assert_eq!(
+            superior_core::layout::effective_drive_target_fps(hovered, 60),
+            60
+        );
+
+        let mut expanded_media = base;
+        expanded_media.expanded = true;
+        assert_eq!(
+            superior_core::layout::effective_drive_target_fps(expanded_media, 60),
+            60
+        );
+    }
+
+    #[test]
+    fn clipboard_filter_preserves_original_indices_for_actions() {
+        let items = vec![
+            "alpha token".to_owned(),
+            "beta secret".to_owned(),
+            "alpha note".to_owned(),
+        ];
+        let filtered = crate::clipboard::filter_clips(&items, "alpha");
+        assert_eq!(
+            filtered,
+            vec![(0, "alpha token".to_owned()), (2, "alpha note".to_owned())]
+        );
+        assert_eq!(crate::clipboard::ClipboardFilterKind::Images.label(), "IMG");
     }
 }

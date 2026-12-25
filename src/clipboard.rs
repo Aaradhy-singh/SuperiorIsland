@@ -572,25 +572,7 @@ pub fn parse_dib_to_thumbnail(dib_bytes: &[u8]) -> Option<ClipboardImage> {
     })
 }
 
-/// Filters clipboard clips case-insensitively while preserving original slot indices.
-#[cfg(test)]
-pub fn filter_clips(items: &[String], query: &str) -> Vec<(usize, String)> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return items
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (i, s.clone()))
-            .collect();
-    }
-    let needle = trimmed.to_ascii_lowercase();
-    items
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.to_ascii_lowercase().contains(&needle))
-        .map(|(i, s)| (i, s.clone()))
-        .collect()
-}
+pub use superior_core::models::{ClipboardFilterKind, filter_clips};
 
 pub fn should_skip_clipboard_capture(
     has_exclude_format: bool,

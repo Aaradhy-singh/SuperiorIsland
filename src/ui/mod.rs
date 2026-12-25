@@ -13,19 +13,22 @@ pub(crate) mod tools;
 pub(crate) mod volume;
 
 use crate::clipboard::ClipboardSnapshot;
+use crate::lyrics::LyricsSnapshot;
 use crate::system::SystemSnapshot;
 use crate::{
-    AudioSnapshot, MediaSnapshot, ShelfItem, WeatherSnapshot, brightness, controls, dnd,
+    AudioSnapshot, MediaSnapshot, ShelfItem, WeatherSnapshot, agents, brightness, controls, dnd,
     notifications, privacy, spectrum,
 };
 
 pub(crate) struct ExpandedSnapshots {
     pub(crate) media: MediaSnapshot,
+    pub(crate) lyrics: LyricsSnapshot,
     pub(crate) audio: AudioSnapshot,
     pub(crate) controls: controls::ControlsSnapshot,
     pub(crate) brightness: brightness::BrightnessSnapshot,
     pub(crate) clipboard: ClipboardSnapshot,
     pub(crate) system: SystemSnapshot,
+    pub(crate) agents: agents::AgentsSnapshot,
     pub(crate) privacy: privacy::PrivacySnapshot,
     pub(crate) spectrum: spectrum::SpectrumSnapshot,
     pub(crate) weather: WeatherSnapshot,

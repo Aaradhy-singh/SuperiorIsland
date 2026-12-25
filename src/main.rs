@@ -35,7 +35,7 @@ mod icons;
 mod launcher;
 #[cfg(target_os = "windows")]
 mod lookup;
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(target_os = "windows")]
 mod lyrics;
 #[cfg(target_os = "windows")]
 mod media;
@@ -43,6 +43,8 @@ mod media;
 mod modules;
 #[cfg(target_os = "windows")]
 mod net;
+#[cfg(target_os = "windows")]
+mod notes;
 #[cfg(target_os = "windows")]
 mod notifications;
 #[cfg(target_os = "windows")]
@@ -63,7 +65,7 @@ mod startup;
 mod state;
 #[cfg(target_os = "windows")]
 mod system;
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(target_os = "windows")]
 mod tasks;
 #[cfg(target_os = "windows")]
 mod theme;
@@ -104,6 +106,8 @@ use icons::IconCache;
 use launcher::search_targets;
 #[cfg(target_os = "windows")]
 use lookup::LookupClient;
+#[cfg(target_os = "windows")]
+use lyrics::LyricsClient;
 #[cfg(target_os = "windows")]
 use media::{Availability, MediaClient, MediaSnapshot, PlaybackState};
 #[cfg(target_os = "windows")]
@@ -731,6 +735,9 @@ fn platform_main() {
         let (media_client, _media_worker) =
             MediaClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = MEDIA.set(media_client);
+        let (lyrics_client, _lyrics_worker) =
+            LyricsClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
+        let _ = LYRICS.set(lyrics_client);
         let (spectrum_client, _spectrum_worker) =
             SpectrumClient::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = SPECTRUM.set(spectrum_client);
@@ -783,10 +790,27 @@ fn platform_main() {
             IconCache::start_with_notify(notify_hwnd, WM_PROVIDER_UPDATED);
         let _ = ICON_CACHE.set(icon_cache);
 
+        let missed_tasks_banner = init_tasks_and_notes_state();
+        with_water_reminder(|_| {});
         refresh_cached_snapshots();
         update_click_through_style(hwnd);
         present_overlay(hwnd);
         update_countdown_timer(hwnd);
+        if let Some((count, sample)) = missed_tasks_banner {
+            let body = if count > 1 {
+                format!("{sample} (+{} more overdue)", count - 1)
+            } else {
+                sample
+            };
+            show_pill_notification_banner(
+                hwnd,
+                0,
+                "Overdue Task",
+                &format!("{count} Overdue on Startup"),
+                &body,
+                NOTIF_ALERT_MS,
+            );
+        }
         if frame_stats_enabled() {
             let _ = SetTimer(hwnd, FRAME_STATS_TIMER_ID, FRAME_STATS_FLUSH_MS, None);
         }
@@ -889,12 +913,7 @@ fn platform_main() {
                     set_high_res_timer(true);
                     let anim_now = ANIM_ACTIVE.load(Ordering::SeqCst);
                     let hz = CACHED_MONITOR_HZ.load(Ordering::SeqCst);
-                    let expanded_now = EXPANDED.load(Ordering::SeqCst);
-                    let eff_fps = if anim_now || expanded_now {
-                        settings_now.target_fps
-                    } else {
-                        settings_now.target_fps.min(60)
-                    };
+                    let eff_fps = effective_drive_target_fps_now(&settings_now);
                     let min_interval =
                         Duration::from_millis(adaptive_frame_interval_ms(hz, eff_fps) as u64);
 
@@ -1026,6 +1045,9 @@ fn platform_main() {
         FOREGROUND_HOOK_HWND.store(0, Ordering::SeqCst);
         if let Some(media) = MEDIA.get() {
             media.shutdown();
+        }
+        if let Some(lyrics) = LYRICS.get() {
+            lyrics.shutdown();
         }
         if let Some(spectrum) = SPECTRUM.get() {
             spectrum.shutdown();

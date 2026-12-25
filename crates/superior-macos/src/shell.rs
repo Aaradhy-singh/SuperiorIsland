@@ -6,16 +6,18 @@ use crate::controls;
 use crate::instance;
 use crate::launcher;
 use crate::lookup;
+use crate::lyrics;
 use crate::media;
 use crate::notifications;
 use crate::system::MacSystemSampler;
 use crate::tools;
+use crate::tray::{self, MacTrayCommand};
 use crate::weather;
 use objc2_app_kit::{NSColor, NSEvent, NSScreen, NSView, NSWindowCollectionBehavior};
 use objc2_foundation::MainThreadMarker;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use superior_core::controller::{IslandController, UiAction};
@@ -48,6 +50,7 @@ use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 #[derive(Clone, Copy, Debug)]
 enum UserEvent {
     RevealWindow,
+    TrayEvent,
     Wake,
 }
 
@@ -160,6 +163,8 @@ struct AsyncUpdates {
     system_accent: Option<Option<u32>>,
     controls: Option<ControlsSnapshot>,
     dnd: Option<DndStatus>,
+    lyrics: Option<(u64, superior_core::lyrics::LyricsSnapshot)>,
+    agents: Option<superior_core::agents::AgentsSnapshot>,
 }
 
 struct MacAppState {
@@ -175,6 +180,7 @@ struct MacAppState {
     last_controls_poll: Instant,
     last_weather_poll: Instant,
     last_sys_poll: Instant,
+    last_agents_poll: Instant,
     last_active_tab: u32,
     modifiers: ModifiersState,
     cursor_dip: Option<(i32, i32)>,
@@ -188,6 +194,9 @@ struct MacAppState {
     geo_cache: Arc<Mutex<Option<GeoCache>>>,
     sys_sampler: Arc<Mutex<MacSystemSampler>>,
     modal_picker_active: Arc<AtomicBool>,
+    lyrics_seq: Arc<AtomicU64>,
+    last_applied_lyrics_seq: u64,
+    tray: Option<tray::MacTrayClient>,
     cached_ui: Option<(u32, u32, Vec<u8>)>,
     last_dims_px: (u32, u32),
     last_pos_px: (i32, i32),
@@ -207,6 +216,8 @@ impl MacAppState {
         controller.set_notification_access(notifications::poll_macos_notification_access(
             initial_notifs,
         ));
+        controller.snapshots.agents =
+            superior_core::agents::sample_local_agents(controller.settings.agents_enabled);
         let now = Instant::now();
         Self {
             window: None,
@@ -221,6 +232,7 @@ impl MacAppState {
             last_controls_poll: now - Duration::from_secs(5),
             last_weather_poll: now - Duration::from_secs(1800),
             last_sys_poll: now - Duration::from_secs(5),
+            last_agents_poll: now - Duration::from_secs(5),
             last_active_tab: TAB_MEDIA,
             modifiers: ModifiersState::empty(),
             cursor_dip: None,
@@ -234,6 +246,9 @@ impl MacAppState {
             geo_cache: Arc::new(Mutex::new(None)),
             sys_sampler: Arc::new(Mutex::new(MacSystemSampler::new())),
             modal_picker_active: Arc::new(AtomicBool::new(false)),
+            lyrics_seq: Arc::new(AtomicU64::new(0)),
+            last_applied_lyrics_seq: 0,
+            tray: None,
             cached_ui: None,
             last_dims_px: (0, 0),
             last_pos_px: (i32::MIN, i32::MIN),
@@ -660,6 +675,18 @@ impl MacAppState {
                         let _ = launcher::launch_target_command(&target);
                     });
                 }
+                UiAction::FetchLyrics {
+                    title,
+                    artist,
+                    album,
+                    duration_ms,
+                    ..
+                } => {
+                    self.spawn_lyrics_fetch(title, artist, album, duration_ms);
+                }
+                UiAction::RefreshAgents => {
+                    self.spawn_agents_refresh();
+                }
                 UiAction::NotifyTimerAlert { title, body } => {
                     if !self.controller.settings.focus_mode
                         && !(self.controller.settings.respect_dnd
@@ -695,6 +722,85 @@ impl MacAppState {
                     }
                 }
                 UiAction::RequestQuit => {
+                    event_loop.exit();
+                }
+            }
+        }
+    }
+
+    fn spawn_lyrics_fetch(&self, title: String, artist: String, album: String, duration_ms: u64) {
+        let seq = self.lyrics_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let enabled = self.controller.settings.lyrics_enabled;
+        let cache_mb = self.controller.settings.lyrics_cache_max_mb;
+        let updates = Arc::clone(&self.async_updates);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let snap =
+                lyrics::fetch_lyrics(enabled, &title, &artist, &album, duration_ms, cache_mb);
+            if let Ok(mut u) = updates.lock() {
+                u.lyrics = Some((seq, snap));
+            }
+            let _ = proxy.send_event(UserEvent::Wake);
+        });
+    }
+
+    fn spawn_agents_refresh(&self) {
+        let enabled = self.controller.settings.agents_enabled;
+        let updates = Arc::clone(&self.async_updates);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let snap = superior_core::agents::sample_local_agents(enabled);
+            if let Ok(mut u) = updates.lock() {
+                u.agents = Some(snap);
+            }
+            let _ = proxy.send_event(UserEvent::Wake);
+        });
+    }
+
+    fn handle_tray_commands(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        let cmds = tray.drain_commands();
+        for cmd in cmds {
+            match cmd {
+                MacTrayCommand::ToggleVisible => {
+                    self.controller.visible = !self.controller.visible;
+                    self.controller.needs_repaint = true;
+                    if let Some(win) = &self.window {
+                        win.set_visible(self.controller.visible);
+                        if self.controller.visible {
+                            win.request_redraw();
+                        }
+                    }
+                }
+                MacTrayCommand::ToggleExpand => {
+                    if !self.controller.visible {
+                        self.controller.visible = true;
+                        if let Some(win) = &self.window {
+                            win.set_visible(true);
+                        }
+                    }
+                    self.controller.toggle_expand();
+                    if let Some(win) = &self.window {
+                        win.request_redraw();
+                    }
+                }
+                MacTrayCommand::ToggleWater => {
+                    let next = !self.controller.settings.water_reminder_enabled;
+                    self.controller.settings.water_reminder_enabled = next;
+                    self.controller
+                        .water_reminder
+                        .ensure_enabled(next, Instant::now());
+                    let _ = self.controller.settings.save();
+                    self.controller.needs_repaint = true;
+                    if self.controller.visible
+                        && let Some(win) = &self.window
+                    {
+                        win.request_redraw();
+                    }
+                }
+                MacTrayCommand::Quit => {
                     event_loop.exit();
                 }
             }
@@ -801,6 +907,22 @@ impl MacAppState {
                 self.controller.snapshots.dnd = dnd;
                 self.controller.needs_repaint = true;
             }
+            if let Some((seq, lyr)) = u.lyrics.take()
+                && seq >= self.last_applied_lyrics_seq
+            {
+                self.last_applied_lyrics_seq = seq;
+                if self.controller.snapshots.lyrics != lyr {
+                    self.controller.snapshots.lyrics = lyr;
+                    self.controller.lyrics_plain_scroll = 0;
+                    self.controller.needs_repaint = true;
+                }
+            }
+            if let Some(ag) = u.agents.take()
+                && self.controller.snapshots.agents != ag
+            {
+                self.controller.snapshots.agents = ag;
+                self.controller.needs_repaint = true;
+            }
         }
         if !self.controller.settings.focus_mode
             && !(self.controller.settings.respect_dnd && self.controller.snapshots.dnd.active)
@@ -823,6 +945,7 @@ impl MacAppState {
             }
         }
 
+        let mut media_changed = false;
         if let Ok(g) = self.shared_snaps.lock() {
             if self.controller.snapshots.audio != g.audio {
                 self.controller.snapshots.audio = g.audio.clone();
@@ -839,6 +962,7 @@ impl MacAppState {
             if self.controller.snapshots.media != g.media {
                 self.controller.snapshots.media = g.media.clone();
                 self.controller.needs_repaint = true;
+                media_changed = true;
             }
             if self.controller.snapshots.system != g.system {
                 let sys = g.system.clone();
@@ -847,6 +971,17 @@ impl MacAppState {
                 self.controller.snapshots.system = sys;
                 self.controller.needs_repaint = true;
             }
+        }
+        if media_changed
+            && let Some(UiAction::FetchLyrics {
+                title,
+                artist,
+                album,
+                duration_ms,
+                ..
+            }) = self.controller.sync_lyrics_for_current_track(false)
+        {
+            self.spawn_lyrics_fetch(title, artist, album, duration_ms);
         }
 
         let pill_mode = effective_pill_mode(&self.controller.settings);
@@ -962,6 +1097,15 @@ impl MacAppState {
             });
         }
 
+        if self.controller.settings.agents_enabled
+            && self.controller.expanded
+            && self.controller.active_tab == TAB_SYSTEM
+            && now.duration_since(self.last_agents_poll) >= Duration::from_secs(5)
+        {
+            self.last_agents_poll = now;
+            self.spawn_agents_refresh();
+        }
+
         if self.controller.settings.weather_enabled
             && now.duration_since(self.last_weather_poll) >= Duration::from_secs(20 * 60)
         {
@@ -1075,6 +1219,12 @@ impl ApplicationHandler<UserEvent> for MacAppState {
                 let px_h = win.inner_size().height.max(1);
                 self.compositor = WgpuCompositor::try_create(Arc::clone(&win), px_w, px_h).ok();
                 self.window = Some(win);
+                if self.tray.is_none() {
+                    let tray_proxy = self.proxy.clone();
+                    self.tray = Some(tray::MacTrayClient::start(move || {
+                        let _ = tray_proxy.send_event(UserEvent::TrayEvent);
+                    }));
+                }
                 self.sync_window_geometry();
                 self.render_now();
             }
@@ -1085,7 +1235,7 @@ impl ApplicationHandler<UserEvent> for MacAppState {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::RevealWindow => {
                 self.controller.visible = true;
@@ -1095,7 +1245,11 @@ impl ApplicationHandler<UserEvent> for MacAppState {
                     win.request_redraw();
                 }
             }
+            UserEvent::TrayEvent => {
+                self.handle_tray_commands(event_loop);
+            }
             UserEvent::Wake => {
+                self.handle_tray_commands(event_loop);
                 self.poll_background_if_due();
                 if self.controller.visible
                     && self.controller.needs_repaint
@@ -1248,23 +1402,22 @@ impl ApplicationHandler<UserEvent> for MacAppState {
                         )],
                         event_loop,
                     );
-                } else if self.controller.lookup_open {
+                } else if self.controller.has_text_input_focus() {
                     match event.logical_key {
                         Key::Named(NamedKey::Escape) => {
-                            self.controller.lookup_open = false;
-                            self.controller.needs_repaint = true;
+                            self.controller.on_text_escape();
                         }
                         Key::Named(NamedKey::Backspace) => {
-                            self.controller.on_lookup_backspace();
+                            self.controller.on_text_backspace();
                         }
                         Key::Named(NamedKey::Enter) => {
-                            let acts = self.controller.submit_lookup();
+                            let acts = self.controller.on_text_enter();
                             self.dispatch_actions(acts, event_loop);
                         }
                         _ => {
                             if let Some(text) = event.text {
                                 for ch in text.chars() {
-                                    self.controller.on_lookup_char(ch);
+                                    self.controller.on_text_char(ch);
                                 }
                             }
                         }
@@ -1313,8 +1466,25 @@ impl ApplicationHandler<UserEvent> for MacAppState {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.handle_tray_commands(event_loop);
         if !self.controller.visible {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            if self.controller.water_reminder.is_running() || !self.controller.tasks_load_error {
+                let _ = self.controller.step_animation(0.0);
+                for act in self.controller.drain_pending_actions() {
+                    if let UiAction::NotifyTimerAlert { title, body } = act {
+                        std::thread::spawn(move || {
+                            controls::send_timer_notification(&title, &body)
+                        });
+                    }
+                }
+                let wait_ms =
+                    (superior_core::calendar::ms_until_next_minute_now() as u64).min(15_000);
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    Instant::now() + Duration::from_millis(wait_ms.max(500)),
+                ));
+            } else {
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
             return;
         }
         let now = Instant::now();
@@ -1332,8 +1502,11 @@ impl ApplicationHandler<UserEvent> for MacAppState {
 
         match mode {
             FrameDriveMode::Drive => {
-                event_loop
-                    .set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+                let fps = self.controller.effective_drive_target_fps().clamp(15, 120);
+                let frame_ms = (1000 / fps as u64).max(8);
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    now + Duration::from_millis(frame_ms),
+                ));
             }
             FrameDriveMode::Heartbeat => {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_secs(1)));

@@ -264,12 +264,12 @@ pub(crate) fn hovered_tooltip_text(
 
     if let Some(tab) = tab_at(hx, hy) {
         let label = match tab {
-            TAB_MEDIA => "Media Controls",
+            TAB_MEDIA => "Media & Lyrics",
             TAB_VOLUME => "Volume, Display & Controls",
             TAB_CLIPBOARD => "Clipboard History",
-            TAB_TIMER => "Countdown, Stopwatch & Focus",
+            TAB_TIMER => "Timers & Water Reminder",
             TAB_SYSTEM => "System Telemetry",
-            TAB_PLAN => "Calendar & Live Weather",
+            TAB_PLAN => "Plan · Calendar, Tasks, Notes & Weather",
             TAB_SHELF => "File Shelf",
             TAB_TOOLS => "Tools · Color · Shot · OCR · QR",
             TAB_SETTINGS => "Themes, Shader FX & Shell",
@@ -621,12 +621,19 @@ pub(crate) fn paint_overlay_surface_with_snaps(
     );
 
     match ACTIVE_TAB.load(Ordering::SeqCst) {
-        TAB_MEDIA => paint_media_tab(surface, settings, snaps, strings, theme),
+        TAB_MEDIA => paint_media_tab(
+            surface,
+            settings,
+            snaps,
+            strings,
+            theme,
+            crate::media::current_windows_ticks(),
+        ),
         TAB_VOLUME => paint_volume_tab(surface, snaps, strings, theme),
         TAB_CLIPBOARD => paint_clipboard_tab(surface, snaps, strings, theme),
         TAB_TIMER => paint_timer_tab(surface, theme),
         TAB_SYSTEM => paint_system_tab(surface, snaps, theme),
-        TAB_PLAN => paint_plan_tab(surface, settings, snaps, strings, theme),
+        TAB_PLAN => paint_plan_tab(surface, settings, snaps, theme),
         TAB_TOOLS => paint_tools_tab(surface, snaps, strings, theme),
         TAB_SHELF => paint_shelf_tab(surface, settings, snaps, strings, theme),
         TAB_SETTINGS => paint_settings_tab(surface, settings, snaps, strings, theme),

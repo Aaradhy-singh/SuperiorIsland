@@ -1,17 +1,27 @@
 use crate::calendar;
 use crate::layout::*;
 use crate::lookup::{LocalCommandOutcome, try_local_command};
+use crate::lyrics::{self, LyricsStatus};
 use crate::models::{
-    AppNotification, AudioAction, BrightnessAction, ControlsAction, ExpandedSnapshots,
-    LaunchTarget, LookupSnapshot, LookupStatus, NotificationAccess, PlaybackState, SystemSnapshot,
-    TransportAction,
+    AppNotification, AudioAction, BrightnessAction, ClipboardFilterKind, ControlsAction,
+    ExpandedSnapshots, LaunchTarget, LookupSnapshot, LookupStatus, NotificationAccess,
+    PlaybackState, SystemSnapshot, TransportAction, filter_clips,
 };
+use crate::notes_store::NotesStore;
 use crate::painter::{ColorPickPreview, PaintState, paint_layered};
-use crate::settings::{AccentMode, CollapsedPillMode, SCALE_PRESETS, Settings, next_top_gap_dip};
+use crate::settings::{
+    AccentMode, CollapsedPillMode, SCALE_PRESETS, Settings, next_top_gap_dip,
+    next_water_interval_minutes,
+};
 use crate::shelf::FileShelf;
 use crate::surface::Canvas2d;
+use crate::tasks::{
+    TaskReminderQueue, TaskRow, add_task_line, delete_task_line, load_tasks_text,
+    now_unix_epoch_seconds, parse_checklist_rows, postpone_task_line, save_tasks_text,
+    sorted_open_then_done_rows, toggle_checklist_line, update_task_line,
+};
 use crate::theme::Theme;
-use crate::timer::{CountdownTimer, FocusPhase, PomodoroTimer, Stopwatch};
+use crate::timer::{CountdownTimer, FocusPhase, PomodoroTimer, Stopwatch, WaterReminder};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -36,7 +46,10 @@ pub enum UiAction {
     ClipboardDeleteImage(usize),
     ClipboardClear,
     ClipboardCopyString(String),
-    ConfigureWeather { enabled: bool, city: String },
+    ConfigureWeather {
+        enabled: bool,
+        city: String,
+    },
     RefreshWeather,
     PickShelfFile,
     PasteIntoShelf,
@@ -49,7 +62,18 @@ pub enum UiAction {
     PickCustomAccent,
     QuickLookupQuery(String),
     LaunchTarget(String),
-    NotifyTimerAlert { title: String, body: String },
+    FetchLyrics {
+        title: String,
+        artist: String,
+        album: String,
+        duration_ms: u64,
+        force: bool,
+    },
+    RefreshAgents,
+    NotifyTimerAlert {
+        title: String,
+        body: String,
+    },
     SetNotificationsEnabled(bool),
     UpdateAutostart(bool),
     SaveSettings(Settings),
@@ -67,6 +91,27 @@ pub struct IslandController {
     pub style_page: u32,
     pub style_theme_scroll_px: i32,
     pub timer_mode: u32,
+    pub media_lyrics_view: bool,
+    pub lyrics_plain_scroll: usize,
+    pub last_lyrics_track_key: String,
+    pub clipboard_filter: ClipboardFilterKind,
+    pub clipboard_search_focused: bool,
+    pub clipboard_search_query: String,
+    pub plan_page: u32,
+    pub tasks_text: String,
+    pub tasks_rows: Vec<TaskRow>,
+    pub tasks_queue: TaskReminderQueue,
+    pub tasks_load_error: bool,
+    pub tasks_scroll: usize,
+    pub task_input: String,
+    pub task_input_focused: bool,
+    pub task_due_preset: u8,
+    pub task_editing_line: Option<usize>,
+    pub task_status_msg: String,
+    pub notes_store: NotesStore,
+    pub selected_note_idx: usize,
+    pub note_editor_focused: bool,
+    pub note_status_msg: String,
     pub tool_page: u32,
     pub calendar_offset_months: i32,
     pub shelf_app_picker_open: bool,
@@ -79,6 +124,7 @@ pub struct IslandController {
     pub countdown: CountdownTimer,
     pub stopwatch: Stopwatch,
     pub pomodoro: PomodoroTimer,
+    pub water_reminder: WaterReminder,
     pub shelf: FileShelf,
     pub launch_targets: Vec<LaunchTarget>,
     pub spark_cpu: VecDeque<u8>,
@@ -112,6 +158,23 @@ impl IslandController {
             shelf_items: shelf.items().to_vec(),
             ..Default::default()
         };
+        let now_inst = Instant::now();
+        let mut water_reminder = WaterReminder::from_minutes(settings.water_interval_minutes);
+        water_reminder.ensure_enabled(settings.water_reminder_enabled, now_inst);
+
+        let (tasks_text, tasks_load_error) = load_tasks_text();
+        let tasks_rows = if tasks_load_error {
+            Vec::new()
+        } else {
+            parse_checklist_rows(&tasks_text)
+        };
+        let mut tasks_queue = TaskReminderQueue::default();
+        if !tasks_load_error {
+            tasks_queue.replace_from_text(&tasks_text);
+            let _ = tasks_queue.seed_on_startup(now_unix_epoch_seconds());
+        }
+        let notes_store = NotesStore::load_default();
+
         let mut ctrl = Self {
             settings,
             snapshots,
@@ -122,6 +185,31 @@ impl IslandController {
             style_page: STYLE_PAGE_COLORS,
             style_theme_scroll_px: 0,
             timer_mode: TIMER_MODE_COUNTDOWN,
+            media_lyrics_view: false,
+            lyrics_plain_scroll: 0,
+            last_lyrics_track_key: String::new(),
+            clipboard_filter: ClipboardFilterKind::All,
+            clipboard_search_focused: false,
+            clipboard_search_query: String::new(),
+            plan_page: PLAN_PAGE_CALENDAR,
+            tasks_text,
+            tasks_rows,
+            tasks_queue,
+            tasks_load_error,
+            tasks_scroll: 0,
+            task_input: String::new(),
+            task_input_focused: false,
+            task_due_preset: 1,
+            task_editing_line: None,
+            task_status_msg: if tasks_load_error {
+                "Could not read tasks.txt cleanly".to_owned()
+            } else {
+                String::new()
+            },
+            notes_store,
+            selected_note_idx: 0,
+            note_editor_focused: false,
+            note_status_msg: String::new(),
             tool_page: TOOL_COLOR,
             calendar_offset_months: 0,
             shelf_app_picker_open: false,
@@ -134,6 +222,7 @@ impl IslandController {
             countdown: CountdownTimer::default(),
             stopwatch: Stopwatch::default(),
             pomodoro: PomodoroTimer::default(),
+            water_reminder,
             shelf,
             launch_targets,
             spark_cpu: VecDeque::from(vec![8; 6]),
@@ -214,11 +303,128 @@ impl IslandController {
         let any_timer_running = self.countdown.is_running()
             || self.stopwatch.is_running()
             || self.pomodoro.is_running()
+            || self.water_reminder.is_running()
             || self.active_banner_deadline.is_some();
         if mode == FrameDriveMode::Stopped && any_timer_running {
             FrameDriveMode::Heartbeat
         } else {
             mode
+        }
+    }
+
+    pub fn effective_drive_target_fps(&self) -> u32 {
+        let th = effective_theme(&self.settings, &self.snapshots.media, self.system_accent);
+        let inputs = FrameDriveInputs {
+            anim_active: self.anim_active,
+            reduced_motion: self.settings.reduced_motion,
+            shader_animated: th.effect.is_animated(),
+            expanded: self.expanded,
+            spectrum_ready: self.snapshots.spectrum.active,
+            media_playing: self.snapshots.media.playback == PlaybackState::Playing,
+            spectrum_enabled: self.settings.spectrum_style != crate::settings::SpectrumStyle::Off,
+            on_media_tab: self.active_tab == TAB_MEDIA,
+            pill_shows_media: effective_pill_mode(&self.settings) == CollapsedPillMode::ClockMedia,
+            lookup_open: self.lookup_open,
+            pointer_over_island: self.pointer_over_island,
+            hover_glow_settling: self.rig.has_hover_glow_settling(),
+            transition_running: self.rig.has_active_transition(),
+            animated_background: self.settings.animated_background,
+        };
+        effective_drive_target_fps(inputs, self.settings.target_fps)
+    }
+
+    pub fn clear_text_focus(&mut self) {
+        self.clipboard_search_focused = false;
+        self.task_input_focused = false;
+        self.note_editor_focused = false;
+    }
+
+    pub fn has_text_input_focus(&self) -> bool {
+        self.lookup_open
+            || (self.expanded
+                && ((self.active_tab == TAB_CLIPBOARD && self.clipboard_search_focused)
+                    || (self.active_tab == TAB_PLAN
+                        && (self.task_input_focused || self.note_editor_focused))))
+    }
+
+    pub fn sync_lyrics_for_current_track(&mut self, force: bool) -> Option<UiAction> {
+        if !self.settings.lyrics_enabled {
+            self.last_lyrics_track_key.clear();
+            if self.snapshots.lyrics.status != LyricsStatus::Disabled {
+                self.snapshots.lyrics = crate::lyrics::LyricsSnapshot {
+                    status: LyricsStatus::Disabled,
+                    status_note: "Lyrics off (enable in Style > Options)".to_owned(),
+                    ..Default::default()
+                };
+                self.needs_repaint = true;
+            }
+            return None;
+        }
+        let title = self.snapshots.media.title.trim();
+        if title.is_empty() {
+            self.last_lyrics_track_key.clear();
+            if self.snapshots.lyrics.status != LyricsStatus::Unavailable {
+                self.snapshots.lyrics = crate::lyrics::LyricsSnapshot {
+                    status: LyricsStatus::Unavailable,
+                    status_note: "Play a track to fetch lyrics".to_owned(),
+                    ..Default::default()
+                };
+                self.needs_repaint = true;
+            }
+            return None;
+        }
+        let key = lyrics::track_key(
+            title,
+            &self.snapshots.media.artist,
+            &self.snapshots.media.album_title,
+            self.snapshots.media.duration_ms,
+        );
+        if !force && key == self.last_lyrics_track_key {
+            return None;
+        }
+        self.last_lyrics_track_key = key.clone();
+        self.lyrics_plain_scroll = 0;
+        self.snapshots.lyrics = crate::lyrics::LyricsSnapshot {
+            track_key: key,
+            status: LyricsStatus::Loading,
+            status_note: "Fetching lyrics from lrclib.net...".to_owned(),
+            ..Default::default()
+        };
+        self.needs_repaint = true;
+        Some(UiAction::FetchLyrics {
+            title: title.to_owned(),
+            artist: self.snapshots.media.artist.clone(),
+            album: self.snapshots.media.album_title.clone(),
+            duration_ms: self.snapshots.media.duration_ms,
+            force,
+        })
+    }
+
+    fn reload_tasks_from_text(&mut self, text: String) {
+        self.tasks_text = text;
+        self.tasks_rows = parse_checklist_rows(&self.tasks_text);
+        self.tasks_queue.replace_from_text(&self.tasks_text);
+        self.needs_repaint = true;
+    }
+
+    fn persist_tasks(&mut self) {
+        if self.tasks_load_error {
+            return;
+        }
+        match save_tasks_text(&self.tasks_text) {
+            Ok(()) => self.task_status_msg.clear(),
+            Err(err) => self.task_status_msg = err,
+        }
+    }
+
+    fn persist_notes(&mut self) {
+        if let Err(err) = self
+            .notes_store
+            .save_to(&crate::notes_store::notes_file_path())
+        {
+            self.note_status_msg = err;
+        } else {
+            self.note_status_msg = "Saved to notes.txt".to_owned();
         }
     }
 
@@ -383,6 +589,24 @@ impl IslandController {
                 self.needs_repaint = true;
                 return true;
             }
+        } else if self.active_tab == TAB_MEDIA && self.media_lyrics_view {
+            let max_scroll = self.snapshots.lyrics.lines.len().saturating_sub(4);
+            let next = (self.lyrics_plain_scroll as i32 - delta_lines).clamp(0, max_scroll as i32)
+                as usize;
+            if next != self.lyrics_plain_scroll {
+                self.lyrics_plain_scroll = next;
+                self.needs_repaint = true;
+                return true;
+            }
+        } else if self.active_tab == TAB_PLAN && self.plan_page == PLAN_PAGE_TASKS {
+            let max_scroll = self.tasks_rows.len().saturating_sub(4);
+            let next =
+                (self.tasks_scroll as i32 - delta_lines).clamp(0, max_scroll as i32) as usize;
+            if next != self.tasks_scroll {
+                self.tasks_scroll = next;
+                self.needs_repaint = true;
+                return true;
+            }
         } else if self.active_tab == TAB_SHELF && self.shelf_app_picker_open {
             let max_scroll = (self.launch_targets.len() as i32 - 6).max(0);
             let next = (self.shelf_app_scroll - delta_lines).clamp(0, max_scroll);
@@ -393,6 +617,172 @@ impl IslandController {
             }
         }
         false
+    }
+
+    pub fn on_text_char(&mut self, ch: char) -> bool {
+        if self.lookup_open {
+            return self.on_lookup_char(ch);
+        }
+        if !self.expanded || ch.is_control() {
+            return false;
+        }
+        if self.active_tab == TAB_CLIPBOARD && self.clipboard_search_focused {
+            if self.clipboard_search_query.chars().count() < 40 {
+                self.clipboard_search_query.push(ch);
+                self.needs_repaint = true;
+            }
+            return true;
+        }
+        if self.active_tab == TAB_PLAN
+            && self.plan_page == PLAN_PAGE_TASKS
+            && self.task_input_focused
+        {
+            if self.task_input.chars().count() < 100 {
+                self.task_input.push(ch);
+                self.needs_repaint = true;
+            }
+            return true;
+        }
+        if self.active_tab == TAB_PLAN
+            && self.plan_page == PLAN_PAGE_NOTES
+            && self.note_editor_focused
+        {
+            if let Some(note) = self.notes_store.notes.get(self.selected_note_idx) {
+                let mut next_body = note.body.clone();
+                next_body.push(ch);
+                if self
+                    .notes_store
+                    .update_note(self.selected_note_idx, &next_body)
+                    .is_ok()
+                {
+                    self.persist_notes();
+                    self.needs_repaint = true;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn on_text_backspace(&mut self) -> bool {
+        if self.lookup_open {
+            return self.on_lookup_backspace();
+        }
+        if !self.expanded {
+            return false;
+        }
+        if self.active_tab == TAB_CLIPBOARD && self.clipboard_search_focused {
+            if self.clipboard_search_query.pop().is_some() {
+                self.needs_repaint = true;
+            }
+            return true;
+        }
+        if self.active_tab == TAB_PLAN
+            && self.plan_page == PLAN_PAGE_TASKS
+            && self.task_input_focused
+        {
+            if self.task_input.pop().is_some() {
+                self.needs_repaint = true;
+            }
+            return true;
+        }
+        if self.active_tab == TAB_PLAN
+            && self.plan_page == PLAN_PAGE_NOTES
+            && self.note_editor_focused
+        {
+            if let Some(note) = self.notes_store.notes.get(self.selected_note_idx) {
+                let mut next_body = note.body.clone();
+                if next_body.pop().is_some()
+                    && self
+                        .notes_store
+                        .update_note(self.selected_note_idx, &next_body)
+                        .is_ok()
+                {
+                    self.persist_notes();
+                    self.needs_repaint = true;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn on_text_enter(&mut self) -> Vec<UiAction> {
+        if self.lookup_open {
+            return self.submit_lookup();
+        }
+        if self.expanded
+            && self.active_tab == TAB_PLAN
+            && self.plan_page == PLAN_PAGE_TASKS
+            && self.task_input_focused
+        {
+            self.commit_task_input();
+            return Vec::new();
+        }
+        if self.expanded
+            && self.active_tab == TAB_PLAN
+            && self.plan_page == PLAN_PAGE_NOTES
+            && self.note_editor_focused
+            && let Some(note) = self.notes_store.notes.get(self.selected_note_idx)
+        {
+            let mut next_body = note.body.clone();
+            next_body.push('\n');
+            if self
+                .notes_store
+                .update_note(self.selected_note_idx, &next_body)
+                .is_ok()
+            {
+                self.persist_notes();
+                self.needs_repaint = true;
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn on_text_escape(&mut self) -> bool {
+        if self.lookup_open {
+            self.lookup_open = false;
+            self.needs_repaint = true;
+            return true;
+        }
+        if self.has_text_input_focus() {
+            self.clear_text_focus();
+            self.needs_repaint = true;
+            return true;
+        }
+        false
+    }
+
+    fn commit_task_input(&mut self) {
+        if self.tasks_load_error {
+            self.task_status_msg = "Refusing to modify unreadable tasks.txt".to_owned();
+            return;
+        }
+        let now_u64 = now_unix_epoch_seconds().max(0) as u64;
+        let due_epoch = match self.task_due_preset {
+            1 => Some(now_u64 + 15 * 60),
+            2 => Some(now_u64 + 60 * 60),
+            3 => Some(now_u64 + 24 * 60 * 60),
+            _ => None,
+        };
+        let res = if let Some(edit_line) = self.task_editing_line {
+            update_task_line(&self.tasks_text, edit_line, &self.task_input, due_epoch)
+        } else {
+            add_task_line(&self.tasks_text, &self.task_input, due_epoch)
+        };
+        match res {
+            Ok(next) => {
+                self.task_input.clear();
+                self.task_editing_line = None;
+                self.task_input_focused = false;
+                self.reload_tasks_from_text(next);
+                self.persist_tasks();
+            }
+            Err(err) => {
+                self.task_status_msg = err.to_owned();
+            }
+        }
+        self.needs_repaint = true;
     }
 
     pub fn toggle_lookup(&mut self) {
@@ -518,14 +908,41 @@ impl IslandController {
             });
             self.needs_repaint = true;
         }
+        if self.water_reminder.poll_due_once(now) {
+            self.pending_actions.push(UiAction::NotifyTimerAlert {
+                title: "Water Reminder".to_owned(),
+                body: format!(
+                    "Time to hydrate ({}m interval)",
+                    self.water_reminder.interval_minutes()
+                ),
+            });
+            self.needs_repaint = true;
+        }
+        if !self.tasks_load_error {
+            let due_tasks = self.tasks_queue.poll_due(now_unix_epoch_seconds());
+            if let Some(first) = due_tasks.first() {
+                let body = if due_tasks.len() > 1 {
+                    format!("{} (+{} more due)", first.title, due_tasks.len() - 1)
+                } else {
+                    first.title.clone()
+                };
+                self.pending_actions.push(UiAction::NotifyTimerAlert {
+                    title: "Task Reminder".to_owned(),
+                    body,
+                });
+                self.needs_repaint = true;
+            }
+        }
         let timer_sec = match self.timer_mode {
             TIMER_MODE_STOPWATCH => self.stopwatch.elapsed_seconds(now),
             TIMER_MODE_POMODORO => self.pomodoro.remaining_seconds(now),
+            TIMER_MODE_WATER => self.water_reminder.remaining_seconds(now),
             _ => self.countdown.remaining_seconds(now),
         };
         let timer_active = self.countdown.is_running()
             || self.stopwatch.is_running()
-            || self.pomodoro.is_running();
+            || self.pomodoro.is_running()
+            || self.water_reminder.is_running();
         if timer_active && timer_sec != self.last_timer_second {
             self.last_timer_second = timer_sec;
             self.needs_repaint = true;
@@ -565,6 +982,9 @@ impl IslandController {
         let focus_comp = self.pomodoro.completed_focus_sessions();
         let focus_rem = self.pomodoro.remaining_seconds(now);
         let focus_run = self.pomodoro.is_running();
+        let water_rem = self.water_reminder.remaining_seconds(now);
+        let water_run = self.water_reminder.is_running();
+        let water_due = self.water_reminder.is_due();
         self.snapshots.shelf_items = self.shelf.items().to_vec();
 
         let state = PaintState {
@@ -576,6 +996,23 @@ impl IslandController {
             style_page: self.style_page,
             style_theme_scroll_px: self.style_theme_scroll_px,
             timer_mode: self.timer_mode,
+            media_lyrics_view: self.media_lyrics_view,
+            lyrics_plain_scroll: self.lyrics_plain_scroll,
+            clipboard_filter: self.clipboard_filter,
+            clipboard_search_focused: self.clipboard_search_focused,
+            clipboard_search_query: &self.clipboard_search_query,
+            plan_page: self.plan_page,
+            tasks_rows: &self.tasks_rows,
+            tasks_scroll: self.tasks_scroll,
+            task_input: &self.task_input,
+            task_input_focused: self.task_input_focused,
+            task_due_preset: self.task_due_preset,
+            task_editing_line: self.task_editing_line,
+            task_status_msg: &self.task_status_msg,
+            notes_store: &self.notes_store,
+            selected_note_idx: self.selected_note_idx,
+            note_editor_focused: self.note_editor_focused,
+            note_status_msg: &self.note_status_msg,
             tool_page: self.tool_page,
             calendar_offset_months: self.calendar_offset_months,
             shelf_app_picker_open: self.shelf_app_picker_open,
@@ -599,6 +1036,9 @@ impl IslandController {
             focus_completed_sessions: focus_comp,
             focus_remaining_seconds: focus_rem,
             focus_running: focus_run,
+            water_seconds: water_rem,
+            water_running: water_run,
+            water_due,
             spark_cpu: &cpu_slice,
             spark_gpu: &gpu_slice,
             spark_net: &net_slice,
@@ -677,6 +1117,7 @@ impl IslandController {
         }
         if let Some(tab) = tab_at(x, y) {
             self.lookup_open = false;
+            self.clear_text_focus();
             if tab != self.active_tab {
                 self.set_active_tab(tab);
             }
@@ -700,7 +1141,7 @@ impl IslandController {
             TAB_MEDIA => self.handle_media_click(x, y, &mut actions),
             TAB_VOLUME => self.handle_volume_click(x, y, &mut actions),
             TAB_CLIPBOARD => self.handle_clipboard_click(x, y, &mut actions),
-            TAB_TIMER => self.handle_timer_click(x, y),
+            TAB_TIMER => self.handle_timer_click(x, y, &mut actions),
             TAB_SYSTEM => {}
             TAB_PLAN => self.handle_plan_click(x, y, &mut actions),
             TAB_SHELF => self.handle_shelf_click(x, y, &mut actions),
@@ -712,19 +1153,74 @@ impl IslandController {
     }
 
     fn handle_media_click(&mut self, x: i32, y: i32, actions: &mut Vec<UiAction>) {
+        if self.media_lyrics_view {
+            if MEDIA_LYR_BACK_BUTTON.contains(x, y) {
+                self.media_lyrics_view = false;
+                return;
+            }
+            if MEDIA_LYR_ENABLE_BUTTON.contains(x, y) {
+                self.settings.lyrics_enabled = !self.settings.lyrics_enabled;
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+                if let Some(act) = self.sync_lyrics_for_current_track(true) {
+                    actions.push(act);
+                }
+                return;
+            }
+            if MEDIA_LYR_OFFSET_DOWN_BUTTON.contains(x, y) {
+                self.settings.lyrics_offset_ms =
+                    (self.settings.lyrics_offset_ms - 250).clamp(-3000, 3000);
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+                return;
+            }
+            if MEDIA_LYR_OFFSET_UP_BUTTON.contains(x, y) {
+                self.settings.lyrics_offset_ms =
+                    (self.settings.lyrics_offset_ms + 250).clamp(-3000, 3000);
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+                return;
+            }
+            if MEDIA_LYR_REFRESH_BUTTON.contains(x, y) {
+                if let Some(act) = self.sync_lyrics_for_current_track(true) {
+                    actions.push(act);
+                }
+                return;
+            }
+            if MEDIA_LYR_SCROLL_UP_BUTTON.contains(x, y) {
+                self.lyrics_plain_scroll = self.lyrics_plain_scroll.saturating_sub(1);
+                return;
+            }
+            if MEDIA_LYR_SCROLL_DOWN_BUTTON.contains(x, y) {
+                let max_s = self.snapshots.lyrics.lines.len().saturating_sub(4);
+                self.lyrics_plain_scroll = (self.lyrics_plain_scroll + 1).min(max_s);
+                return;
+            }
+            if (260..=288).contains(&y) {
+                if (20..=164).contains(&x) {
+                    actions.push(UiAction::MediaTransport(TransportAction::Previous));
+                } else if (176..=320).contains(&x) {
+                    actions.push(UiAction::MediaTransport(TransportAction::TogglePlayback));
+                } else if (332..=476).contains(&x) {
+                    actions.push(UiAction::MediaTransport(TransportAction::Next));
+                }
+            }
+            return;
+        }
+
+        if MEDIA_LYRICS_BUTTON.contains(x, y) {
+            self.media_lyrics_view = true;
+            if let Some(act) = self.sync_lyrics_for_current_track(false) {
+                actions.push(act);
+            }
+            return;
+        }
         if (92..=118).contains(&y) {
-            if (96..=156).contains(&x) {
+            if MEDIA_AUTO_BUTTON.contains(x, y) {
                 actions.push(UiAction::MediaSelectSource(None));
-            } else if (164..=264).contains(&x)
+            } else if (158..=244).contains(&x)
                 && let Some(src) = self.snapshots.media.sources.first()
             {
                 actions.push(UiAction::MediaSelectSource(Some(src.aumid.clone())));
-            } else if (270..=370).contains(&x)
+            } else if (250..=336).contains(&x)
                 && let Some(src) = self.snapshots.media.sources.get(1)
-            {
-                actions.push(UiAction::MediaSelectSource(Some(src.aumid.clone())));
-            } else if (376..=476).contains(&x)
-                && let Some(src) = self.snapshots.media.sources.get(2)
             {
                 actions.push(UiAction::MediaSelectSource(Some(src.aumid.clone())));
             }
@@ -829,6 +1325,7 @@ impl IslandController {
 
     fn handle_clipboard_click(&mut self, x: i32, y: i32, actions: &mut Vec<UiAction>) {
         if CLIP_CAPTURE_BUTTON.contains(x, y) {
+            self.clipboard_search_focused = false;
             let next = !self.snapshots.clipboard.enabled;
             self.settings.clipboard_enabled = next;
             self.snapshots.clipboard.enabled = next;
@@ -837,6 +1334,7 @@ impl IslandController {
             return;
         }
         if CLIP_IMAGES_BUTTON.contains(x, y) {
+            self.clipboard_search_focused = false;
             let next = !self.snapshots.clipboard.images_enabled;
             self.settings.clipboard_images_enabled = next;
             self.snapshots.clipboard.images_enabled = next;
@@ -844,22 +1342,70 @@ impl IslandController {
             actions.push(UiAction::SaveSettings(self.settings.clone()));
             return;
         }
+        if !self.clipboard_search_query.is_empty() && CLIP_SEARCH_CLEAR_BUTTON.contains(x, y) {
+            self.clipboard_search_query.clear();
+            self.clipboard_search_focused = true;
+            return;
+        }
+        if CLIP_SEARCH_BOX.contains(x, y) {
+            self.clipboard_search_focused = true;
+            self.pinned = true;
+            return;
+        }
+        self.clipboard_search_focused = false;
         if CLIP_CLEAR_BUTTON.contains(x, y) {
             actions.push(UiAction::ClipboardClear);
             return;
         }
-        let has_pinned = !self.snapshots.clipboard.pinned.is_empty();
-        if has_pinned && (126..=148).contains(&y) {
+        if CLIP_FILTER_ALL_BUTTON.contains(x, y) {
+            self.clipboard_filter = ClipboardFilterKind::All;
+            return;
+        }
+        if CLIP_FILTER_TEXT_BUTTON.contains(x, y) {
+            self.clipboard_filter = ClipboardFilterKind::Text;
+            return;
+        }
+        if CLIP_FILTER_IMAGES_BUTTON.contains(x, y) {
+            self.clipboard_filter = ClipboardFilterKind::Images;
+            return;
+        }
+        if CLIP_FILTER_PINNED_BUTTON.contains(x, y) {
+            self.clipboard_filter = ClipboardFilterKind::Pinned;
+            return;
+        }
+
+        let filtered_pinned = filter_clips(
+            &self.snapshots.clipboard.pinned,
+            &self.clipboard_search_query,
+        );
+        let filtered_items = filter_clips(
+            &self.snapshots.clipboard.items,
+            &self.clipboard_search_query,
+        );
+        let show_pin = matches!(
+            self.clipboard_filter,
+            ClipboardFilterKind::All | ClipboardFilterKind::Pinned
+        ) && !filtered_pinned.is_empty();
+        if show_pin && (146..=168).contains(&y) {
+            let orig_pin_idx = filtered_pinned[0].0;
             if x >= 440 {
-                actions.push(UiAction::ClipboardUnpinText(0));
+                actions.push(UiAction::ClipboardUnpinText(orig_pin_idx));
             } else {
-                actions.push(UiAction::ClipboardCopyPinned(0));
+                actions.push(UiAction::ClipboardCopyPinned(orig_pin_idx));
             }
             return;
         }
-        let list_top = if has_pinned { 156 } else { 128 };
+        let show_text = matches!(
+            self.clipboard_filter,
+            ClipboardFilterKind::All | ClipboardFilterKind::Text
+        );
+        let show_img = matches!(
+            self.clipboard_filter,
+            ClipboardFilterKind::All | ClipboardFilterKind::Images
+        );
+        let list_top = if show_pin { 174 } else { 146 };
         if (list_top..=268).contains(&y) {
-            if !self.snapshots.clipboard.images.is_empty() && y >= 210 {
+            if show_img && !self.snapshots.clipboard.images.is_empty() && (y >= 220 || !show_text) {
                 if x >= 440 {
                     actions.push(UiAction::ClipboardDeleteImage(0));
                 } else {
@@ -867,26 +1413,29 @@ impl IslandController {
                 }
                 return;
             }
-            let vis_row = ((y - list_top) / 24) as usize;
-            if vis_row < self.snapshots.clipboard.items.len() {
-                if x >= 440 {
-                    actions.push(UiAction::ClipboardDeleteText(vis_row));
-                } else if x >= 400 {
-                    actions.push(UiAction::ClipboardPinText(vis_row));
-                } else {
-                    actions.push(UiAction::ClipboardCopyText(vis_row));
+            if show_text {
+                let vis_row = ((y - list_top) / 24) as usize;
+                if let Some((orig_idx, _)) = filtered_items.get(vis_row) {
+                    if x >= 440 {
+                        actions.push(UiAction::ClipboardDeleteText(*orig_idx));
+                    } else if x >= 400 {
+                        actions.push(UiAction::ClipboardPinText(*orig_idx));
+                    } else {
+                        actions.push(UiAction::ClipboardCopyText(*orig_idx));
+                    }
                 }
             }
         }
     }
 
-    fn handle_timer_click(&mut self, x: i32, y: i32) {
+    fn handle_timer_click(&mut self, x: i32, y: i32, actions: &mut Vec<UiAction>) {
         let now = Instant::now();
-        if (92..=122).contains(&y) {
+        if (92..=120).contains(&y) {
             let mode = match x {
-                20..=164 => Some(TIMER_MODE_COUNTDOWN),
-                176..=320 => Some(TIMER_MODE_STOPWATCH),
-                332..=476 => Some(TIMER_MODE_POMODORO),
+                20..=128 => Some(TIMER_MODE_COUNTDOWN),
+                136..=244 => Some(TIMER_MODE_STOPWATCH),
+                252..=360 => Some(TIMER_MODE_POMODORO),
+                368..=476 => Some(TIMER_MODE_WATER),
                 _ => None,
             };
             if let Some(m) = mode {
@@ -928,36 +1477,204 @@ impl IslandController {
                 262..=412 => self.pomodoro.toggle(now),
                 _ => {}
             }
+        } else if self.timer_mode == TIMER_MODE_WATER {
+            if WATER_TOGGLE_BUTTON.contains(x, y) {
+                let next = !self.settings.water_reminder_enabled;
+                self.settings.water_reminder_enabled = next;
+                self.water_reminder.ensure_enabled(next, now);
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+            } else if WATER_INTERVAL_BUTTON.contains(x, y) {
+                let next_min = next_water_interval_minutes(self.settings.water_interval_minutes);
+                self.settings.water_interval_minutes = next_min;
+                self.water_reminder.set_interval_minutes(next_min, now);
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+            } else if WATER_RESET_BUTTON.contains(x, y) {
+                self.water_reminder.reset();
+                if self.settings.water_reminder_enabled {
+                    self.water_reminder.ensure_enabled(true, now);
+                }
+            } else if WATER_PRIMARY_BUTTON.contains(x, y) {
+                if self.water_reminder.is_due() {
+                    self.water_reminder
+                        .dismiss(now, self.settings.water_reminder_enabled);
+                } else {
+                    self.water_reminder.toggle(now);
+                }
+            } else if WATER_SNOOZE_BUTTON.contains(x, y) {
+                self.settings.water_reminder_enabled = true;
+                self.water_reminder.snooze(10, now);
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+            }
         }
     }
 
     fn handle_plan_click(&mut self, x: i32, y: i32, actions: &mut Vec<UiAction>) {
-        if CAL_PREV_BUTTON.contains(x, y) {
-            self.calendar_offset_months -= 1;
-        } else if CAL_NEXT_BUTTON.contains(x, y) {
-            self.calendar_offset_months += 1;
-        } else if PLAN_WEATHER_UNIT_BUTTON.contains(x, y) {
-            self.settings.weather_fahrenheit = !self.settings.weather_fahrenheit;
-            actions.push(UiAction::SaveSettings(self.settings.clone()));
-        } else if PLAN_WEATHER_TOGGLE_BUTTON.contains(x, y) && !self.settings.weather_enabled {
-            self.settings.weather_enabled = true;
-            if self.settings.weather_city.trim().is_empty() {
-                self.settings.weather_city = WEATHER_PRESET_CITIES[0].to_owned();
+        if PLAN_CALENDAR_BUTTON.contains(x, y) {
+            self.plan_page = PLAN_PAGE_CALENDAR;
+            self.clear_text_focus();
+            return;
+        }
+        if PLAN_TASKS_BUTTON.contains(x, y) {
+            self.plan_page = PLAN_PAGE_TASKS;
+            self.note_editor_focused = false;
+            return;
+        }
+        if PLAN_NOTES_BUTTON.contains(x, y) {
+            self.plan_page = PLAN_PAGE_NOTES;
+            self.task_input_focused = false;
+            return;
+        }
+
+        if self.plan_page == PLAN_PAGE_CALENDAR {
+            if CAL_PREV_BUTTON.contains(x, y) {
+                self.calendar_offset_months -= 1;
+            } else if CAL_NEXT_BUTTON.contains(x, y) {
+                self.calendar_offset_months += 1;
+            } else if PLAN_WEATHER_UNIT_BUTTON.contains(x, y) {
+                self.settings.weather_fahrenheit = !self.settings.weather_fahrenheit;
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+            } else if PLAN_WEATHER_TOGGLE_BUTTON.contains(x, y) && !self.settings.weather_enabled {
+                self.settings.weather_enabled = true;
+                if self.settings.weather_city.trim().is_empty() {
+                    self.settings.weather_city = WEATHER_PRESET_CITIES[0].to_owned();
+                }
+                actions.push(UiAction::ConfigureWeather {
+                    enabled: true,
+                    city: self.settings.weather_city.clone(),
+                });
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+            } else if self.settings.weather_enabled && PLAN_WEATHER_CITY_BUTTON.contains(x, y) {
+                self.settings.weather_city = cycle_weather_city(&self.settings.weather_city);
+                actions.push(UiAction::ConfigureWeather {
+                    enabled: true,
+                    city: self.settings.weather_city.clone(),
+                });
+                actions.push(UiAction::SaveSettings(self.settings.clone()));
+            } else if self.settings.weather_enabled && PLAN_WEATHER_REFRESH_BUTTON.contains(x, y) {
+                actions.push(UiAction::RefreshWeather);
+            } else if PLAN_SUMMARY_TASKS_BUTTON.contains(x, y) {
+                self.plan_page = PLAN_PAGE_TASKS;
             }
-            actions.push(UiAction::ConfigureWeather {
-                enabled: true,
-                city: self.settings.weather_city.clone(),
-            });
-            actions.push(UiAction::SaveSettings(self.settings.clone()));
-        } else if self.settings.weather_enabled && PLAN_WEATHER_CITY_BUTTON.contains(x, y) {
-            self.settings.weather_city = cycle_weather_city(&self.settings.weather_city);
-            actions.push(UiAction::ConfigureWeather {
-                enabled: true,
-                city: self.settings.weather_city.clone(),
-            });
-            actions.push(UiAction::SaveSettings(self.settings.clone()));
-        } else if self.settings.weather_enabled && PLAN_WEATHER_REFRESH_BUTTON.contains(x, y) {
-            actions.push(UiAction::RefreshWeather);
+            return;
+        }
+
+        if self.plan_page == PLAN_PAGE_TASKS {
+            if TASK_INPUT_BOX.contains(x, y) {
+                self.task_input_focused = true;
+                self.pinned = true;
+                return;
+            }
+            self.task_input_focused = false;
+            if TASK_DUE_PRESET_BUTTON.contains(x, y) {
+                self.task_due_preset = (self.task_due_preset + 1) % 4;
+                return;
+            }
+            if TASK_ADD_SAVE_BUTTON.contains(x, y) {
+                self.commit_task_input();
+                return;
+            }
+            if TASK_CLEAR_DONE_BUTTON.contains(x, y) {
+                if !self.tasks_load_error {
+                    let mut next = self.tasks_text.clone();
+                    let completed_lines: Vec<usize> = self
+                        .tasks_rows
+                        .iter()
+                        .filter(|r| r.completed)
+                        .map(|r| r.line_index)
+                        .rev()
+                        .collect();
+                    for idx in completed_lines {
+                        if let Some(updated) = delete_task_line(&next, idx) {
+                            next = updated;
+                        }
+                    }
+                    self.task_editing_line = None;
+                    self.reload_tasks_from_text(next);
+                    self.persist_tasks();
+                }
+                return;
+            }
+            if (150..=260).contains(&y) && (20..=476).contains(&x) {
+                let ordered = sorted_open_then_done_rows(&self.tasks_rows);
+                let vis_idx = ((y - 150) / 28) as usize;
+                if let Some(row) = ordered.get(self.tasks_scroll + vis_idx) {
+                    let line_idx = row.line_index;
+                    if x < 48 {
+                        if let Some(updated) = toggle_checklist_line(&self.tasks_text, line_idx) {
+                            self.reload_tasks_from_text(updated);
+                            self.persist_tasks();
+                        }
+                    } else if (342..=386).contains(&x) {
+                        let now_u64 = now_unix_epoch_seconds().max(0) as u64;
+                        if let Ok(updated) =
+                            postpone_task_line(&self.tasks_text, line_idx, now_u64, 15 * 60)
+                        {
+                            self.reload_tasks_from_text(updated);
+                            self.persist_tasks();
+                        }
+                    } else if (390..=432).contains(&x) || x < 340 {
+                        self.task_input = row.title.clone();
+                        self.task_editing_line = Some(line_idx);
+                        self.task_input_focused = true;
+                        self.pinned = true;
+                    } else if x >= 436
+                        && let Some(updated) = delete_task_line(&self.tasks_text, line_idx)
+                    {
+                        self.task_editing_line = None;
+                        self.reload_tasks_from_text(updated);
+                        self.persist_tasks();
+                    }
+                }
+            }
+            return;
+        }
+
+        if self.plan_page == PLAN_PAGE_NOTES {
+            if NOTE_NEW_BUTTON.contains(x, y) {
+                let next_num = self.notes_store.notes.len() + 1;
+                if let Ok(idx) = self
+                    .notes_store
+                    .create_note(&format!("Note {next_num}"), "New note")
+                {
+                    self.selected_note_idx = idx;
+                    self.note_editor_focused = true;
+                    self.pinned = true;
+                    self.persist_notes();
+                }
+                return;
+            }
+            if NOTE_DEL_BUTTON.contains(x, y) {
+                if self.notes_store.delete_note(self.selected_note_idx) {
+                    if self.selected_note_idx >= self.notes_store.notes.len()
+                        && self.selected_note_idx > 0
+                    {
+                        self.selected_note_idx -= 1;
+                    }
+                    self.note_editor_focused = false;
+                    self.persist_notes();
+                }
+                return;
+            }
+            if (118..=258).contains(&y) && (20..=160).contains(&x) {
+                let row = ((y - 118) / 28) as usize;
+                if row < self.notes_store.notes.len() {
+                    self.selected_note_idx = row;
+                    self.note_editor_focused = false;
+                }
+                return;
+            }
+            if NOTE_EDITOR_BOX.contains(x, y) {
+                if self.notes_store.notes.is_empty()
+                    && let Ok(idx) = self.notes_store.create_note("Quick Note", " ")
+                {
+                    self.selected_note_idx = idx;
+                    let _ = self.notes_store.update_note(0, "");
+                }
+                self.note_editor_focused = true;
+                self.pinned = true;
+                return;
+            }
+            self.note_editor_focused = false;
         }
     }
 
@@ -1175,6 +1892,25 @@ impl IslandController {
                         city: self.settings.weather_city.clone(),
                     });
                     actions.push(UiAction::SaveSettings(self.settings.clone()));
+                } else if STYLE_LYRICS_BUTTON.contains(x, y) {
+                    self.settings.lyrics_enabled = !self.settings.lyrics_enabled;
+                    actions.push(UiAction::SaveSettings(self.settings.clone()));
+                    if let Some(act) = self.sync_lyrics_for_current_track(true) {
+                        actions.push(act);
+                    }
+                } else if STYLE_WATER_BUTTON.contains(x, y) {
+                    let next = !self.settings.water_reminder_enabled;
+                    self.settings.water_reminder_enabled = next;
+                    self.water_reminder.ensure_enabled(next, Instant::now());
+                    actions.push(UiAction::SaveSettings(self.settings.clone()));
+                } else if STYLE_AGENTS_BUTTON.contains(x, y) {
+                    self.settings.agents_enabled = !self.settings.agents_enabled;
+                    if !self.settings.agents_enabled {
+                        self.snapshots.agents = crate::agents::AgentsSnapshot::default();
+                    } else {
+                        actions.push(UiAction::RefreshAgents);
+                    }
+                    actions.push(UiAction::SaveSettings(self.settings.clone()));
                 }
             }
             STYLE_PAGE_PREFS => {
@@ -1354,6 +2090,96 @@ mod tests {
         );
         ctrl.cycle_tab(2);
         assert_eq!(ctrl.active_tab, 5);
+    }
+
+    #[test]
+    fn controller_supports_lyrics_water_clipboard_filter_and_tasks_notes() {
+        use crate::layout::{
+            CLIP_FILTER_PINNED_BUTTON, CLIP_SEARCH_BOX, MEDIA_LYR_ENABLE_BUTTON,
+            MEDIA_LYRICS_BUTTON, NOTE_EDITOR_BOX, PLAN_NOTES_BUTTON, PLAN_TASKS_BUTTON,
+            STYLE_AGENTS_BUTTON, STYLE_LYRICS_BUTTON, STYLE_PAGE_OPTIONS, STYLE_WATER_BUTTON,
+            TAB_MEDIA, TAB_PLAN, TAB_SETTINGS, TAB_TIMER, TIMER_MODE_WATER, WATER_INTERVAL_BUTTON,
+            WATER_PRIMARY_BUTTON, WATER_SNOOZE_BUTTON, WATER_TOGGLE_BUTTON,
+        };
+        use crate::models::ClipboardFilterKind;
+
+        let mut ctrl = IslandController::new(Settings::default(), Vec::new(), false);
+        ctrl.set_expanded(true);
+
+        // 1. Media Lyrics View & Opt-In Toggle
+        ctrl.set_active_tab(TAB_MEDIA);
+        ctrl.snapshots.media.title = "Track A".into();
+        let _ = ctrl.on_click(MEDIA_LYRICS_BUTTON.x + 5, MEDIA_LYRICS_BUTTON.y + 5);
+        assert!(ctrl.media_lyrics_view);
+        let acts = ctrl.on_click(MEDIA_LYR_ENABLE_BUTTON.x + 5, MEDIA_LYR_ENABLE_BUTTON.y + 5);
+        assert!(ctrl.settings.lyrics_enabled);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::FetchLyrics { .. }))
+        );
+
+        // 2. Water Reminder enable, interval, due notification (single fire), snooze, dismiss
+        ctrl.set_active_tab(TAB_TIMER);
+        let _ = ctrl.on_click(380, 100); // WATER mode
+        assert_eq!(ctrl.timer_mode, TIMER_MODE_WATER);
+        let _ = ctrl.on_click(WATER_TOGGLE_BUTTON.x + 5, WATER_TOGGLE_BUTTON.y + 5);
+        assert!(ctrl.settings.water_reminder_enabled);
+        assert!(ctrl.water_reminder.is_running());
+        let _ = ctrl.on_click(WATER_INTERVAL_BUTTON.x + 5, WATER_INTERVAL_BUTTON.y + 5);
+        assert_eq!(ctrl.settings.water_interval_minutes, 90);
+        let _ = ctrl.on_click(WATER_SNOOZE_BUTTON.x + 5, WATER_SNOOZE_BUTTON.y + 5);
+        assert!(!ctrl.water_reminder.is_due());
+        assert!(
+            ctrl.water_reminder
+                .remaining_seconds(std::time::Instant::now())
+                <= 600
+        );
+        assert!(
+            ctrl.water_reminder
+                .poll_due_once(std::time::Instant::now() + std::time::Duration::from_secs(700))
+        );
+        assert!(
+            !ctrl
+                .water_reminder
+                .poll_due_once(std::time::Instant::now() + std::time::Duration::from_secs(800))
+        );
+        let _ = ctrl.on_click(WATER_PRIMARY_BUTTON.x + 5, WATER_PRIMARY_BUTTON.y + 5);
+        assert!(!ctrl.water_reminder.is_due());
+
+        // 3. Clipboard Search + Filter
+        ctrl.set_active_tab(TAB_CLIPBOARD);
+        ctrl.snapshots.clipboard.enabled = true;
+        ctrl.snapshots.clipboard.items = vec!["Alpha token".into(), "Beta note".into()];
+        let _ = ctrl.on_click(CLIP_SEARCH_BOX.x + 10, CLIP_SEARCH_BOX.y + 10);
+        assert!(ctrl.clipboard_search_focused);
+        assert!(ctrl.on_text_char('b'));
+        assert!(ctrl.on_text_char('e'));
+        assert_eq!(ctrl.clipboard_search_query, "be");
+        let _ = ctrl.on_click(
+            CLIP_FILTER_PINNED_BUTTON.x + 5,
+            CLIP_FILTER_PINNED_BUTTON.y + 5,
+        );
+        assert_eq!(ctrl.clipboard_filter, ClipboardFilterKind::Pinned);
+
+        // 4. Plan Tasks & Notes inline typing + toggling
+        ctrl.set_active_tab(TAB_PLAN);
+        let _ = ctrl.on_click(PLAN_TASKS_BUTTON.x + 5, PLAN_TASKS_BUTTON.y + 5);
+        assert_eq!(ctrl.plan_page, crate::layout::PLAN_PAGE_TASKS);
+        let _ = ctrl.on_click(PLAN_NOTES_BUTTON.x + 5, PLAN_NOTES_BUTTON.y + 5);
+        assert_eq!(ctrl.plan_page, crate::layout::PLAN_PAGE_NOTES);
+        let _ = ctrl.on_click(NOTE_EDITOR_BOX.x + 10, NOTE_EDITOR_BOX.y + 10);
+        assert!(ctrl.note_editor_focused);
+
+        // 5. Options toggles
+        ctrl.set_active_tab(TAB_SETTINGS);
+        ctrl.style_page = STYLE_PAGE_OPTIONS;
+        let _ = ctrl.on_click(STYLE_LYRICS_BUTTON.x + 5, STYLE_LYRICS_BUTTON.y + 5);
+        assert!(!ctrl.settings.lyrics_enabled);
+        let _ = ctrl.on_click(STYLE_WATER_BUTTON.x + 5, STYLE_WATER_BUTTON.y + 5);
+        assert!(!ctrl.settings.water_reminder_enabled);
+        let acts = ctrl.on_click(STYLE_AGENTS_BUTTON.x + 5, STYLE_AGENTS_BUTTON.y + 5);
+        assert!(ctrl.settings.agents_enabled);
+        assert!(acts.iter().any(|a| matches!(a, UiAction::RefreshAgents)));
     }
 
     #[test]

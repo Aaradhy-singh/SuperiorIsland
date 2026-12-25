@@ -1,3 +1,5 @@
+use crate::agents::AgentsSnapshot;
+use crate::lyrics::LyricsSnapshot;
 use crate::shelf::ShelfItem;
 use crate::weather::WeatherSnapshot;
 use std::collections::VecDeque;
@@ -745,11 +747,13 @@ pub struct NotificationSnapshot {
 #[derive(Clone, Debug)]
 pub struct ExpandedSnapshots {
     pub media: MediaSnapshot,
+    pub lyrics: LyricsSnapshot,
     pub audio: AudioSnapshot,
     pub controls: ControlsSnapshot,
     pub brightness: BrightnessSnapshot,
     pub clipboard: ClipboardSnapshot,
     pub system: SystemSnapshot,
+    pub agents: AgentsSnapshot,
     pub privacy: PrivacySnapshot,
     pub spectrum: SpectrumSnapshot,
     pub weather: WeatherSnapshot,
@@ -762,11 +766,13 @@ impl Default for ExpandedSnapshots {
     fn default() -> Self {
         Self {
             media: MediaSnapshot::no_session(),
+            lyrics: LyricsSnapshot::default(),
             audio: AudioSnapshot::unavailable(),
             controls: ControlsSnapshot::default(),
             brightness: BrightnessSnapshot::default(),
             clipboard: ClipboardSnapshot::default(),
             system: SystemSnapshot::default(),
+            agents: AgentsSnapshot::default(),
             privacy: PrivacySnapshot::default(),
             spectrum: SpectrumSnapshot::default(),
             weather: WeatherSnapshot::default(),
@@ -775,6 +781,45 @@ impl Default for ExpandedSnapshots {
             shelf_items: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClipboardFilterKind {
+    #[default]
+    All,
+    Text,
+    Images,
+    Pinned,
+}
+
+impl ClipboardFilterKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "ALL",
+            Self::Text => "TEXT",
+            Self::Images => "IMG",
+            Self::Pinned => "PIN",
+        }
+    }
+}
+
+/// Filters clipboard text entries case-insensitively while preserving original slot indices.
+pub fn filter_clips(items: &[String], query: &str) -> Vec<(usize, String)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return items
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, s.clone()))
+            .collect();
+    }
+    let needle = trimmed.to_ascii_lowercase();
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.to_ascii_lowercase().contains(&needle))
+        .map(|(i, s)| (i, s.clone()))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

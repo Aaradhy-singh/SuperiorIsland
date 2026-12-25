@@ -7,6 +7,7 @@ pub mod controls;
 pub mod instance;
 pub mod launcher;
 pub mod lookup;
+pub mod lyrics;
 pub mod media;
 pub mod notifications;
 #[cfg(target_os = "linux")]
@@ -14,6 +15,8 @@ pub mod shell;
 pub mod spectrum;
 pub mod system;
 pub mod tools;
+#[cfg(target_os = "linux")]
+pub mod tray;
 pub mod weather;
 
 use std::path::Path;
@@ -39,6 +42,11 @@ pub fn handle_cli_args(args: &[String]) -> bool {
         println!("Controls: {:?}", controls::poll_controls_snapshot(false));
         println!("Privacy: {:?}", controls::poll_privacy_snapshot());
         println!("DND: {:?}", controls::poll_dnd_status());
+        println!(
+            "Agents (passive metadata): {:?}",
+            superior_core::agents::sample_local_agents(true)
+        );
+        println!("Lyrics cache dir: {}", lyrics::cache_dir().display());
         println!(
             "Notifications (D-Bus BecomeMonitor): {:?}",
             notifications::probe_dbus_monitor_access()

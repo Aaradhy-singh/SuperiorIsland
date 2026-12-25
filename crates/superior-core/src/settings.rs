@@ -360,6 +360,21 @@ fn default_lyrics_cache_mb() -> u32 {
     25
 }
 
+fn default_water_interval_minutes() -> u32 {
+    60
+}
+
+pub const WATER_INTERVAL_PRESETS: [u32; 5] = [30, 45, 60, 90, 120];
+
+pub fn next_water_interval_minutes(current: u32) -> u32 {
+    for &step in &WATER_INTERVAL_PRESETS {
+        if step > current {
+            return step;
+        }
+    }
+    WATER_INTERVAL_PRESETS[0]
+}
+
 pub fn dir() -> PathBuf {
     Settings::dir()
 }
@@ -379,6 +394,10 @@ pub struct Settings {
     pub clipboard_images_enabled: bool,
     pub notifications_enabled: bool,
     pub timer_alerts_enabled: bool,
+    #[serde(default)]
+    pub water_reminder_enabled: bool,
+    #[serde(default = "default_water_interval_minutes")]
+    pub water_interval_minutes: u32,
     pub reduced_motion: bool,
     pub click_through_collapsed: bool,
     pub follow_mode: MonitorFollowMode,
@@ -438,6 +457,8 @@ impl Default for Settings {
             clipboard_images_enabled: false,
             notifications_enabled: false,
             timer_alerts_enabled: false,
+            water_reminder_enabled: false,
+            water_interval_minutes: default_water_interval_minutes(),
             reduced_motion: false,
             click_through_collapsed: false,
             follow_mode: MonitorFollowMode::default(),
@@ -686,6 +707,8 @@ mod tests {
         assert!(!settings.clipboard_images_enabled);
         assert!(!settings.notifications_enabled);
         assert!(!settings.timer_alerts_enabled);
+        assert!(!settings.water_reminder_enabled);
+        assert_eq!(settings.water_interval_minutes, 60);
         assert!(!settings.lyrics_enabled);
         assert!(!settings.weather_enabled);
         assert!(!settings.shelf_persist);

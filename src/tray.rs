@@ -258,6 +258,13 @@ pub(crate) unsafe fn show_tray_menu(hwnd: HWND) {
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = append_item(menu, false, TRAY_NOTES_COMMAND, "Notes & Tasks Editor...");
+        let _ = append_item(
+            menu,
+            settings.water_reminder_enabled,
+            TRAY_WATER_COMMAND,
+            "Water Reminder (Hourly)",
+        );
         let _ = append_item(
             menu,
             false,
