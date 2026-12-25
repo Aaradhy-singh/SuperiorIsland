@@ -1,17 +1,17 @@
 # SuperiorIsland Claims Audit
 
-Audit of every user-facing feature claim in [README.md](../README.md), every module descriptor in [`src/modules.rs`](../src/modules.rs), every `Settings` field without an external runtime reader, and public symbols with zero shipped runtime callers (`fixed` against `fix/claims-and-structure`).
+Audit of every user-facing feature claim in [README.md](../README.md), every module descriptor in [`src/modules.rs`](../src/modules.rs), every `Settings` field, and public symbols with zero shipped callers (`updated` on current workspace).
 
 ## Summary Counts (`README.md` Claims)
 
 | Status | Count |
 | --- | ---: |
-| `shipped` | 49 |
+| `shipped` | 53 |
 | `test-only` | 0 |
 | `missing` | 0 |
-| **Total rows** | **49** |
+| **Total rows** | **53** |
 
-> Note: On `fix/claims-and-structure`, **6** claims/roadmap items were initially overstated (`Ctrl+Alt+G`, `UserNotificationListener` overlay UI, hourly water reminder, Caps/Num Lock UI, clipboard search, and hover timings). On `feat/cross-platform`, incoming notification pill banners (`notifications_enabled`, off by default) were wired into the overlay (`NOTIFS` in `Style -> Shell`) across Windows (`UserNotificationListener` with MSIX gating), Linux (D-Bus `BecomeMonitor`), and macOS (honest `Unavailable` status + internal banners), leaving `0` missing claims from this audit table.
+> Note: Prior audit gaps (`Ctrl+Alt+G`, `UserNotificationListener` overlay UI, Lyrics, Tasks & reminders, Notes editor, Calendar task highlights, Configurable Water reminder, Clipboard search & filter chips, passive Coding-agent mtime metadata, native Linux/macOS trays, and the 30 fps collapsed visualizer cap) are now implemented and verified against Windows tests, cross-target `clippy`, and `superior-core` / `superior-wgpu` tests; Linux & macOS live desktop hardware execution remains unverified until run on Linux/macOS machines.
 
 ---
 
@@ -21,8 +21,8 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | --- | --- | --- | --- |
 | D3D11 + DirectComposition + HLSL (`src/shader.hlsl`) glass compositor + D2D/DW + GDI fallback | `src/main.rs:8750` (`gpu::GpuCompositor`), `src/gpu.rs:404`, `src/render.rs:397`, `src/main.rs:4880` | `shipped` | `cargo build --release`, `gpu.rs:650` HLSL test, `--selftest` |
 | Waitable swapchain VSync pacing + `ActiveOnly` 1 Hz idle heartbeat (`MsgWaitForMultipleObjectsEx`, `decide_frame_drive`) | `src/main.rs`, `src/window.rs` (`decide_frame_drive`, `HEARTBEAT_TIMER_ID`), `src/settings.rs` (`AnimatedBackground`) | `shipped` | Table-driven unit tests (`window.rs`), idle benchmark + `SUPERIORISLAND_FRAME_STATS=1` (`docs/BENCHMARKS.md`) |
-| Single portable EXE (`+crt-static`, no VC++ redistributables) + embedded `assets/superior-island.ico` | `.cargo/config.toml:2`, `build.rs:43-50`, `Cargo.toml` | `shipped` | `cargo build --release` (`2,189,824` bytes / `2.1 MiB`) |
-| Idle CPU / GPU / Private Bytes measured claim (`ActiveOnly` default `0.0276%–0.0465%` CPU / `0.0744%–0.0768%` GPU, playing media + visible visualizer ~50 fps `1.5787%–1.6937%` CPU, `47.406–50.895 MiB` Private Bytes) | `src/window.rs` (`decide_frame_drive`, `visualizer_visible`, `enter_heartbeat_mode`, `sync_clock_rollover_timer`), `src/main.rs`, `src/gpu.rs` | `shipped` | `scripts/measure-idle.ps1` × 3 across 5 scenarios (`30 s` warmup) + 5-min clock rollover capture (`docs/BENCHMARKS.md`) |
+| Single portable EXE (`+crt-static`, no VC++ redistributables) + embedded `assets/superior-island.ico` | `.cargo/config.toml`, `build.rs`, `Cargo.toml` | `shipped` | `cargo build --release` (`2,534,400` bytes / `~2.4 MiB`) |
+| Idle CPU / GPU / Private Bytes baseline (`ff86c18`) + `30 fps` passive visualizer cap (`effective_drive_target_fps`) | `crates/superior-core/src/layout.rs`, `src/window.rs`, `crates/superior-{linux,macos}/src/shell.rs` | `shipped` | `window::tests::passive_collapsed_visualizer_caps_drive_fps_at_30`, baseline `docs/BENCHMARKS.md` (fresh post-change `measure-idle.ps1` pending) |
 | Collapsed pill geometry (`204x42` up to `280x42`, `14` DIP gap presets `10/14/18/24`, Slim-on-Maximized `144x30`) | `src/main.rs:123-128`, `647-664`, `4866-4877` | `shipped` | Unit tests (`main.rs:9172-9210`), `--screenshot` |
 | Hover-to-expand + leave collapse + Pin + physics springs (`Fluid`, `Bouncy`, `Snappy`, `Minimal`) | `src/main.rs:3821` (`20 ms`), `3836-3865` (`110 ms`), `4033`, `2655-2668` | `shipped` | Unit tests (`main.rs:9300-9313`) |
 | Collapsed Pill Mode 1: **Time & Media** | `src/main.rs:655`, `5398`, `6962` | `shipped` | `--screenshot` |
@@ -67,6 +67,12 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | Privacy default: Notification listener disabled & idle by default (`notifications_enabled = false`) | `crates/superior-core/src/settings.rs`, `src/main.rs`, `src/notifications.rs` (blocks without polling when disabled or unpackaged), `crates/superior-linux/src/notifications.rs`, `crates/superior-macos/src/notifications.rs` | `shipped` | `settings::tests::hidden_dead_toggle_fields_still_deserialize_from_legacy_json`, `notifications::tests::disabled_notification_listener_stays_empty`, `--selftest` |
 | Cross-platform incoming notification pill banner (`304×42`, `NOTIFS` toggle in `Style -> Shell`, Focus/DND gating, Windows MSIX identity disclosure, Linux D-Bus `BecomeMonitor`, macOS `Unavailable` status + internal alerts) | `crates/superior-core/src/painter.rs`, `crates/superior-core/src/controller.rs`, `src/notifications.rs`, `src/window.rs`, `src/ui/collapsed.rs`, `crates/superior-linux/src/notifications.rs`, `crates/superior-macos/src/notifications.rs` | `shipped` | `controller::tests::incoming_notification_banner_widens_pill_and_dismisses`, `notifications::tests::*`, `--probe` |
 | Color Picker / Screenshot / OCR / QR fallback UI + Segoe Fluent/MDL2 fallback | `src/render.rs:159-162`, `src/main.rs:6359` | `shipped` | `--screenshot`, unit tests (`main.rs:9409`) |
+| Tab 1: **Media** — Opt-in synced LRC & plain lyrics (`lrclib.net`, bounded cache, `±500 ms` offset, instrumental/error fallback) | `src/lyrics.rs`, `src/ui/media.rs`, `crates/superior-{core,linux,macos}/src/lyrics.rs`, `src/window.rs` | `shipped` | `lyrics::tests::*`, `controller::tests::controller_supports_lyrics_water_clipboard_filter_and_tasks_notes`, `clippy` (3 targets) |
+| Tab 3: **Clipboard** — Live search input, `ALL/TEXT/IMG/PIN` filter chips, password-manager exclusion (Windows/Linux/macOS) | `src/ui/clipboard.rs`, `src/clipboard.rs`, `crates/superior-core/src/{controller.rs,models.rs}`, `crates/superior-{linux,macos}/src/clipboard.rs` | `shipped` | `window::tests::clipboard_filter_preserves_original_indices_for_actions`, Linux/macOS clipboard hint unit tests |
+| Tab 4: **Timer** — Configurable opt-in **Water Reminder** (`30/45/60/90/120m`, Dismiss/Snooze, Focus/DND aware, persisted) | `src/ui/timer.rs`, `src/tray.rs`, `src/window.rs`, `crates/superior-core/src/{timer.rs,settings.rs,controller.rs}` | `shipped` | `timer::tests::water_reminder_is_opt_in_pauseable_and_repeats_until_stopped`, `controller::tests::controller_supports_lyrics_water_clipboard_filter_and_tasks_notes` |
+| Tab 5: **System** — Opt-in passive local Coding Agents mtime footer (`~/.claude`, `~/.codex`) | `src/ui/system.rs`, `src/state.rs`, `crates/superior-core/src/{agents.rs,painter.rs}` | `shipped` | `agents::tests::*`, `--selftest`, `--probe` |
+| Tab 6: **Plan** — Calendar task day dots, inline Tasks checklist (`tasks.txt` + due reminders), Notes editor (`notes.txt`), plus Windows popout editor | `src/ui/plan.rs`, `src/notes.rs`, `src/tasks.rs`, `crates/superior-core/src/{calendar.rs,tasks.rs,notes_store.rs,controller.rs}` | `shipped` | `tasks::tests::*`, `notes_store::tests::*`, `calendar::tests::*`, `notes::tests::*` |
+| Linux & macOS native tray icons (`StatusNotifierItem` via `zbus` & `NSStatusItem` via `objc2-app-kit`) | `crates/superior-linux/src/tray.rs`, `crates/superior-macos/src/tray.rs`, `shell.rs` | `shipped` (cross-compiled + unit tests; physical Linux/macOS desktop run pending) | `cargo clippy --target x86_64-unknown-linux-gnu` / `aarch64-apple-darwin`, `tray::tests::*` |
 | Reference project independence (no code/assets copied from WinUltra/WindyLand/Tomte/Windhawk/FluentFlyout) | `PROVENANCE.md`, `Cargo.toml` | `shipped` | Static source & license audit |
 
 ---
@@ -78,63 +84,56 @@ Audit of every user-facing feature claim in [README.md](../README.md), every mod
 | # | Struct (`src/modules.rs:189-209`) | ID | Name | Classification | Runtime Call Site (`main()` / `src/`) | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | `MediaModule` | `media` | `Media` | `has runtime behaviour` | `src/main.rs:8811`, `5889` | GSMTC worker + Media tab |
-| 2 | `LyricsModule` | `lyrics` | `Lyrics` | `descriptor only` | None (`src/lyrics.rs` is `#[cfg(test)]`) | Unwired placeholder |
+| 2 | `LyricsModule` | `lyrics` | `Lyrics` | `has runtime behaviour` | `src/lyrics.rs`, `src/ui/media.rs`, `crates/superior-core/src/lyrics.rs` | Opt-in LRCLIB synced/plain lyrics |
 | 3 | `VolumeModule` | `volume` | `Volume & Spectrum` | `has runtime behaviour` | `src/main.rs:8814`, `8828`, `7391` | WASAPI audio + spectrum visualizer |
 | 4 | `BrightnessModule` | `brightness` | `Brightness` | `has runtime behaviour` | `src/main.rs:8840`, `4167` | DDC/CI + WMI brightness worker |
 | 5 | `ClipboardModule` | `clipboard` | `Clipboard` | `has runtime behaviour` | `src/main.rs:8842`, `7573` | Clipboard listener + history UI |
 | 6 | `SystemModule` | `system` | `System & GPU` | `has runtime behaviour` | `src/main.rs:8850`, `7930` | System telemetry + GPU 3D % |
 | 7 | `BluetoothModule` | `bluetooth` | `Bluetooth` | `has runtime behaviour` | `src/main.rs:8824`, `3029`, `5456` | BT device watcher + island alert |
 | 8 | `PrivacyModule` | `privacy` | `Privacy & Keys` | `has runtime behaviour` | `src/main.rs:8853`, `5251`, `8326` | Cam/mic dots live; `read_lock_keys` is `--probe`-only |
-| 9 | `TimerModule` | `timer` | `Timer` | `has runtime behaviour` | `src/main.rs:3358`, `4316`, `7753` | Countdown/Stopwatch/Pomodoro (`WaterReminder` unused) |
+| 9 | `TimerModule` | `timer` | `Timer` | `has runtime behaviour` | `src/state.rs`, `src/window.rs`, `src/ui/timer.rs` | Countdown/Stopwatch/Pomodoro + WaterReminder |
 | 10 | `CalendarModule` | `calendar` | `Calendar & Weather` | `has runtime behaviour` | `src/main.rs:6030`, `8817` | Monthly calendar + Open-Meteo weather |
 | 11 | `LookupModule` | `lookup` | `Quick Lookup` | `has runtime behaviour` | `src/main.rs:8821`, `3515`, `5662` | Command/Lookup palette (`Ctrl+Alt+Space`) |
 | 12 | `GameOverlayModule` | `game-overlay` | `Game Overlay` | `has runtime behaviour` | `src/main.rs:2477`, `3523`, `5220` | Telemetry HUD pill / `Ctrl+Alt+G` |
 | 13 | `ShelfModule` | `shelf` | `Shelf` | `has runtime behaviour` | `src/main.rs:3583`, `4492`, `8077` | File shelf, apps, snippets, OLE drag-out |
-| 14 | `TasksModule` | `tasks` | `Calendar & Quick Tasks` | `descriptor only` | None (`src/tasks.rs` is `#[cfg(test)]`) | Unwired placeholder |
-| 15 | `TaskReminderModule` | `task-reminders` | `Task Reminders` | `descriptor only` | None (`src/tasks.rs` is `#[cfg(test)]`) | Unwired placeholder |
+| 14 | `TasksModule` | `tasks` | `Calendar & Quick Tasks` | `has runtime behaviour` | `src/ui/plan.rs`, `src/notes.rs`, `crates/superior-core/src/tasks.rs` | Checklist CRUD + Plan calendar highlights |
+| 15 | `TaskReminderModule` | `task-reminders` | `Task Reminders` | `has runtime behaviour` | `src/window.rs`, `src/state.rs`, `crates/superior-core/src/tasks.rs` | Single-fire UTC due reminders & startup seed |
 | 16 | `NotificationModule` | `notifications` | `Notifications & DND` | `has runtime behaviour` | `src/state.rs`, `src/window.rs`, `src/notifications.rs`, `crates/superior-linux/src/notifications.rs`, `crates/superior-macos/src/notifications.rs` | DND suppresses overlays; opt-in `NOTIFS` banner wired (`RequiresPackageIdentity` on unpackaged Windows, D-Bus `BecomeMonitor` on Linux, `Unavailable` + internal alerts on macOS) |
 | 17 | `ControlsModule` | `controls` | `Controls & Night Tint` | `has runtime behaviour` | `src/main.rs:8831`, `4185-4200` | Wi-Fi, BT, Night Tint, Focus Queue |
 | 18 | `ToolsModule` | `tools` | `Color, Shot, OCR & QR` | `has runtime behaviour` | `src/main.rs:6359`, `4417` | `Tools` tab + ISO QR generator |
 | 19 | `OcrModule` | `capture-ocr` | `Color Picker, Shot & OCR` | `has runtime behaviour` | `src/main.rs:4204,4435,4463` | Color Picker, Region Shot, Offline OCR |
 | 20 | `LauncherModule` | `launcher` | `App & Settings Launcher` | `has runtime behaviour` | `src/main.rs:2441,4492,3945` | `>` launcher & Shelf app picker |
-| 21 | `AgentsModule` | `agents` | `Local Agent Watcher` | `has runtime behaviour` (`--probe`-only) | `src/main.rs` (`--probe` only) | Dead `AI AGENTS` UI toggle removed in `546e03e` |
+| 21 | `AgentsModule` | `agents` | `Local Agent Watcher` | `has runtime behaviour` | `src/ui/system.rs`, `src/state.rs`, `crates/superior-core/src/agents.rs` | Opt-in `AGENTS` toggle in `Style -> Options` |
 
 ---
 
-## 3. `Settings` Fields Without External Readers & UI Toggle Bugs
+## 3. Wired & Compatibility `Settings` Fields
 
-Fields defined in `struct Settings` (`src/settings.rs:334-388`) with **zero readers outside `src/settings.rs` and its unit tests**:
+Status of newly wired optional-module fields and remaining compatibility fields in `struct Settings` (`crates/superior-core/src/settings.rs`, re-exported by `src/settings.rs`):
 
-| Field (`src/settings.rs`) | Default | External Readers | Status & Action Needed (Phase 4) |
+| Field (`crates/superior-core/src/settings.rs`) | Default | External Readers | Status |
 | --- | --- | --- | --- |
-| `lyrics_enabled` (`settings.rs:354`) | `false` | `0` | Dormant placeholder (`src/lyrics.rs` is `#[cfg(test)]`) |
-| `lyrics_offset_ms` (`settings.rs:356`) | `0` | `0` | Dormant placeholder |
-| `lyrics_cache_max_mb` (`settings.rs:358`) | `25` | `0` | Dormant placeholder |
-| `ui_version` (`settings.rs:382`) | `CURRENT_UI_VERSION` (`2`) | `0` | Used internally inside `settings.rs:492` schema migration |
-| `pinned_shortcuts` (`settings.rs:386`) | `vec![]` | `0` | Dormant placeholder (`PinnedShortcut` at `settings.rs:307` unused externally) |
+| `lyrics_enabled` | `false` | `src/window.rs`, `src/ui/style.rs`, `controller.rs`, `linux/macos` shells | Active (`Style -> Options -> LYRICS`) |
+| `lyrics_offset_ms` | `450` | `src/ui/media.rs`, `crates/superior-core/src/{controller.rs,painter.rs}` | Active (`-500 / +500 ms` offset controls) |
+| `lyrics_cache_max_mb` | `25` | `src/window.rs`, `linux/macos` shells, `lyrics::fetch_lyrics_with` | Active (bounded disk cache) |
+| `water_reminder_enabled` | `false` | `src/state.rs`, `src/window.rs`, `src/tray.rs`, `controller.rs` | Active (`Style -> Options -> WATER`, Timer tab, Tray) |
+| `water_interval_minutes` | `60` | `src/ui/timer.rs`, `src/state.rs`, `controller.rs` | Active (`30/45/60/90/120m` presets) |
+| `agents_enabled` | `false` | `src/ui/{system.rs,style.rs}`, `src/state.rs`, `linux/macos` shells | Active (`Style -> Options -> AGENTS`, System footer) |
+| `ui_version` | `CURRENT_UI_VERSION` (`6`) | Internal `settings.rs` schema migration | Active internal field |
+| `pinned_shortcuts` | `vec![]` | `0` external runtime readers | Dormant schema-compatibility field |
 
 > Clarifications:
-> - `per_monitor_offsets` (`settings.rs:387`) has no direct external field reads, **but** is accessed indirectly via `Settings::monitor_offset_dip()` and `Settings::adjust_monitor_offset_dip()` at `src/main.rs:959` and `4717`.
-> - **Previously flagged dead UI toggles & stale submenu label (resolved across Round 2 and `feat/cross-platform`):**
->   1. The non-functional `AI AGENTS` (`agents_enabled`) toggle was removed from `Style` (`546e03e`) while keeping serde compatibility (`hidden_dead_toggle_fields_still_deserialize_from_legacy_json`). `notifications_enabled` is now wired to the active **`Style → Shell → NOTIFS`** toggle and collapsed phone-style pill banner (with MSIX gating on Windows, D-Bus `BecomeMonitor` on Linux, and honest `N/A OS` status on macOS).
->   2. Tray submenu title now reads `"Themes (16)"` dynamically from `Theme::PRESET_NAMES.len()` (`3a54002`).
+> - `per_monitor_offsets` is accessed via `Settings::monitor_offset_dip()` and `Settings::adjust_monitor_offset_dip()`.
+> - Tray submenu title reads `"Themes (16)"` dynamically from `Theme::PRESET_NAMES.len()`.
 
 ---
 
-## 4. Unwired Modules & Public Symbols Without Shipped Callers
+## 4. Remaining Diagnostic / Future Items (`0` Unwired Core Features)
 
-1. **Modules excluded from the shipped release binary (`src/main.rs`):**
-   - `src/lyrics.rs` (`#[cfg(test)] mod lyrics;` at `src/main.rs:18-19`)
-   - `src/tasks.rs` (`#[cfg(test)] mod tasks;` at `src/main.rs:32-33`)
-   - `src/notes.rs` (no `mod notes;` declaration in `src/main.rs`; never compiled)
-2. **Test-only / dead `pub` items inside compiled modules (`0` non-`#[cfg(test)]` callers):**
-   - `calendar::open_task_days_in_month` (`src/calendar.rs:208`, `#[cfg(test)]`)
-   - `calendar::open_and_done_task_counts` (`src/calendar.rs:230`, `#[cfg(test)]`)
-   - `clipboard::filter_clips` (`src/clipboard.rs:577`, `#[cfg(test)]`)
-   - `media::RepeatMode` (`src/media.rs:65`) and `media::next_repeat_mode` (`src/media.rs:82`, `#[cfg(test)]`)
-   - `timer::WaterReminder` (`src/timer.rs:149`) and `WATER_INTERVAL` (`src/timer.rs:6`) — compiled without `#[cfg(test)]`, `0` callers in `src/main.rs`
-   - `tools::CalcState` (`src/tools.rs:15`), `tools::CalcHistoryEntry` (`src/tools.rs:8`), `CalcState::evaluate_and_record` (`src/tools.rs:23`), and `tools::format_utc_offset_hm` (`src/tools.rs:543`, `#[cfg(test)]`)
-   - `modules::Module::on_disable` (`src/modules.rs`, dead-code warning target)
-3. **Diagnostic-only (`--probe` only, never called during interactive GUI execution):**
-   - `privacy::read_lock_keys` (`src/privacy.rs:32` -> `src/main.rs:8326` only)
-   - `agents::sample_local_agents` (`src/agents.rs:31` -> `src/main.rs:8327` only)
+1. **Modules wired across workspace (`0` excluded files):**
+   - `lyrics`, `tasks`, and `notes` are all declared and active in `src/main.rs` and backed by `crates/superior-core`.
+2. **Diagnostic-only (`--probe` only) & non-GUI library helpers:**
+   - `privacy::read_lock_keys` (`src/privacy.rs` -> `--probe` only; Caps/Num Lock omitted from System tab intentionally to keep visual telemetry uncluttered)
+   - `media::RepeatMode` & `media::next_repeat_mode` (`src/media.rs`)
+   - `tools::CalcState` / `CalcHistoryEntry` (`src/tools.rs`)
+   - `modules::Module::on_disable` (`src/modules.rs`)

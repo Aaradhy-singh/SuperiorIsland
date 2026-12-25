@@ -43,7 +43,7 @@ strict ownership and panic boundaries around native callback code.
 There are three states:
 
 - **Idle:** no frame work; wait for a Win32 message or state event.
-- **Animation:** target refresh rate, optionally adapting to the active monitor.
+- **Animation:** target refresh rate, optionally adapting to the active monitor (passive collapsed visualizers cap drive cadence at `30 fps` via `effective_drive_target_fps`, while hovered, transitioning, and expanded panels run up to `target_fps`).
 - **Ambient:** low-frequency timer for content that visibly changes, such as
   a running stopwatch or media playback progress.
 
@@ -67,21 +67,22 @@ Core modules:
 - Focus mode
 - Quick search
 
-Implemented optional modules:
+Implemented optional modules (all privacy-sensitive network/local monitors default to `false`):
 
 - Battery and Bluetooth
 - App shortcuts (Shelf and launcher)
 - File shelf
-- Incoming notification pill banners (opt-in: Windows `UserNotificationListener` when MSIX-packaged, Linux D-Bus `BecomeMonitor`, and internal timer/tool banners across Windows/Linux/macOS; macOS blocks third-party OS notification reading)
+- Synced LRC & plain lyrics (`lrclib.net` `/api/get` + `/api/search`, bounded disk cache, `±500 ms` offset tuning)
+- Tasks & checklist (`tasks.txt`, single-fire UTC due reminders & startup overdue summary, Plan calendar day dots)
+- Bounded local Notes editor (`notes.txt` via Plan `NOTES` subpage and native Win32 editor `src/notes.rs`)
+- Configurable Water reminder (`30/45/60/90/120m`, Dismiss/Snooze, Focus & DND aware, persisted)
+- Clipboard search & type filter chips (`ALL/TEXT/IMG/PIN`, password-manager exclusion on Windows, Linux, and macOS)
+- Coding-agent passive mtime metadata monitor (`src/agents.rs` / `crates/superior-core/src/agents.rs`)
+- Incoming notification pill banners (opt-in: Windows `UserNotificationListener` when MSIX-packaged, Linux D-Bus `BecomeMonitor`, and internal timer/tool/water/task banners across Windows/Linux/macOS; macOS blocks third-party OS notification reading)
 
-Present in the source tree but not part of the shipped binary (compiled only under `cfg(test)`, not declared in `main.rs`, or `--probe`-only):
+Diagnostic-only (`--probe`):
 
-- Coding-agent status (`src/agents.rs`, `--probe`-only; `agents_enabled` preserved for settings backward compatibility)
-- Lyrics (`src/lyrics.rs`, `#[cfg(test)]`)
-- Tasks and reminders (`src/tasks.rs`, `#[cfg(test)]`)
-- Notes and checklist (`src/notes.rs`, not declared in `main.rs`)
-
-Settings fields and module descriptors for lyrics, tasks, and coding agents are registered in `settings.rs` and `modules.rs` (and printed by `--selftest`) with no live GUI effect.
+- Lock-key status helper (`privacy::read_lock_keys` in `src/privacy.rs`, printed in `--probe`)
 
 Planned, no code yet:
 
@@ -100,11 +101,11 @@ Planned, no code yet:
 
 ## Cross-platform workspace architecture
 
-- `crates/superior-core`: platform-neutral core (settings, themes, springs, layouts, `Canvas2d`, shared UI painter, Quick Lookup command palette, PNG thumbnailing/accenting, timers, tools, weather/lookup parsers, `IslandController`).
+- `crates/superior-core`: platform-neutral core (settings, themes, springs, layouts, `Canvas2d`, shared UI painter, LRCLIB lyrics cache/parser, `tasks.rs` checklist/due queue, `notes_store.rs`, passive `agents.rs`, Quick Lookup command palette, PNG thumbnailing/accenting, timers + water reminder, tools, weather/lookup parsers, `IslandController`).
 - `crates/superior-wgpu`: `wgpu` swapchain compositor (with software adapter fallback), 9-mode WGSL shader (`shader.wgsl`), DPI scaling (`effective_dpi`), and `tiny-skia` + `fontdue` foreground rasterizer (`SkiaCanvas`) with offline software BMP export.
-- `crates/superior-linux`: `winit` Wayland/X11 floating utility overlay (`click-through`, multi-monitor cursor follow) and Linux providers (`zbus` MPRIS2 + art + seek, `pactl` PipeWire/PulseAudio, `sysfs`/`brightnessctl`/`ddcutil`, `nmcli`/`bluetoothctl`/Night Tint, `gsettings` DND & accent, `/proc` telemetry, `wl-paste`/`xclip` text/PNG clipboard, `grim`/`slurp`/`maim`/`tesseract` tools, Open-Meteo & Lookup `curl`, XDG `.desktop` apps/autostart, `$XDG_RUNTIME_DIR` single-instance socket).
-- `crates/superior-macos`: `winit` + `objc2-app-kit` `Accessory` translucent `NSWindow` shell (notch & Dock clearance, non-hiding, `first-mouse`, click-through collapsed) and macOS providers (Apple Music/Spotify/CoreAudio AppleScript + `sips` art + seek + per-app sliders, `ioreg`/`brightness`, `networksetup`/Focus/`AppleAccentColor`, `pmset`/`vm_stat`/`top`/`netstat`, `NSPasteboard` text/PNG clipboard, `screencapture` + Vision `swift`/`tesseract` OCR & color picker, `/Applications`, `LaunchAgents`, `$TMPDIR` single-instance socket).
-- Root crate (`src/main.rs`): dispatches the native Win32/D3D11/Direct2D shell on Windows (`#[cfg(target_os = "windows")]`) and `superior-linux` / `superior-macos` shells on Linux and macOS.
+- `crates/superior-linux`: `winit` Wayland/X11 floating utility overlay (`click-through`, multi-monitor cursor follow), pure-Rust `org.kde.StatusNotifierItem` D-Bus tray (`src/tray.rs`), and Linux providers (`zbus` MPRIS2 + art + seek, `curl` LRCLIB lyrics, `pactl` PipeWire/PulseAudio, `sysfs`/`brightnessctl`/`ddcutil`, `nmcli`/`bluetoothctl`/Night Tint, `gsettings` DND & accent, `/proc` telemetry, `wl-paste`/`xclip` text/PNG clipboard with password-manager MIME exclusion, `grim`/`slurp`/`maim`/`tesseract` tools, Open-Meteo & Lookup `curl`, XDG `.desktop` apps/autostart, `$XDG_RUNTIME_DIR` single-instance socket).
+- `crates/superior-macos`: `winit` + `objc2-app-kit` `Accessory` translucent `NSWindow` shell (notch & Dock clearance, non-hiding, `first-mouse`, click-through collapsed), native `NSStatusBar` / `NSStatusItem` Cocoa menu bar item (`src/tray.rs`), and macOS providers (Apple Music/Spotify/CoreAudio AppleScript + `sips` art + seek + per-app sliders, `/usr/bin/curl` LRCLIB lyrics, `ioreg`/`brightness`, `networksetup`/Focus/`AppleAccentColor`, `pmset`/`vm_stat`/`top`/`netstat`, `NSPasteboard` text/PNG clipboard with `ConcealedType`/`TransientType` exclusion, `screencapture` + Vision `swift`/`tesseract` OCR & color picker, `/Applications`, `LaunchAgents`, `$TMPDIR` single-instance socket).
+- Root crate (`src/main.rs`): dispatches the native Win32/D3D11/Direct2D shell on Windows (`#[cfg(target_os = "windows")]`, delegating layout/frame-drive policy to `superior_core::layout`) and `superior-linux` / `superior-macos` shells on Linux and macOS.
 
 ## Glitch prevention rules
 

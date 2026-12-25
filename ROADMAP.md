@@ -7,7 +7,7 @@
 - [x] foreground-monitor positioning, dynamic idle sizing, `14` DIP default top-edge spacing (`10/14/18/24` presets), and per-monitor DPI scaling
 - [x] foreground fullscreen suppression
 - [x] lock/unlock suppression via Windows session notifications
-- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only in `FrameDriveMode::Drive`; when nothing is playing and `ActiveOnly` default is on, `Liquid Glass` freezes onto a `1000 ms` static heartbeat measured at `0.0276%–0.0465%` avg CPU / `0.0744%–0.0768%` GPU, playing media with a visible visualizer returns to about 50 fps (`1.5787%–1.6937%` avg CPU / `3.2309%–3.3193%` GPU, while `Weather` pill or `SPECTRUM: OFF` stays in `Heartbeat`), and static `MicaFrost` blocks `INFINITE` with one-shot `CLOCK_ROLLOVER_TIMER_ID` wakeups at `0.0138%–0.0255%` avg CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
+- [x] VSYNC waitable swapchain frame pacing (`MsgWaitForMultipleObjectsEx` + `timeBeginPeriod(1)` only in `FrameDriveMode::Drive`; passive collapsed visualizer drive capped at `30 fps` via `effective_drive_target_fps`; at `ff86c18` baseline before this cap, idle `Liquid Glass` measured `0.0276%–0.0465%` avg CPU / `0.0744%–0.0768%` GPU, continuous `Always` ~50 fps, and `MicaFrost` `0.0138%–0.0255%` avg CPU; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md))
 - [x] settings persistence
 - [x] per-user startup toggle
 - [x] notification-area tray menu and Explorer restart recovery
@@ -36,19 +36,19 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 
 - [x] Windows media sessions, WIC album artwork, dynamic contrast accenting, timeline scrubber seek, multi-source dock, and transport controls
 - [x] gated WASAPI loopback audio spectrum visualizer (`Bars` / `Orb` / `Led` / `Off`, gated off when idle or set to `Off`)
-- [ ] opt-in synced LRC & plain lyrics (`lrclib.net`): `src/lyrics.rs` is compiled only under `cfg(test)`; the `lyrics_*` settings fields and the `LyricsModule` descriptor exist as placeholders with no runtime effect
+- [x] opt-in synced LRC & plain lyrics (`lrclib.net`): wired across `crates/superior-core/src/lyrics.rs`, `src/lyrics.rs`, `crates/superior-linux/src/lyrics.rs`, and `crates/superior-macos/src/lyrics.rs`, with `/api/get` + `/api/search`, bounded disk cache, `±500 ms` offset tuning, `Style -> Options` `LYRICS` toggle, and track-change auto-refresh
 - [x] Core Audio master volume/mute state and user controls
 - [x] Bluetooth connected device & PnP battery watcher with connect/disconnect alerts
 - [x] CPU, memory, GPU 3D engine %, Disk %, battery, and aggregate network throughput panel + compact `Ctrl+Alt+G` Telemetry / Game HUD strip toggle
 - [x] Focus Assist / Do Not Disturb awareness (`SHQueryUserNotificationState`)
 - [x] interactive monthly calendar & opt-in Open-Meteo weather
-- [ ] calendar highlights for scheduled tasks (`calendar::open_task_days_in_month` exists but nothing calls it)
+- [x] calendar highlights for scheduled tasks (`calendar::open_task_days_in_month` and `tasks::local_task_days_in_month` rendered in `src/ui/plan.rs` & `crates/superior-core/src/painter.rs`)
 - [x] explicit `Ctrl+Alt+Space` Quick Lookup card (Dictionary + Wikipedia REST summary)
 - [x] countdown timer with presets, pause/resume, adjustment, and restart
 - [x] stopwatch with pause/resume and reset
 - [x] Pomodoro focus and break cycles
 - [x] opt-in system sound on countdown completion and focus/break transitions
-- [ ] opt-in session-only hourly water reminder with tray notification (`timer::WaterReminder` exists in `src/timer.rs` and unit tests, with zero callers in `src/main.rs`)
+- [x] opt-in configurable water reminder (`30`/`45`/`60`/`90`/`120m` presets, `60m` default, Dismiss + Snooze `+10m`, single-fire alert, Focus/DND aware, persisted) wired across `timer::WaterReminder`, `src/window.rs`, `src/ui/timer.rs`, `src/tray.rs`, and `crates/superior-core/src/controller.rs`
 - [x] immediate volume/device event notifications (Core Audio `IAudioEndpointVolumeCallback` & `IMMNotificationClient`)
 - [x] refresh active volume/brightness providers on device-change messages
 - [x] monitor brightness controls where supported by Windows
@@ -90,19 +90,20 @@ The file shelf accepts up to six items (`MAX_SHELF_ITEMS = 6`) across dropped pa
 The reference projects combine many distinct utilities. Add them as focused,
 opt-in modules while keeping the island compact and the shared shell responsive:
 
-- [ ] session-only hourly water reminder (`timer::WaterReminder` exists in `src/timer.rs` with zero runtime callers in `src/main.rs`)
-- [ ] bounded local notes and plain-text checklist editor (`src/notes.rs` is not declared as a module in `main.rs`, so it is not compiled)
-- [ ] explicit UTC due-time task reminders through the notification-area icon (`src/tasks.rs` is compiled only under `cfg(test)`; `TasksModule` and `TaskReminderModule` descriptors exist as placeholders with no runtime effect)
+- [x] opt-in configurable water reminder (`30/45/60/90/120m`, `60m` default, Dismiss/Snooze, Focus/DND aware, persisted across restarts)
+- [x] bounded local notes (`notes_store.rs` / `src/notes.rs`) and plain-text checklist editor (`src/ui/plan.rs`, `crates/superior-core/src/controller.rs`, plus Win32 native popout via `mod notes;` in `src/main.rs`)
+- [x] explicit UTC due-time task reminders (`src/tasks.rs` / `TaskReminderQueue` with `seed_on_startup` overdue consolidation & single-fire `poll_due` notifications wired in `src/window.rs` & `controller.rs`)
 - [x] device status/events
 - [x] event-driven volume/device alerts
-- [ ] lock-key status in System tab (`privacy::read_lock_keys` exists in `src/privacy.rs` and `--probe` output, with no System tab UI yet)
+- [ ] lock-key status in System tab (`privacy::read_lock_keys` remains `--probe`-only to keep System visuals clean)
+- [x] opt-in passive local coding-agent mtime metadata monitor (`agents::sample_local_agents`, `AGENTS` toggle in `Style -> Options`, footer in `System` tab)
 - [x] cross-platform notification overlay banner with explicit opt-in privacy controls (Windows `UserNotificationListener` in `src/notifications.rs` when MSIX-packaged, Linux D-Bus `BecomeMonitor` in `crates/superior-linux/src/notifications.rs`, and internal alert banners in `crates/superior-macos/src/notifications.rs`; unpackaged Windows EXEs report `RequiresPackageIdentity` and macOS reports `Unavailable` without scraping)
 - [x] clipboard images/snippets with explicit opt-in, limits, and clear controls
 - [x] onboarding, comprehensive settings center, and keyboard navigation
 - [x] reduced-motion option and per-monitor placement
 - [x] per-app WASAPI audio session mixer, mic mute hotkey (`Ctrl+Alt+M`), Wi-Fi/Bluetooth radio toggles, reversible `SetDeviceGammaRamp` Night Tint, and Focus Mode alert queue
 - [x] password-manager clipboard filter and pinned clips (`CLIP`)
-- [ ] clipboard history search UI (`clipboard::filter_clips` exists under `#[cfg(test)]` only)
+- [x] clipboard history search & type filter UI (`clipboard::filter_clips` and `ClipboardFilterKind` wired across `src/ui/clipboard.rs`, `src/window.rs`, `crates/superior-core/src/{controller.rs,painter.rs}`, plus Linux `x-kde-passwordManagerHint` and macOS `NSPasteboard.ConcealedType` filtering)
 - [x] offline power tools (`TLS`): `11x11` loupe color picker, lossless PNG region capture, `Windows.Media.Ocr`, and ISO 18004 QR generator
 - [x] unified `Ctrl+Alt+Space` command/launcher palette (`=`, `>`, `@city`, Dictionary/Wiki)
 - [x] File Shelf OLE drag-out and pinned desktop/Store app shortcuts with live Windows shell icons (`src/icons.rs`)
@@ -113,15 +114,15 @@ opt-in modules while keeping the island compact and the shared shell responsive:
 
 - [x] extract shared core crate (`crates/superior-core`) for settings, themes, springs, layout, vector painter, timers, QR/tools, weather, and `IslandController`
 - [x] add `crates/superior-wgpu` with 9-mode WGSL backdrop shader (`shader.wgsl`), `WgpuCompositor`, and `tiny-skia` + `fontdue` software `SkiaCanvas`
-- [x] implement Linux (`crates/superior-linux`) and macOS (`crates/superior-macos`) shells (album art, seek, Wi-Fi/BT/Night Tint controls, text+PNG clipboard, screenshot/color picker/OCR tools, live DPI scaling, Quick Lookup, timer alerts, CLI `--selftest`/`--probe`/`--screenshot`), and unified `src/main.rs` dispatch passing 3-target `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] live interactive desktop verification on physical Linux (Wayland & X11, MPRIS2, PipeWire, sysfs/ddcutil, D-Bus `BecomeMonitor` notifications, wl-paste/xclip) and macOS (Apple Silicon notch + Metal/AppKit, Apple Music/Spotify, CoreAudio, `NSPasteboard`) hardware, plus MSIX-packaged Windows toast delivery (`packaging/build-sparse-msix.ps1`)
-- [ ] native Linux `StatusNotifierItem` tray + XDG GlobalShortcuts portal, macOS `NSStatusItem` menu bar extra + global shortcut monitor, and signed `.app` / `.dmg` / `.deb` / AppImage packaging
+- [x] implement Linux (`crates/superior-linux`) and macOS (`crates/superior-macos`) shells (album art, seek, LRCLIB lyrics, Wi-Fi/BT/Night Tint controls, text+PNG clipboard with password-manager filters, screenshot/color picker/OCR tools, live DPI scaling, Quick Lookup, water/task/timer alerts, passive agents, pure-Rust `zbus` `StatusNotifierItem` Linux tray & `objc2` `NSStatusItem` macOS menu bar extra, CLI `--selftest`/`--probe`/`--screenshot`), and unified `src/main.rs` dispatch passing 3-target `cargo clippy --workspace --all-targets -- -D warnings`
+- [ ] live interactive desktop verification on physical Linux (Wayland & X11, MPRIS2, PipeWire, sysfs/ddcutil, D-Bus `BecomeMonitor` notifications, `StatusNotifierItem` tray, `wl-paste`/`xclip`) and macOS (Apple Silicon notch + Metal/AppKit, Apple Music/Spotify, CoreAudio, `NSPasteboard`, `NSStatusItem` menu bar) hardware, plus MSIX-packaged Windows toast delivery (`packaging/build-sparse-msix.ps1`)
+- [ ] XDG GlobalShortcuts portal on Linux, macOS global shortcut monitor, and signed `.app` / `.dmg` / `.deb` / AppImage packaging
 
 ## Post-0.3.0
 
-- [ ] cap the visible-visualizer frame rate at 30 fps (`visualizer_visible` / `decide_frame_drive` in `src/window.rs`) — visible-visualizer playback currently drives about 51 fps and ~3.7% GPU; a 30 fps cap reduces steady-state render cost while staying smooth
+- [x] cap the visible-visualizer frame rate at 30 fps (`effective_drive_target_fps` in `crates/superior-core/src/layout.rs`, `src/window.rs`, Linux & macOS `shell.rs`) — re-measuring with `scripts/measure-idle.ps1` on this updated build remains pending
 - [ ] profile why a real browser media session costs about 2x a silent WAV (what each provider update triggers in `src/media.rs`, `src/spectrum.rs`, and `src/window.rs`) — a live browser session measured 1.58%–1.69% avg CPU vs ~0.73% with a silent WAV at the same frame rate
-- [ ] wire in or delete `src/lyrics.rs`, `src/tasks.rs`, `src/notes.rs` and their settings fields and module descriptors (`src/settings.rs`, `src/modules.rs`, `src/main.rs`) — eliminate inactive maintenance weight once product scope is decided
+- [x] wire in `src/lyrics.rs`, `src/tasks.rs`, `src/notes.rs` and their settings fields and module descriptors (`src/main.rs`, `src/window.rs`, `src/state.rs`, `crates/superior-core`)
 - [ ] sign the executable so SmartScreen does not warn (`.github/workflows/release.yml`) — the unsigned portable binary triggers Windows Defender SmartScreen warnings on first launch
 
 The Windows notification listener (`src/notifications.rs`) and sparse MSIX
