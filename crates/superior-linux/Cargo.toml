@@ -1,6 +1,6 @@
 [package]
 name = "superior-linux"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "Linux Wayland/X11 + wgpu + D-Bus/MPRIS/PipeWire/sysfs shell for SuperiorIsland"

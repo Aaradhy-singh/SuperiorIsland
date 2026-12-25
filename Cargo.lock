@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "superior-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "png",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "superior-island"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "superior-linux"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "superior-core",
@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "superior-macos"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "objc2",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "superior-wgpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "fontdue",
